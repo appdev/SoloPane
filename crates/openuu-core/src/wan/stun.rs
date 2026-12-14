@@ -53,6 +53,37 @@ pub(super) fn predict_adjacent_port(a: &Sample, b: &Sample) -> Option<SocketAddr
         .then(|| SocketAddr::new(last.ip(), next as u16))
 }
 
+// When unanswered STUN requests were also sent during the race (e.g. a silent
+// provider consumed sequential NAT bindings after `last`), predict the port
+// that will be allocated to the first hole-punch destination after all
+// `queried` STUN datagrams have exited the socket.
+pub(super) fn predict_post_race_port(
+    a: &Sample,
+    b: &Sample,
+    queried: usize,
+) -> Option<SocketAddr> {
+    if a.addr.ip() != b.addr.ip() || a.sequence.abs_diff(b.sequence) != 1 {
+        return None;
+    }
+    let (first_seq, first, last_seq, last) = if a.sequence < b.sequence {
+        (a.sequence, a.addr, b.sequence, b.addr)
+    } else {
+        (b.sequence, b.addr, a.sequence, a.addr)
+    };
+    if queried <= last_seq.saturating_add(1) {
+        return None;
+    }
+    let step = i32::from(last.port()) - i32::from(first.port());
+    if !(1..=2).contains(&step.abs()) {
+        return None;
+    }
+    let delta_sends = i32::try_from(queried.saturating_sub(first_seq)).ok()?;
+    let next = i32::from(first.port()) + step.saturating_mul(delta_sends);
+    (1024..=65534)
+        .contains(&next)
+        .then(|| SocketAddr::new(last.ip(), next as u16))
+}
+
 pub(super) async fn probe(socket: &UdpSocket, second_reply_grace: Duration) -> ProbeResult {
     collect(
         socket,
@@ -333,6 +364,11 @@ mod tests {
         assert!(accept_reply(&mut requests, fast, &ok).is_none());
         let other = accept_reply(&mut requests, slow, &invalid).unwrap();
         assert_eq!(predict_adjacent_port(&first, &other).unwrap().port(), 8890);
+        assert_eq!(predict_post_race_port(&first, &other, 2), None);
+        assert_eq!(
+            predict_post_race_port(&first, &other, 5).unwrap().port(),
+            8888 + 5
+        );
         let distant = Sample {
             addr: first.addr,
             server: "test-3".into(),

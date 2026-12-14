@@ -118,11 +118,40 @@ struct SharedIrohEntry {
     forwarding_hint: Option<SocketAddr>,
     relay_key: RelayBindKey,
     preferred_port: u16,
+    has_qad: bool,
 }
 
 impl SharedIrohEntry {
+    fn physical_bind_drifted(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(bound_ip) = self.stun.bound_v4_ip {
+                if let Some(cur_ip) = crate::wan::preferred_physical_ipv4() {
+                    return cur_ip != bound_ip;
+                }
+            }
+            false
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
+
     fn can_reuse_idle(&self, shared: &SharedIrohState) -> bool {
         if shared.network_changed_since(self.probe_started) || self.forwarding_hint.is_some() {
+            return false;
+        }
+        if !shared.is_in_use() && self.physical_bind_drifted() {
+            return false;
+        }
+        // If the previous outbound client WAN session stayed stuck on `WanRelay` all the way
+        // until disconnect, force a fresh bind + fresh STUN pre-probe on the next idle dial
+        // even if an inner side-router's UPnP/PCP `portmapper` injected an unforwarded port.
+        if !shared.is_in_use()
+            && self.preferred_port == 0
+            && shared.client_relay_reprobe_needed.load(Ordering::Acquire)
+        {
             return false;
         }
         // A warm relay can outlive its idle UDP mapping even on the same network.
@@ -134,13 +163,16 @@ impl SharedIrohEntry {
         } else {
             IDLE_CLIENT_STUN_MAX_AGE
         };
+        let virt_ips = crate::wan::local_virtual_interface_ips();
         // QAD or port mapping can provide an independent candidate. Our own
-        // injected addresses also appear in endpoint.addr() and cannot prove freshness.
+        // injected addresses and virtual VPN adapter IPs cannot prove freshness.
         self.probe_started.elapsed() < max_age
             || self.endpoint.addr().ip_addrs().any(|a| {
-                a.is_ipv4()
-                    && !is_lan_or_private_ip(a.ip())
-                    && !crate::wan::is_unusable_direct_ip(a.ip())
+                let ip = a.ip().to_canonical();
+                ip.is_ipv4()
+                    && !is_lan_or_private_ip(ip)
+                    && !crate::wan::is_unusable_direct_ip(ip)
+                    && !virt_ips.contains(&ip)
                     && !self.stun.external_addrs.contains(a)
             })
     }
@@ -195,6 +227,9 @@ struct SharedIrohState {
     client_leases: AtomicUsize,
     runtime_refs: AtomicUsize,
     network_change: watch::Sender<Option<Instant>>,
+    client_relay_reprobe_needed: AtomicBool,
+    host_relay_reprobe_needed: AtomicBool,
+    reprobe_notify: tokio::sync::Notify,
 }
 
 impl SharedIrohState {
@@ -206,7 +241,21 @@ impl SharedIrohState {
             client_leases: AtomicUsize::new(0),
             runtime_refs: AtomicUsize::new(0),
             network_change: watch::channel(None).0,
+            client_relay_reprobe_needed: AtomicBool::new(false),
+            host_relay_reprobe_needed: AtomicBool::new(false),
+            reprobe_notify: tokio::sync::Notify::new(),
         }
+    }
+
+    fn mark_client_relay_only_disconnect(&self) {
+        self.client_relay_reprobe_needed
+            .store(true, Ordering::Release);
+    }
+
+    fn mark_host_relay_only_disconnect(&self) {
+        self.host_relay_reprobe_needed
+            .store(true, Ordering::Release);
+        self.reprobe_notify.notify_waiters();
     }
 
     fn network_changed_since(&self, start: Instant) -> bool {
@@ -421,7 +470,11 @@ async fn acquire_shared_iroh_for_host(
     }
 
     let probe_started = Instant::now();
+    let has_qad = crate::wan::wan_relays_have_qad(&cur_id.wan_config);
     let (ep, stun) = bind_iroh_endpoint_with_port(&cur_id, false, true, preferred_port).await?;
+    shared
+        .host_relay_reprobe_needed
+        .store(false, Ordering::Release);
     if let Ok(mut entry_guard) = shared.entry.lock() {
         *entry_guard = Some(SharedIrohEntry {
             endpoint: ep.clone(),
@@ -430,9 +483,81 @@ async fn acquire_shared_iroh_for_host(
             forwarding_hint: None,
             relay_key: want_key,
             preferred_port,
+            has_qad,
         });
     }
     Ok((ep, stun))
+}
+
+/// When the Host is completely idle (no active remote desktop session and no outbound client
+/// leases) on a no-QAD relay (such as `openuu-relay.1kb.ren`), or when the macOS physical NIC IPv4
+/// changed, re-runs the physical-socket STUN pre-probe and rebinds `preferred_port` so expired
+/// router UDP NAT port mappings never stay frozen across sessions.
+async fn maybe_rebind_idle_host_iroh(
+    shared: &Arc<SharedIrohState>,
+    identity_arc: &Arc<Mutex<DeviceIdentity>>,
+    active_session: &Arc<SessionSlot>,
+    preferred_port: u16,
+) -> Option<(iroh::Endpoint, StunProbeOutcome)> {
+    let _guard = shared.init_lock.lock().await;
+    if shared.client_leases.load(Ordering::SeqCst) > 0
+        || shared.host_leases.load(Ordering::SeqCst) != 1
+    {
+        return None;
+    }
+    if active_session
+        .current
+        .lock()
+        .ok()
+        .is_none_or(|g| g.is_some())
+    {
+        return None;
+    }
+
+    let relay_disconnect = shared.host_relay_reprobe_needed.load(Ordering::Acquire);
+    let old_to_close = {
+        let Ok(mut entry_guard) = shared.entry.lock() else {
+            return None;
+        };
+        let Some(existing) = entry_guard.as_ref() else {
+            return None;
+        };
+        let drifted = existing.physical_bind_drifted();
+        let no_qad_stale = !existing.has_qad
+            && (existing.probe_started.elapsed() >= STUN_REFRESH_INTERVAL
+                || (relay_disconnect && existing.probe_started.elapsed() >= Duration::from_secs(15)));
+        if !drifted && !no_qad_stale {
+            return None;
+        }
+        entry_guard.take().map(|e| e.endpoint)
+    };
+
+    if let Some(old_ep) = old_to_close {
+        old_ep.close().await;
+    }
+
+    let cur_id = identity_arc.lock().unwrap().clone();
+    let want_key = RelayBindKey::from_wan(&cur_id.wan_config);
+    let has_qad = crate::wan::wan_relays_have_qad(&cur_id.wan_config);
+    let probe_started = Instant::now();
+    let (ep, stun) = bind_iroh_endpoint_with_port(&cur_id, false, true, preferred_port)
+        .await
+        .ok()?;
+    shared
+        .host_relay_reprobe_needed
+        .store(false, Ordering::Release);
+    if let Ok(mut entry_guard) = shared.entry.lock() {
+        *entry_guard = Some(SharedIrohEntry {
+            endpoint: ep.clone(),
+            stun: stun.clone(),
+            probe_started,
+            forwarding_hint: None,
+            relay_key: want_key,
+            preferred_port,
+            has_qad,
+        });
+    }
+    Some((ep, stun))
 }
 
 async fn acquire_shared_iroh_for_client(
@@ -483,7 +608,11 @@ async fn acquire_shared_iroh_for_client(
     }
 
     let probe_started = Instant::now();
+    let has_qad = crate::wan::wan_relays_have_qad(&cur_id.wan_config);
     let (ep, stun) = bind_iroh_endpoint_with_port(&cur_id, false, false, 0).await?;
+    shared
+        .client_relay_reprobe_needed
+        .store(false, Ordering::Release);
     let lease = SharedIrohClientLease::new(Arc::clone(shared));
     if let Ok(mut entry_guard) = shared.entry.lock() {
         *entry_guard = Some(SharedIrohEntry {
@@ -493,6 +622,7 @@ async fn acquire_shared_iroh_for_client(
             forwarding_hint: None,
             relay_key: want_key,
             preferred_port: 0,
+            has_qad,
         });
     }
     Ok((ep, lease))
@@ -517,8 +647,12 @@ async fn prewarm_shared_iroh_endpoint(
     }
     let cur_id = identity_arc.lock().unwrap().clone();
     let want_key = RelayBindKey::from_wan(&cur_id.wan_config);
+    let has_qad = crate::wan::wan_relays_have_qad(&cur_id.wan_config);
     let probe_started = Instant::now();
     let (ep, stun) = bind_iroh_endpoint_with_port(&cur_id, false, false, 0).await?;
+    shared
+        .client_relay_reprobe_needed
+        .store(false, Ordering::Release);
     if let Ok(mut entry_guard) = shared.entry.lock() {
         *entry_guard = Some(SharedIrohEntry {
             endpoint: ep.clone(),
@@ -527,6 +661,7 @@ async fn prewarm_shared_iroh_endpoint(
             forwarding_hint: None,
             relay_key: want_key,
             preferred_port: 0,
+            has_qad,
         });
     }
     Ok(ep)
@@ -1260,6 +1395,14 @@ fn attach_session_callbacks(
             .unwrap_or(false);
         if was_active {
             emit_status(on_status, ctx, disconnect_msg);
+        }
+        if let Some(ref lease) = _iroh_client_lease {
+            if session_for_ctrl.iroh_connection().is_some()
+                && !session_for_ctrl.is_webrtc_p2p_active()
+                && session_for_ctrl.link_telemetry().mode == crate::wan::LinkMode::WanRelay
+            {
+                lease.0.mark_client_relay_only_disconnect();
+            }
         }
     });
 
@@ -2082,7 +2225,7 @@ pub unsafe extern "C" fn openuu_start_host(
                 *st = "正在连接跨网打洞/中继网络...".to_string();
             }
             let mut network_hb = shared_iroh_wan.network_change.subscribe();
-            let (iroh_ep, stun_init) = match acquire_shared_iroh_for_host(
+            let (mut iroh_ep, stun_init) = match acquire_shared_iroh_for_host(
                 &shared_iroh_wan,
                 &identity_arc_wan,
                 preferred_iroh_port,
@@ -2115,8 +2258,11 @@ pub unsafe extern "C" fn openuu_start_host(
                 }
             }
 
+            let (host_ep_tx, mut host_ep_rx) = watch::channel(iroh_ep.clone());
+            let shared_for_accept = Arc::clone(&shared_iroh_wan);
+
             // Background event-driven ticket refresher, ISP PPPoE IP-rotation self-healer & Coordinator heartbeat
-            let ep_hb = iroh_ep.clone();
+            let mut ep_hb = iroh_ep.clone();
             let id_hb = Arc::clone(&identity_arc_wan);
             let ticket_hb = Arc::clone(&ticket_slot);
             let status_hb = Arc::clone(&coord_status_slot);
@@ -2135,15 +2281,16 @@ pub unsafe extern "C" fn openuu_start_host(
 
                 // Desktop platforms also report interface changes through Iroh.
                 // Ignore relay/QAD/UPnP updates and our own external-address edits.
-                let local_v4s = || {
-                    ep_hb.addr().ip_addrs()
+                let local_v4s = |ep: &iroh::Endpoint| {
+                    ep.addr()
+                        .ip_addrs()
                         .filter_map(|sa| match sa.ip() {
                             std::net::IpAddr::V4(ip) if ip.is_private() => Some(ip),
                             _ => None,
                         })
                         .collect::<Vec<_>>()
                 };
-                let mut previous_v4s = local_v4s();
+                let mut previous_v4s = local_v4s(&ep_hb);
                 let mut next_probe = Instant::now() + STUN_REFRESH_INTERVAL;
                 let mut network_switched = false;
 
@@ -2156,42 +2303,77 @@ pub unsafe extern "C" fn openuu_start_host(
                         break;
                     }
 
-                    if Instant::now() >= next_probe {
-                        let started = Instant::now();
-                        let ip = probe_public_ipv4_ephemeral().await;
-                        if *stop_rx_hb.borrow() || !running_hb.load(Ordering::SeqCst) {
-                            break;
-                        }
-                        if shared_iroh_wan.network_changed_since(started) {
-                            next_probe = Instant::now() + Duration::from_millis(500);
-                            continue;
-                        }
-                        // Android may signal network loss just before a new route is usable.
-                        let retry = network_switched && ip.is_none();
-                        network_switched = false;
-                        let interval = if retry {
-                            Duration::from_secs(5)
-                        } else {
-                            STUN_REFRESH_INTERVAL
-                        };
-                        next_probe = Instant::now() + interval;
-                        if let Some(ip) = ip {
-                            shared_iroh_wan.refresh_external_ip(&ep_hb, ip).await;
-                        }
-                        if let Some(stun) = shared_iroh_wan.cached_stun_outcome() {
-                            let nat = stun.nat_type_code();
-                            let changed = diag_hb.write().ok().and_then(|mut snap| {
-                                if snap.host_nat_type == nat {
-                                    return None;
-                                }
-                                snap.host_nat_type = nat.to_string();
-                                Some(snap.clone())
-                            });
-                            if let Some(snap) = changed {
-                                if let Some(sess) = active_hb.current.lock().ok().and_then(|g| g.clone()) {
-                                    sess.set_host_diag_snapshot(snap);
+                    let relay_reprobe = shared_iroh_wan
+                        .host_relay_reprobe_needed
+                        .load(Ordering::Acquire);
+                    if Instant::now() >= next_probe || relay_reprobe {
+                        if let Some((rebound_ep, rebound_stun)) = maybe_rebind_idle_host_iroh(
+                            &shared_iroh_wan,
+                            &id_hb,
+                            &active_hb,
+                            preferred_iroh_port,
+                        )
+                        .await
+                        {
+                            ep_hb = rebound_ep.clone();
+                            let _ = host_ep_tx.send(rebound_ep);
+                            addr_watcher = ep_hb.watch_addr();
+                            let _ =
+                                tokio::time::timeout(Duration::from_secs(4), ep_hb.online()).await;
+                            let _ = tokio::time::timeout(
+                                Duration::from_millis(250),
+                                addr_watcher.updated(),
+                            )
+                            .await;
+                            if let Ok(mut snap) = diag_hb.write() {
+                                snap.host_nat_type = rebound_stun.nat_type_code().to_string();
+                            }
+                            network_switched = false;
+                            next_probe = Instant::now() + STUN_REFRESH_INTERVAL;
+                        } else if Instant::now() >= next_probe {
+                            let started = Instant::now();
+                            let ip = probe_public_ipv4_ephemeral().await;
+                            if *stop_rx_hb.borrow() || !running_hb.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            if shared_iroh_wan.network_changed_since(started) {
+                                next_probe = Instant::now() + Duration::from_millis(500);
+                                continue;
+                            }
+                            // Android may signal network loss just before a new route is usable.
+                            let retry = network_switched && ip.is_none();
+                            network_switched = false;
+                            let interval = if retry {
+                                Duration::from_secs(5)
+                            } else {
+                                STUN_REFRESH_INTERVAL
+                            };
+                            next_probe = Instant::now() + interval;
+                            if let Some(ip) = ip {
+                                shared_iroh_wan.refresh_external_ip(&ep_hb, ip).await;
+                            }
+                            if let Some(stun) = shared_iroh_wan.cached_stun_outcome() {
+                                let nat = stun.nat_type_code();
+                                let changed = diag_hb.write().ok().and_then(|mut snap| {
+                                    if snap.host_nat_type == nat {
+                                        return None;
+                                    }
+                                    snap.host_nat_type = nat.to_string();
+                                    Some(snap.clone())
+                                });
+                                if let Some(snap) = changed {
+                                    if let Some(sess) =
+                                        active_hb.current.lock().ok().and_then(|g| g.clone())
+                                    {
+                                        sess.set_host_diag_snapshot(snap);
+                                    }
                                 }
                             }
+                        } else {
+                            // Relay disconnect happened less than 15s after initial bind; clear flag.
+                            shared_iroh_wan
+                                .host_relay_reprobe_needed
+                                .store(false, Ordering::Release);
                         }
                     }
 
@@ -2282,11 +2464,21 @@ pub unsafe extern "C" fn openuu_start_host(
                             network_switched = true;
                             next_probe = Instant::now() + Duration::from_millis(500);
                         }
+                        _ = shared_iroh_wan.reprobe_notify.notified() => {
+                            tokio::time::sleep(Duration::from_millis(250)).await;
+                        }
                         res = addr_watcher.updated() => {
                             if res.is_ok() {
                                 // Coalesce rapid interface / QAD / UPnP burst updates into a single HTTP register
                                 tokio::time::sleep(Duration::from_millis(250)).await;
-                                let current = local_v4s();
+                                let current = ep_hb
+                                    .addr()
+                                    .ip_addrs()
+                                    .filter_map(|sa| match sa.ip() {
+                                        std::net::IpAddr::V4(ip) if ip.is_private() => Some(ip),
+                                        _ => None,
+                                    })
+                                    .collect::<Vec<_>>();
                                 if !current.is_empty() && !current.iter().any(|ip| previous_v4s.contains(ip)) {
                                     network_switched = true;
                                     next_probe = Instant::now() + Duration::from_millis(500);
@@ -2320,9 +2512,23 @@ pub unsafe extern "C" fn openuu_start_host(
                         }
                         continue;
                     }
+                    ep_changed = host_ep_rx.changed() => {
+                        if ep_changed.is_err() {
+                            break;
+                        }
+                        iroh_ep = host_ep_rx.borrow_and_update().clone();
+                        continue;
+                    }
                     inc = iroh_ep.accept() => inc,
                 };
                 let Some(incoming) = incoming_opt else {
+                    if *stop_rx.borrow() || !host_running.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    if host_ep_rx.changed().await.is_ok() {
+                        iroh_ep = host_ep_rx.borrow_and_update().clone();
+                        continue;
+                    }
                     break;
                 };
                 if *stop_rx.borrow() || !host_running.load(Ordering::SeqCst) {
@@ -2341,6 +2547,7 @@ pub unsafe extern "C" fn openuu_start_host(
                 let stop_rx_task = stop_rx.clone();
                 let limiter = limiter_wan.clone();
                 let pin = pin_wan.clone();
+                let shared_for_session = Arc::clone(&shared_for_accept);
                 tokio::spawn(async move {
                     let _permit = permit;
                     let cur_id = identity_arc.lock().unwrap().clone();
@@ -2391,6 +2598,7 @@ pub unsafe extern "C" fn openuu_start_host(
                                 link.mode.as_str(),
                                 link.rtt_ms
                             );
+                            let session_watch = Arc::clone(&session);
                             attach_session_callbacks(
                                 session,
                                 channels,
@@ -2404,6 +2612,17 @@ pub unsafe extern "C" fn openuu_start_host(
                                 "client disconnected",
                                 None,
                             );
+                            if let Some(conn) = session_watch.iroh_connection().cloned() {
+                                tokio::spawn(async move {
+                                    conn.closed().await;
+                                    if !session_watch.is_webrtc_p2p_active()
+                                        && session_watch.link_telemetry().mode
+                                            == crate::wan::LinkMode::WanRelay
+                                    {
+                                        shared_for_session.mark_host_relay_only_disconnect();
+                                    }
+                                });
+                            }
                         }
                         Ok(Err(crate::error::OpenUUError::PreHandshakeClosed(_))) => {}
                         Ok(Err(e)) => {
@@ -6220,6 +6439,7 @@ mod tests {
         SharedIrohEntry {
             endpoint,
             stun: StunProbeOutcome {
+                bound_v4_ip: None,
                 bound_v4_port: port,
                 external_addrs: vec![external],
                 symmetric_nat: false,
@@ -6230,6 +6450,7 @@ mod tests {
             forwarding_hint: None,
             relay_key: RelayBindKey::from_wan(&WanConfig::default()),
             preferred_port: port,
+            has_qad: true,
         }
     }
 
@@ -6324,6 +6545,11 @@ mod tests {
         // The extra public address is now independently maintained by Iroh.
         entry.stun.external_addrs.retain(|a| *a != mapped);
         assert!(entry.can_reuse_idle(&shared));
+
+        // However, if a client session just disconnected after staying stuck on WanRelay,
+        // `can_reuse_idle` must force a fresh bind + STUN pre-probe on the next idle dial.
+        shared.mark_client_relay_only_disconnect();
+        assert!(!entry.can_reuse_idle(&shared));
         entry.endpoint.close().await;
     }
 
