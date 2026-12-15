@@ -28,18 +28,29 @@ pub const DEFAULT_IROH_HOST_PORT: u16 = 39482;
 pub const UNIFIED_AUTH_OR_CODE_ERR: &str = "设备代码不存在或访问密码错误";
 pub const RATE_LIMIT_ERR: &str = "尝试次数过多，请稍后再试";
 
+const OPENUU_STUN: &str = "openuu-relay.1kb.ren:3478";
+
 /// Shared by the native endpoint and the browser-facing WebRTC host.
-/// Race independent providers because DNS success doesn't imply UDP reachability.
-pub(crate) const STUN_SERVERS: &[&str] = &[
-    "stun.chat.bilibili.com:3478",
-    "stun.cloudflare.com:3478",
-    "stun.relay.metered.ca:80",
-    "stun.douyucdn.cn:18000",
-    "stun.sipgate.net:10000",
-    "openuu-relay.1kb.ren:3478",
-];
-pub(crate) mod stun;
+/// Opt in at build time for isolated tests on both peers. No third-party
+/// lookup or fallback is allowed in this mode, even on a DNS/UDP timeout.
+pub(crate) const STUN_SERVERS: &[&str] = match option_env!("OPENUU_STUN_MODE") {
+    Some(mode) if matches!(mode.as_bytes(), b"self-hosted") => &[OPENUU_STUN],
+    Some(mode) if !matches!(mode.as_bytes(), b"auto" | b"") => {
+        panic!("OPENUU_STUN_MODE must be auto or self-hosted")
+    }
+    _ => &[
+        "stun.chat.bilibili.com:3478",
+        "stun.cloudflare.com:3478",
+        "stun.relay.metered.ca:80",
+        "stun.douyucdn.cn:18000",
+        "stun.sipgate.net:10000",
+        OPENUU_STUN,
+    ],
+};
+mod interface;
+pub(crate) use interface::{bound_route_stale, local_virtual_interface_ips};
 pub(crate) mod retry;
+pub(crate) mod stun;
 const STUN_MAGIC_COOKIE: u32 = 0x2112_A442;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,22 +121,15 @@ impl OpenUUTicket {
                 .collect();
         }
 
-        let virt_ips = local_virtual_interface_ips();
+        let lost_ipv4 = bound_route_stale(endpoint);
         let mut direct_addrs: Vec<SocketAddr> = ep_addr
             .ip_addrs()
             .copied()
-            .filter(|sa| {
-                let ip = sa.ip().to_canonical();
-                !is_unusable_direct_ip(ip) && !virt_ips.contains(&ip)
-            })
+            .filter(|sa| !lost_ipv4 || !sa.ip().to_canonical().is_ipv4())
+            .filter(|sa| !is_unusable_direct_ip(sa.ip()))
             .collect();
-        // Drop loopback if any non-loopback address exists (keep loopback for pure-local unit tests)
-        if direct_addrs.iter().any(|sa| !sa.ip().is_loopback()) {
-            direct_addrs.retain(|sa| !sa.ip().is_loopback());
-        }
-        // Prioritize Global Unicast IPv6 (China telecom/unicom/mobile native IPv6), then Public IPv4, then LAN IPs!
-        direct_addrs.sort_by_key(|sa| addr_priority(sa.ip()));
-        direct_addrs.dedup();
+        let pinned = interface::bound_ipv4(endpoint).is_some_and(|ip| !ip.is_unspecified());
+        interface::rank_ticket(&mut direct_addrs, &local_virtual_interface_ips(), pinned);
 
         Self {
             v: 1,
@@ -419,126 +423,6 @@ pub fn is_virtual_or_vpn_iface_name(raw_name: &str) -> bool {
         || name.starts_with("virbr")
         || name.starts_with("vmnet")
         || name.starts_with("vboxnet")
-}
-
-fn is_macos_or_bridge_sidecar_iface(raw_name: &str) -> bool {
-    let name = raw_name.trim().to_ascii_lowercase();
-    name.starts_with("awdl")
-        || name.starts_with("llw")
-        || name.starts_with("anpi")
-        || name.starts_with("bridge")
-}
-
-/// Returns non-loopback IP addresses assigned strictly to local virtual / VPN / TUN adapters
-/// (such as corporate VPNs like Sangfor `aTrustXtunnel` squatting public IPv4 space `2.0.0.1` on
-/// `utun7`, or `tun`/`wg`/`zt`/`wintun` overlays) that do not appear on any physical NIC.
-///
-/// Filtering these from `OpenUUTicket` prevents unreachable tunnel-internal addresses from
-/// masquerading as WAN-routable public IPv4 candidates.
-pub fn local_virtual_interface_ips() -> Vec<IpAddr> {
-    let Ok(ifaces) = if_addrs::get_if_addrs() else {
-        return Vec::new();
-    };
-    let mut physical_ips = Vec::new();
-    let mut virtual_candidates = Vec::new();
-    for iface in ifaces {
-        if iface.is_loopback() {
-            continue;
-        }
-        let ip = iface.ip().to_canonical();
-        if ip.is_loopback() || ip.is_unspecified() {
-            continue;
-        }
-        if is_virtual_or_vpn_iface_name(&iface.name) || is_macos_or_bridge_sidecar_iface(&iface.name) {
-            if !virtual_candidates.contains(&ip) {
-                virtual_candidates.push(ip);
-            }
-        } else if !physical_ips.contains(&ip) {
-            physical_ips.push(ip);
-        }
-    }
-    virtual_candidates
-        .into_iter()
-        .filter(|ip| !physical_ips.contains(ip))
-        .collect()
-}
-
-/// Selects the active physical NIC's IPv4 address that has a valid kernel route to the internet,
-/// even when a userspace TUN proxy (`FlClash` / `Mihomo` / `Surge` / `Sing-box` `utun*`) hijacks
-/// the unscoped default route (`0.0.0.0/1` + `128.0.0.0/1`).
-///
-/// On macOS (XNU Strong-ES source-address scoped routing), binding a UDP socket directly to this
-/// physical interface IPv4 (matching `UURemote`) forces both STUN pre-probes and `iroh` P2P
-/// packets to exit the physical NIC (`en0` / `en1`) via its scoped gateway without touching `utun*`.
-pub fn preferred_physical_ipv4() -> Option<Ipv4Addr> {
-    let ifaces = if_addrs::get_if_addrs().ok()?;
-    let mut phys_ips = Vec::new();
-    for iface in ifaces {
-        if iface.is_loopback()
-            || is_virtual_or_vpn_iface_name(&iface.name)
-            || is_macos_or_bridge_sidecar_iface(&iface.name)
-        {
-            continue;
-        }
-        if let IpAddr::V4(ip) = iface.ip() {
-            let is_cgnat = ip.octets()[0] == 100 && (ip.octets()[1] & 0b1100_0000) == 64;
-            if ip.is_loopback()
-                || ip.is_unspecified()
-                || ip.is_link_local()
-                || is_cgnat
-                || is_unusable_direct_ip(IpAddr::V4(ip))
-            {
-                continue;
-            }
-            if !phys_ips.contains(&ip) {
-                phys_ips.push(ip);
-            }
-        }
-    }
-    if phys_ips.is_empty() {
-        return None;
-    }
-
-    const PROBE_TARGETS: &[&str] = &["223.5.5.5:53", "119.29.29.29:53", "1.1.1.1:53"];
-
-    // 1. Fast unscoped check when no TUN hijacks the default route.
-    for &target in PROBE_TARGETS {
-        if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
-            if sock.connect(target).is_ok() {
-                if let Ok(SocketAddr::V4(local)) = sock.local_addr() {
-                    let ip = *local.ip();
-                    if phys_ips.contains(&ip) {
-                        return Some(ip);
-                    }
-                }
-            }
-        }
-    }
-
-    // 2. TUN-active check: bind each physical NIC IPv4 explicitly so the kernel evaluates that
-    //    interface's scoped gateway (`en0`/`en1`) rather than `utun*`.
-    for &ip in &phys_ips {
-        for &target in PROBE_TARGETS {
-            if let Ok(sock) = std::net::UdpSocket::bind(SocketAddrV4::new(ip, 0)) {
-                if sock.connect(target).is_ok() {
-                    return Some(ip);
-                }
-            }
-        }
-    }
-
-    None
-}
-
-fn preferred_wan_bind_ipv4() -> Option<Ipv4Addr> {
-    #[cfg(target_os = "macos")]
-    {
-        preferred_physical_ipv4()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        None
-    }
 }
 
 /// Strictly verifies on the Host side whether `peer_ip` belongs to an active direct **physical LAN**
@@ -873,13 +757,26 @@ pub fn parse_custom_relay_urls(raw: &str) -> Vec<RelayUrl> {
         .collect()
 }
 
+pub(crate) fn loopback_only_relays(relays: &[RelayUrl], public_fallback: bool) -> bool {
+    !public_fallback
+        && !relays.is_empty()
+        && relays.iter().all(|url| {
+            url.host_str().is_some_and(|host| {
+                host.eq_ignore_ascii_case("localhost")
+                    || host
+                        .trim_matches(['[', ']'])
+                        .parse::<IpAddr>()
+                        .is_ok_and(|ip| ip.is_loopback())
+            })
+        })
+}
+
 // ============================================================================
 // RFC 5389 Multi-Server STUN Pre-Prober (Restores IPv4 Hole-Punching on CF Tunnel Relays)
 // ============================================================================
 
 #[derive(Debug, Clone, Default)]
 pub struct StunProbeOutcome {
-    pub bound_v4_ip: Option<Ipv4Addr>,
     pub bound_v4_port: u16,
     pub external_addrs: Vec<SocketAddr>,
     pub symmetric_nat: bool,
@@ -997,64 +894,65 @@ pub(crate) fn parse_stun_binding_response(
 /// `IPv4:Port` mapping and NAT symmetry, and immediately closes the socket so `iroh`
 /// can bind the exact same local UDP port and reuse the live NAT mapping.
 pub async fn probe_stun_nat_mapping(preferred_v4_port: u16) -> StunProbeOutcome {
-    probe_stun_with_grace_on(preferred_wan_bind_ipv4(), preferred_v4_port, stun::DIAL_GRACE).await
-}
-
-async fn probe_stun_nat_mapping_for_bind(
-    bind_ip: Option<Ipv4Addr>,
-    preferred_v4_port: u16,
-) -> StunProbeOutcome {
-    probe_stun_with_grace_on(bind_ip, preferred_v4_port, stun::DIAL_GRACE).await
+    probe_on(
+        Ipv4Addr::UNSPECIFIED,
+        preferred_v4_port,
+        stun::DIAL_GRACE,
+        None,
+    )
+    .await
 }
 
 // Link Check runs alongside bandwidth probes. Allow a slower second provider
 // to confirm the mapping here without delaying interactive connection setup.
-pub(crate) async fn diagnose_nat_type() -> &'static str {
-    probe_stun_with_grace_on(preferred_wan_bind_ipv4(), 0, Duration::from_millis(220))
+pub(crate) async fn diagnose_nat_type(
+    cfg: &crate::identity::WanConfig,
+    endpoint: Option<Endpoint>,
+) -> &'static str {
+    if loopback_only_relays(
+        &parse_custom_relay_urls(&cfg.relay_url),
+        cfg.enable_public_fallback,
+    ) {
+        return "unknown";
+    }
+    let grace = Duration::from_millis(220);
+    if let Some(ep) = endpoint {
+        let Some(ip) = interface::bound_ipv4(&ep) else {
+            return "unknown";
+        };
+        if ip.is_loopback()
+            || bound_route_stale(&ep)
+            || (!ip.is_unspecified() && !cfg.allow_direct_interface)
+        {
+            return "unknown";
+        }
+        let dns = (!ip.is_unspecified()).then(stun::PhysicalDns::default);
+        return probe_on(ip, 0, grace, dns).await.nat_type_code();
+    }
+    probe_native_route(cfg.allow_direct_interface, 0, grace)
         .await
+        .1
         .nat_type_code()
 }
 
-async fn bind_stun_probe_socket(
-    bind_ip: Option<Ipv4Addr>,
+async fn bind_probe(
+    source: Ipv4Addr,
     preferred_v4_port: u16,
-) -> Option<(tokio::net::UdpSocket, Option<Ipv4Addr>)> {
-    if let Some(ip) = bind_ip.filter(|ip| !ip.is_unspecified()) {
-        if preferred_v4_port != 0 {
-            if let Ok(s) =
-                tokio::net::UdpSocket::bind(SocketAddrV4::new(ip, preferred_v4_port)).await
-            {
-                return Some((s, Some(ip)));
-            }
-        }
-        if let Ok(s) = tokio::net::UdpSocket::bind(SocketAddrV4::new(ip, 0)).await {
-            return Some((s, Some(ip)));
-        }
+) -> std::io::Result<tokio::net::UdpSocket> {
+    let bind = |port| tokio::net::UdpSocket::bind(SocketAddrV4::new(source, port));
+    match bind(preferred_v4_port).await {
+        Err(_) if preferred_v4_port != 0 => bind(0).await,
+        result => result,
     }
-
-    if preferred_v4_port != 0 {
-        if let Ok(s) = tokio::net::UdpSocket::bind(SocketAddrV4::new(
-            Ipv4Addr::UNSPECIFIED,
-            preferred_v4_port,
-        ))
-        .await
-        {
-            return Some((s, None));
-        }
-    }
-    tokio::net::UdpSocket::bind("0.0.0.0:0")
-        .await
-        .ok()
-        .map(|s| (s, None))
 }
 
-async fn probe_stun_with_grace_on(
-    bind_ip: Option<Ipv4Addr>,
+async fn probe_on(
+    source: Ipv4Addr,
     preferred_v4_port: u16,
     grace: Duration,
+    dns: Option<stun::PhysicalDns>,
 ) -> StunProbeOutcome {
-    let Some((sock, actual_bind_ip)) = bind_stun_probe_socket(bind_ip, preferred_v4_port).await
-    else {
+    let Ok(sock) = bind_probe(source, preferred_v4_port).await else {
         return StunProbeOutcome::default();
     };
 
@@ -1063,11 +961,80 @@ async fn probe_stun_with_grace_on(
         return StunProbeOutcome::default();
     }
 
-    let result = stun::probe(&sock, grace).await;
+    let result = stun::probe(&sock, grace, dns).await;
 
-    // Release the socket BEFORE returning so `iroh` can immediately bind the exact `(ip, port)`.
+    // Rebind the same local address and port in Iroh, never mix probe results from two NICs.
     drop(sock);
 
+    stun_outcome(preferred_v4_port, bound_v4_port, result)
+}
+
+async fn probe_native_route(
+    allowed: bool,
+    port: u16,
+    grace: Duration,
+) -> (Ipv4Addr, StunProbeOutcome) {
+    let sources = interface::candidates(allowed);
+    let dns = (!sources.is_empty()).then(stun::PhysicalDns::default);
+    probe_route(sources, |ip| {
+        let dns = if ip.is_unspecified() {
+            None
+        } else {
+            dns.clone()
+        };
+        probe_on(ip, port, grace, dns)
+    })
+    .await
+}
+
+// Race a bounded set of adapters. Start the next one only if the first
+// hasn't answered quickly. No extra probes on the default (system) path.
+async fn probe_route<F, Fut>(candidates: Vec<Ipv4Addr>, probe: F) -> (Ipv4Addr, StunProbeOutcome)
+where
+    F: Fn(Ipv4Addr) -> Fut,
+    Fut: std::future::Future<Output = StunProbeOutcome> + Send + 'static,
+{
+    if !candidates.is_empty() {
+        let mut race = tokio::task::JoinSet::new();
+        for (i, ip) in candidates.into_iter().enumerate() {
+            let attempt = probe(ip);
+            race.spawn(async move {
+                if i > 0 {
+                    tokio::time::sleep(Duration::from_millis(100 * i as u64)).await;
+                }
+                (ip, attempt.await)
+            });
+        }
+        let winner = tokio::time::timeout(stun::RACE_LIMIT, async {
+            while let Some(result) = race.join_next().await {
+                if let Ok((ip, stun)) = result {
+                    if stun.bound_v4_port != 0
+                        && stun.servers_responded > 0
+                        && !stun.external_addrs.is_empty()
+                    {
+                        return Some((ip, stun));
+                    }
+                }
+            }
+            None
+        })
+        .await;
+        // Release losing sockets before falling back to the wildcard bind.
+        race.shutdown().await;
+        if let Ok(Some(route)) = winner {
+            debug!("native P2P selected a STUN-validated physical IPv4 source");
+            return route;
+        }
+        debug!("no usable physical STUN mapping, retrying via system routing");
+    }
+    (Ipv4Addr::UNSPECIFIED, probe(Ipv4Addr::UNSPECIFIED).await)
+}
+
+fn stun_outcome(
+    preferred_v4_port: u16,
+    bound_v4_port: u16,
+    result: stun::ProbeResult,
+) -> StunProbeOutcome {
     let servers_queried = result.queried;
     let observations = &result.samples;
     let mut external_addrs = Vec::new();
@@ -1076,7 +1043,15 @@ async fn probe_stun_with_grace_on(
         // Normally the first validated binding wins. On conflicting exit
         // IPs the race prefers an exact pair observed on this same socket.
         external_addrs.push(first.addr);
-        if let Some(other) = observations.get(1).filter(|s| s.addr != first.addr) {
+        // A confirmed pair on one exit doesn't rule out another egress
+        // for actual peer traffic. Advertise one observed alternate before
+        // considering any guesses. Never combine an IP from one exit with
+        // the NAT port reported on another.
+        if let Some(other) = observations.get(1).filter(|s| s.addr == first.addr) {
+            if let Some(alt) = observations.iter().find(|s| s.addr.ip() != other.addr.ip()) {
+                external_addrs.push(alt.addr);
+            }
+        } else if let Some(other) = observations.get(1) {
             symmetric_nat = true;
             external_addrs.push(other.addr);
             if preferred_v4_port == bound_v4_port {
@@ -1090,16 +1065,10 @@ async fn probe_stun_with_grace_on(
                     external_addrs.push(predicted);
                 }
             }
-            if let Some(post_race) = stun::predict_post_race_port(first, other, servers_queried) {
-                if !external_addrs.contains(&post_race) {
-                    external_addrs.push(post_race);
-                }
-            }
         }
     }
 
     debug!(
-        bound_v4_ip = ?actual_bind_ip,
         bound_v4_port,
         servers_queried,
         servers_responded = observations.len(),
@@ -1108,7 +1077,6 @@ async fn probe_stun_with_grace_on(
     );
 
     StunProbeOutcome {
-        bound_v4_ip: actual_bind_ip,
         bound_v4_port,
         external_addrs,
         symmetric_nat,
@@ -1120,7 +1088,20 @@ async fn probe_stun_with_grace_on(
 /// Lightweight ephemeral STUN check used by long-running Hosts to detect ISP PPPoE public IPv4 changes
 /// without disturbing the active `iroh` UDP socket.
 pub async fn probe_public_ipv4_ephemeral() -> Option<Ipv4Addr> {
-    let res = probe_stun_with_grace_on(preferred_wan_bind_ipv4(), 0, Duration::ZERO).await;
+    probe_public_ipv4_on(Ipv4Addr::UNSPECIFIED).await
+}
+
+pub(crate) async fn probe_host_refresh(ep: &Endpoint) -> Option<Ipv4Addr> {
+    let ip = interface::bound_ipv4(ep)?;
+    if ip.is_loopback() || ep.is_closed() || bound_route_stale(ep) {
+        return None;
+    }
+    probe_public_ipv4_on(ip).await
+}
+
+async fn probe_public_ipv4_on(ip: Ipv4Addr) -> Option<Ipv4Addr> {
+    let dns = (!ip.is_unspecified()).then(stun::PhysicalDns::default);
+    let res = probe_on(ip, 0, Duration::ZERO, dns).await;
     res.external_addrs.into_iter().find_map(|sa| match sa.ip() {
         IpAddr::V4(v4) => Some(v4),
         IpAddr::V6(_) => None,
@@ -1171,32 +1152,6 @@ pub(crate) fn is_cloudflare_no_qad_relay(
         }
     }
     false
-}
-
-pub(crate) fn wan_relays_have_qad(wan_cfg: &crate::identity::WanConfig) -> bool {
-    let custom_relays = parse_custom_relay_urls(&wan_cfg.relay_url);
-    if custom_relays.is_empty() {
-        return true;
-    }
-    custom_relays
-        .iter()
-        .any(|u| !is_cloudflare_no_qad_relay(u, None))
-}
-
-fn is_loopback_only_custom_relays(
-    custom_relays: &[RelayUrl],
-    enable_public_fallback: bool,
-) -> bool {
-    !enable_public_fallback
-        && !custom_relays.is_empty()
-        && custom_relays.iter().all(|u| match u.host_str() {
-            Some(h) => {
-                let h = h.trim_matches(|c| c == '[' || c == ']');
-                h.eq_ignore_ascii_case("localhost")
-                    || h.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
-            }
-            None => false,
-        })
 }
 
 fn build_relay_config(
@@ -1406,38 +1361,38 @@ pub async fn bind_iroh_endpoint_with_port(
     let custom_relays = parse_custom_relay_urls(&identity.wan_config.relay_url);
     let relay_token = identity.wan_config.relay_auth_token.trim();
 
-    let target_bind_v4_ip = if local_only_no_relay
-        || is_loopback_only_custom_relays(&custom_relays, identity.wan_config.enable_public_fallback)
-    {
-        None
-    } else {
-        preferred_wan_bind_ipv4()
-    };
-
     // A strict custom endpoint uses its configured relays regardless of HTTP
     // health. Only wait for /ping when its result decides the fallback.
-    let (stun_outcome, healthy_custom_cfgs) = if local_only_no_relay
-        || is_loopback_only_custom_relays(&custom_relays, identity.wan_config.enable_public_fallback)
-    {
-        (StunProbeOutcome::default(), Vec::new())
-    } else if !custom_relays.is_empty()
-        && prefer_custom_relay_first
-        && identity.wan_config.enable_public_fallback
-    {
-        tokio::join!(
-            probe_stun_nat_mapping_for_bind(target_bind_v4_ip, preferred_port),
-            probe_reachable_relay_configs(
-                &custom_relays,
-                identity.wan_config.allow_insecure_tls,
-                relay_token,
-            )
-        )
-    } else {
-        (
-            probe_stun_nat_mapping_for_bind(target_bind_v4_ip, preferred_port).await,
-            Vec::new(),
+    let loopback_only =
+        loopback_only_relays(&custom_relays, identity.wan_config.enable_public_fallback);
+    let probe = || {
+        probe_native_route(
+            identity.wan_config.allow_direct_interface,
+            preferred_port,
+            stun::DIAL_GRACE,
         )
     };
+    let ((mut source, mut stun_outcome), healthy_custom_cfgs) =
+        if local_only_no_relay || loopback_only {
+            (
+                (Ipv4Addr::UNSPECIFIED, StunProbeOutcome::default()),
+                Vec::new(),
+            )
+        } else if !custom_relays.is_empty()
+            && prefer_custom_relay_first
+            && identity.wan_config.enable_public_fallback
+        {
+            tokio::join!(
+                probe(),
+                probe_reachable_relay_configs(
+                    &custom_relays,
+                    identity.wan_config.allow_insecure_tls,
+                    relay_token,
+                )
+            )
+        } else {
+            (probe().await, Vec::new())
+        };
 
     let make_base_builder = |quic_cfg: QuicTransportConfig| -> iroh::endpoint::Builder {
         let mut builder = if local_only_no_relay {
@@ -1499,67 +1454,59 @@ pub async fn bind_iroh_endpoint_with_port(
             .transport_config(quic_cfg)
     };
 
-    // Attempt binding the exact STUN-probed `(bind_ip, port)` first so external NAT mappings match 1:1
-    // and (on macOS) both STUN and `iroh` P2P bypass `utun*` TUN proxies via physical-NIC scoped routing.
-    if !local_only_no_relay && stun_outcome.bound_v4_port != 0 {
-        let v4_ip = stun_outcome.bound_v4_ip.unwrap_or(Ipv4Addr::UNSPECIFIED);
-        let v4_port = stun_outcome.bound_v4_port;
-        let v6_port = pick_available_v6_port(v4_port);
-        if let Ok(b_v4) = make_base_builder(quic_cfg.clone()).bind_addr_with_opts(
-            SocketAddr::V4(SocketAddrV4::new(v4_ip, v4_port)),
-            BindOpts::default(),
-        ) {
-            if let Ok(mut b) = b_v4.bind_addr_with_opts(
-                SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, v6_port, 0, 0)),
-                BindOpts::default().set_is_required(false),
-            ) {
-                for &ext in &stun_outcome.external_addrs {
-                    b = b.external_addr(ext);
-                }
-                if let Ok(ep) = b.bind().await {
-                    return Ok((ep, stun_outcome));
-                }
-            }
+    // Only publish mappings on the source tuple that was actually probed.
+    // A physical address may disappear while DNS or relay checks are pending.
+    while !local_only_no_relay && stun_outcome.bound_v4_port != 0 {
+        if let Some(ep) =
+            try_probed_binding(make_base_builder(quic_cfg.clone()), source, &stun_outcome).await
+        {
+            return Ok((ep, stun_outcome));
         }
+        if source.is_unspecified() {
+            break;
+        }
+        source = Ipv4Addr::UNSPECIFIED;
+        stun_outcome = probe_stun_nat_mapping(preferred_port).await;
     }
 
-    // Secondary fallback: if `v4_port` lost a sub-millisecond bind race on macOS, still preserve
-    // the physical NIC IPv4 bind (`v4_ip:0`) so `iroh` remains outside `utun*` TUN auto-routes.
-    if let Some(phys_ip) = target_bind_v4_ip.filter(|ip| !ip.is_unspecified()) {
-        if let Ok(b_v4) = make_base_builder(quic_cfg.clone()).bind_addr_with_opts(
-            SocketAddr::V4(SocketAddrV4::new(phys_ip, 0)),
-            BindOpts::default(),
-        ) {
-            if let Ok(b) = b_v4.bind_addr_with_opts(
-                SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, 0, 0, 0)),
-                BindOpts::default().set_is_required(false),
-            ) {
-                if let Ok(ep) = b.bind().await {
-                    let bound_port = ep
-                        .bound_sockets()
-                        .into_iter()
-                        .find_map(|sa| sa.is_ipv4().then(|| sa.port()))
-                        .unwrap_or(0);
-                    return Ok((
-                        ep,
-                        StunProbeOutcome {
-                            bound_v4_ip: Some(phys_ip),
-                            bound_v4_port: bound_port,
-                            ..Default::default()
-                        },
-                    ));
-                }
-            }
-        }
-    }
-
-    // Final fallback: OS-assigned random port on `0.0.0.0`
+    // Fallback: OS-assigned random port if `bound_v4_port` lost a sub-millisecond bind race
     let endpoint = make_base_builder(quic_cfg)
         .bind()
         .await
         .map_err(|e| OpenUUError::Wan(format!("iroh endpoint bind failed: {e}")))?;
 
     Ok((endpoint, StunProbeOutcome::default()))
+}
+
+async fn try_probed_binding(
+    builder: iroh::endpoint::Builder,
+    source: Ipv4Addr,
+    stun: &StunProbeOutcome,
+) -> Option<Endpoint> {
+    let v4 = SocketAddrV4::new(source, stun.bound_v4_port);
+    let v6 = SocketAddrV6::new(
+        Ipv6Addr::UNSPECIFIED,
+        pick_available_v6_port(v4.port()),
+        0,
+        0,
+    );
+    let mut builder = builder
+        .bind_addr_with_opts(SocketAddr::V4(v4), BindOpts::default())
+        .ok()?
+        .bind_addr_with_opts(
+            SocketAddr::V6(v6),
+            BindOpts::default().set_is_required(false),
+        )
+        .ok()?;
+    for &ext in &stun.external_addrs {
+        builder = builder.external_addr(ext);
+    }
+    let endpoint = builder.bind().await.ok()?;
+    if !endpoint.bound_sockets().contains(&SocketAddr::V4(v4)) {
+        endpoint.close().await;
+        return None;
+    }
+    Some(endpoint)
 }
 
 /// Inspects the currently selected network path on an active `iroh` connection.
@@ -2068,6 +2015,65 @@ mod tests {
     use super::*;
 
     #[test]
+    fn isolated_relays_do_not_trigger_public_probes() {
+        let local = parse_custom_relay_urls("http://127.0.0.1 http://[::1] http://localhost");
+        assert_eq!(local.len(), 3);
+        assert!(loopback_only_relays(&local, false));
+        assert!(!loopback_only_relays(&local, true));
+        assert!(!loopback_only_relays(&[], false));
+        let mixed = parse_custom_relay_urls("http://localhost https://relay.example.net");
+        assert!(!loopback_only_relays(&mixed, false));
+    }
+
+    #[tokio::test]
+    async fn probe_route_requires_a_usable_mapping_and_keeps_only_its_port() {
+        let first = Ipv4Addr::new(192, 168, 1, 2);
+        let second = Ipv4Addr::new(192, 168, 2, 3);
+        let (ip, stun) = probe_route(vec![first, second], move |ip| async move {
+            assert!(!ip.is_unspecified());
+            let mut result = StunProbeOutcome {
+                bound_v4_port: 43100,
+                servers_responded: 1,
+                ..Default::default()
+            };
+            if ip == second {
+                result.bound_v4_port = 43200;
+                result
+                    .external_addrs
+                    .push("113.88.70.225:49000".parse().unwrap());
+            }
+            result
+        })
+        .await;
+        assert_eq!(ip, second);
+        assert_eq!(stun.bound_v4_port, 43200);
+    }
+
+    #[tokio::test]
+    async fn probe_route_timeout_releases_socket_before_system_fallback() {
+        let local = Ipv4Addr::LOCALHOST;
+        let port = bind_probe(local, 0)
+            .await
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let (ip, stun) = probe_route(vec![local], move |ip| async move {
+            let socket = tokio::net::UdpSocket::bind((ip, port)).await.unwrap();
+            if !ip.is_unspecified() {
+                std::future::pending::<()>().await;
+            }
+            StunProbeOutcome {
+                bound_v4_port: socket.local_addr().unwrap().port(),
+                ..Default::default()
+            }
+        })
+        .await;
+        assert!(ip.is_unspecified());
+        assert_eq!(stun.bound_v4_port, port);
+    }
+
+    #[test]
     fn incomplete_stun_samples_do_not_determine_nat_type() {
         let mut outcome = StunProbeOutcome {
             bound_v4_port: 39482,
@@ -2421,21 +2427,6 @@ mod tests {
             assert!(
                 !is_verified_physical_lan_peer(non_lan.parse().unwrap()),
                 "must reject non-physical-LAN IP: {non_lan}"
-            );
-        }
-    }
-
-    #[test]
-    fn preferred_physical_ipv4_never_picks_virtual_or_unusable_addresses() {
-        let virt = local_virtual_interface_ips();
-        if let Some(ip) = preferred_physical_ipv4() {
-            assert!(!ip.is_loopback());
-            assert!(!ip.is_unspecified());
-            assert!(!ip.is_link_local());
-            assert!(!is_unusable_direct_ip(IpAddr::V4(ip)));
-            assert!(
-                !virt.contains(&IpAddr::V4(ip)),
-                "physical WAN bind IPv4 must never belong to a virtual/VPN interface: {ip}"
             );
         }
     }
