@@ -19,18 +19,19 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytes::{BufMut, Bytes, BytesMut};
-use str0m::change::SdpOffer;
+use str0m::change::{SdpAnswer, SdpOffer};
 use str0m::channel::ChannelId;
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig};
 use tokio::net::UdpSocket;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tracing::{debug, info, warn};
 
 use crate::error::{OpenUUError, Result};
 use crate::protocol::{
-    decode_control_payload, encode_control, pb, AUDIO_FLAG_CONFIG, MAX_CONTROL_FRAME_LEN,
-    MAX_VIDEO_FRAME_LEN, VIDEO_FLAG_KEYFRAME,
+    decode_control_payload, encode_control, pb, AudioFrame, VideoFrame, AUDIO_FLAG_CONFIG,
+    AUDIO_HEADER_LEN, MAX_CONTROL_FRAME_LEN, MAX_VIDEO_FRAME_LEN, VIDEO_FLAG_KEYFRAME,
+    VIDEO_HEADER_LEN,
 };
 use crate::wan::{
     is_lan_or_private_ip, is_unusable_direct_ip, local_private_ipv4s,
@@ -55,6 +56,23 @@ const MEDIA_BACKPRESSURE_DROP_BYTES: usize = 1024 * 1024;
 const SCTP_MAX_BUFFERED_BYTES: usize = 4 * 1024 * 1024;
 /// Minimum interval between automatic internal `RequestKeyframe` recoveries per window.
 const KEYFRAME_RECOVERY_INTERVAL: Duration = Duration::from_millis(350);
+
+/// `WebRtcSignal.mid` value on an OFFER from a native OpenUU client. Browsers leave it
+/// empty; hosts that predate it ignore it and answer like a browser offer.
+pub const NATIVE_OFFER_TAG: &str = "openuu-native";
+/// Extra UDP sockets each native peer opens for ICE, each with its own STUN mapping.
+/// Some NAT/firewall combinations drop an occasional 5-tuple for no visible reason,
+/// and one blocked tuple used to cost the whole direct path. 6 x 6 tuples is plenty.
+const PUNCH_SOCKET_COUNT: usize = 6;
+const PUNCH_STUN_TIMEOUT: Duration = Duration::from_millis(1500);
+/// How long a native offer waits for the host's SDP answer over the relay.
+const NATIVE_ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Where a native client delivers media frames that arrive over the WebRTC media channel.
+pub struct MediaSinks {
+    pub video: mpsc::Sender<VideoFrame>,
+    pub audio: mpsc::Sender<AudioFrame>,
+}
 
 /// Outgoing message queued for transmission over a WebRTC DataChannel.
 #[derive(Debug, Clone)]
@@ -490,6 +508,205 @@ async fn bind_host_ice_sockets(rtc: &mut Rtc) -> Result<Vec<BoundCandidateSocket
     Ok(bound)
 }
 
+/// Opens `count` extra sockets on the physical LAN IPv4 and adds a server-reflexive candidate
+/// for each one that gets a STUN mapping. ICE then checks every local/remote socket pair, so
+/// the direct path survives a NAT or firewall that drops some 5-tuples. Binding the LAN IP
+/// (not 0.0.0.0) keeps the traffic off local TUN proxies through scoped routing.
+async fn add_punch_sockets(rtc: &mut Rtc, bound: &mut Vec<BoundCandidateSocket>, count: usize) {
+    let Some(lan_ip) = local_private_ipv4s().into_iter().next() else {
+        return;
+    };
+    let mut probes = tokio::task::JoinSet::new();
+    for _ in 0..count {
+        let Ok(sock) = UdpSocket::bind(SocketAddr::new(IpAddr::V4(lan_ip), 0)).await else {
+            continue;
+        };
+        let sock = Arc::new(sock);
+        probes.spawn(async move {
+            let probe = probe_srflx_on_socket(&sock, None, STUN_SERVERS);
+            let cand = tokio::time::timeout(PUNCH_STUN_TIMEOUT, probe).await.ok().flatten();
+            (sock, cand)
+        });
+    }
+    let mut added = 0usize;
+    while let Some(res) = probes.join_next().await {
+        let Ok((socket, Some(cand))) = res else { continue };
+        let Ok(local_addr) = socket.local_addr() else { continue };
+        if rtc.add_local_candidate(cand).is_some() {
+            bound.push(BoundCandidateSocket { socket, local_addr });
+            added += 1;
+        }
+    }
+    debug!(added, count, %lan_ip, "WebRTC punch sockets gathered");
+}
+
+/// Shared state between a [`WebRtcBridgeHandle`] and its event loop.
+struct BridgeState {
+    media_ready: Arc<AtomicBool>,
+    ctrl_ready: Arc<AtomicBool>,
+    alive: Arc<AtomicBool>,
+    rtt_ms: Arc<AtomicU32>,
+    remote_peer_addr: Arc<Mutex<Option<SocketAddr>>>,
+    dropped_pframe_windows: Arc<Mutex<HashMap<u32, Instant>>>,
+    last_kf_request: Arc<Mutex<HashMap<u32, Instant>>>,
+}
+
+fn new_bridge(
+    app_ctrl_tx: mpsc::Sender<pb::ControlEnvelope>,
+) -> (WebRtcBridgeHandle, BridgeState, mpsc::Receiver<BridgeCommand>) {
+    let (cmd_tx, cmd_rx) = mpsc::channel::<BridgeCommand>(96);
+    let state = BridgeState {
+        media_ready: Arc::new(AtomicBool::new(false)),
+        ctrl_ready: Arc::new(AtomicBool::new(false)),
+        alive: Arc::new(AtomicBool::new(true)),
+        rtt_ms: Arc::new(AtomicU32::new(0)),
+        remote_peer_addr: Arc::new(Mutex::new(None)),
+        dropped_pframe_windows: Arc::new(Mutex::new(HashMap::new())),
+        last_kf_request: Arc::new(Mutex::new(HashMap::new())),
+    };
+    let handle = WebRtcBridgeHandle {
+        cmd_tx,
+        host_ctrl_out_tx: app_ctrl_tx,
+        media_ready: Arc::clone(&state.media_ready),
+        ctrl_ready: Arc::clone(&state.ctrl_ready),
+        alive: Arc::clone(&state.alive),
+        rtt_ms: Arc::clone(&state.rtt_ms),
+        remote_peer_addr: Arc::clone(&state.remote_peer_addr),
+        dropped_pframe_windows: Arc::clone(&state.dropped_pframe_windows),
+        last_kf_request: Arc::clone(&state.last_kf_request),
+    };
+    (handle, state, cmd_rx)
+}
+
+fn signal_envelope(kind: pb::web_rtc_signal::Kind, sdp: String, mid: &str) -> pb::ControlEnvelope {
+    pb::ControlEnvelope {
+        seq: 0,
+        payload: Some(pb::control_envelope::Payload::WebrtcSignal(pb::WebRtcSignal {
+            kind: kind as i32,
+            sdp_or_candidate: sdp,
+            mid: mid.to_string(),
+            mline_index: 0,
+        })),
+    }
+}
+
+/// Starts a WebRTC upgrade from a native OpenUU client.
+///
+/// Sends `WebRtcSignal(OFFER)` over the relay control stream right away and returns the
+/// bridge handle; the caller routes the host's ANSWER into `answer_rx`. Control envelopes
+/// from the host go to `app_ctrl_tx`, media frames to `sinks`, exactly like the QUIC
+/// streams. Until both DataChannels open, every send keeps using QUIC.
+pub async fn start_native_webrtc_offer(
+    iroh_ctrl_in_tx: mpsc::Sender<Bytes>,
+    app_ctrl_tx: mpsc::Sender<pb::ControlEnvelope>,
+    sinks: MediaSinks,
+    answer_rx: oneshot::Receiver<String>,
+    enable_stun: bool,
+) -> Result<WebRtcBridgeHandle> {
+    let mut rtc = new_str0m_rtc();
+    let mut sockets = bind_host_ice_sockets(&mut rtc).await?;
+    if enable_stun {
+        add_punch_sockets(&mut rtc, &mut sockets, PUNCH_SOCKET_COUNT).await;
+    }
+    let mut api = rtc.sdp_api();
+    api.add_channel(DC_LABEL_CONTROL.to_string());
+    api.add_channel(DC_LABEL_MEDIA.to_string());
+    let (offer, pending) = api
+        .apply()
+        .ok_or_else(|| OpenUUError::Protocol("str0m produced no WebRTC offer".into()))?;
+
+    let framed = encode_control(&signal_envelope(
+        pb::web_rtc_signal::Kind::Offer,
+        offer.to_sdp_string(),
+        NATIVE_OFFER_TAG,
+    ))?;
+    iroh_ctrl_in_tx
+        .send(framed)
+        .await
+        .map_err(|_| OpenUUError::Wan("WebRTC signaling closed before SDP offer".into()))?;
+
+    let (handle, state, cmd_rx) = new_bridge(app_ctrl_tx.clone());
+    tokio::spawn(async move {
+        let answer = match tokio::time::timeout(NATIVE_ANSWER_TIMEOUT, answer_rx).await {
+            Ok(Ok(sdp)) => sdp,
+            _ => {
+                debug!("native WebRTC offer got no answer; staying on iroh");
+                state.alive.store(false, Ordering::Release);
+                return;
+            }
+        };
+        let accepted = SdpAnswer::from_sdp_string(&answer)
+            .map_err(|e| e.to_string())
+            .and_then(|a| rtc.sdp_api().accept_answer(pending, a).map_err(|e| e.to_string()));
+        if let Err(e) = accepted {
+            warn!("native WebRTC answer rejected: {e}");
+            state.alive.store(false, Ordering::Release);
+            return;
+        }
+        run_webrtc_loop(
+            rtc,
+            sockets,
+            None,
+            cmd_rx,
+            iroh_ctrl_in_tx,
+            app_ctrl_tx,
+            Some(sinks),
+            state,
+        )
+        .await;
+    });
+    Ok(handle)
+}
+
+/// Splits a reassembled media DataChannel message back into a frame for the app.
+fn deliver_media(sinks: &MediaSinks, kind: u8, data: &[u8]) {
+    match kind {
+        DC_KIND_VIDEO if data.len() >= VIDEO_HEADER_LEN => {
+            let Ok((codec, flags, window_id, timestamp_us, width, height, len)) =
+                VideoFrame::decode_header(&data[..VIDEO_HEADER_LEN])
+            else {
+                return;
+            };
+            let payload = &data[VIDEO_HEADER_LEN..];
+            if payload.len() != len {
+                warn!(len, got = payload.len(), "WebRTC video frame length mismatch");
+                return;
+            }
+            let frame = VideoFrame {
+                codec,
+                flags,
+                window_id,
+                timestamp_us,
+                width,
+                height,
+                payload: Bytes::copy_from_slice(payload),
+            };
+            // Same policy as a full QUIC video queue: drop rather than stall the event loop.
+            let _ = sinks.video.try_send(frame);
+        }
+        DC_KIND_AUDIO if data.len() >= AUDIO_HEADER_LEN => {
+            let Ok((codec, flags, channels, sample_rate, timestamp_us, len)) =
+                AudioFrame::decode_header(&data[..AUDIO_HEADER_LEN])
+            else {
+                return;
+            };
+            let payload = &data[AUDIO_HEADER_LEN..];
+            if payload.len() != len {
+                return;
+            }
+            let _ = sinks.audio.try_send(AudioFrame {
+                codec,
+                flags,
+                channels,
+                sample_rate,
+                timestamp_us,
+                payload: Bytes::copy_from_slice(payload),
+            });
+        }
+        _ => {}
+    }
+}
+
 fn new_str0m_rtc() -> Rtc {
     let provider = Arc::new(str0m::crypto::from_feature_flags());
     RtcConfig::new()
@@ -509,12 +726,18 @@ pub async fn accept_browser_webrtc_offer(
     iroh_ctrl_in_tx: mpsc::Sender<Bytes>,
     host_ctrl_out_tx: mpsc::Sender<pb::ControlEnvelope>,
     enable_stun: bool,
+    native_peer: bool,
 ) -> Result<(WebRtcBridgeHandle, String)> {
     let offer = SdpOffer::from_sdp_string(offer_sdp)
         .map_err(|e| OpenUUError::Protocol(format!("invalid WebRTC SDP offer: {e}")))?;
 
     let mut rtc = new_str0m_rtc();
-    let sockets = bind_host_ice_sockets(&mut rtc).await?;
+    let mut sockets = bind_host_ice_sockets(&mut rtc).await?;
+    // A native client brings its own spread of punch sockets; match it so ICE has
+    // many tuples to try. Browsers keep the fast single-socket answer.
+    if enable_stun && native_peer {
+        add_punch_sockets(&mut rtc, &mut sockets, PUNCH_SOCKET_COUNT).await;
+    }
     let mut trickle = None;
     if enable_stun {
         if let Some(primary) = sockets
@@ -555,41 +778,16 @@ pub async fn accept_browser_webrtc_offer(
         .await
         .map_err(|_| OpenUUError::Wan("WebRTC signaling closed before SDP answer".into()))?;
 
-    let (cmd_tx, cmd_rx) = mpsc::channel::<BridgeCommand>(96);
-    let media_ready = Arc::new(AtomicBool::new(false));
-    let ctrl_ready = Arc::new(AtomicBool::new(false));
-    let alive = Arc::new(AtomicBool::new(true));
-    let rtt_ms = Arc::new(AtomicU32::new(0));
-    let remote_peer_addr = Arc::new(Mutex::new(None));
-    let dropped_pframe_windows = Arc::new(Mutex::new(HashMap::new()));
-    let last_kf_request = Arc::new(Mutex::new(HashMap::new()));
-
-    let handle = WebRtcBridgeHandle {
-        cmd_tx,
-        host_ctrl_out_tx: host_ctrl_out_tx.clone(),
-        media_ready: Arc::clone(&media_ready),
-        ctrl_ready: Arc::clone(&ctrl_ready),
-        alive: Arc::clone(&alive),
-        rtt_ms: Arc::clone(&rtt_ms),
-        remote_peer_addr: Arc::clone(&remote_peer_addr),
-        dropped_pframe_windows: Arc::clone(&dropped_pframe_windows),
-        last_kf_request: Arc::clone(&last_kf_request),
-    };
-
-    tokio::spawn(run_host_webrtc_loop(
+    let (handle, state, cmd_rx) = new_bridge(host_ctrl_out_tx.clone());
+    tokio::spawn(run_webrtc_loop(
         rtc,
         sockets,
         trickle,
         cmd_rx,
         iroh_ctrl_in_tx,
         host_ctrl_out_tx,
-        media_ready,
-        ctrl_ready,
-        alive,
-        rtt_ms,
-        remote_peer_addr,
-        dropped_pframe_windows,
-        last_kf_request,
+        None,
+        state,
     ));
 
     Ok((handle, answer_sdp))
@@ -625,22 +823,30 @@ async fn recv_udp_packet(
     }
 }
 
+/// Drives one str0m connection for either side. `host_ctrl_out_tx` receives control
+/// envelopes from the peer. `media_sink` is set on a native client: media arriving on the
+/// media channel goes there instead of being ignored.
 #[allow(clippy::too_many_arguments)]
-async fn run_host_webrtc_loop(
+async fn run_webrtc_loop(
     mut rtc: Rtc,
     sockets: Vec<BoundCandidateSocket>,
     trickle: Option<(Arc<UdpSocket>, String, u32)>,
     mut cmd_rx: mpsc::Receiver<BridgeCommand>,
     iroh_ctrl_in_tx: mpsc::Sender<Bytes>,
     host_ctrl_out_tx: mpsc::Sender<pb::ControlEnvelope>,
-    media_ready: Arc<AtomicBool>,
-    ctrl_ready: Arc<AtomicBool>,
-    alive: Arc<AtomicBool>,
-    rtt_ms: Arc<AtomicU32>,
-    remote_peer_addr: Arc<Mutex<Option<SocketAddr>>>,
-    dropped_pframe_windows: Arc<Mutex<HashMap<u32, Instant>>>,
-    last_kf_request: Arc<Mutex<HashMap<u32, Instant>>>,
+    media_sink: Option<MediaSinks>,
+    state: BridgeState,
 ) {
+    let BridgeState {
+        media_ready,
+        ctrl_ready,
+        alive,
+        rtt_ms,
+        remote_peer_addr,
+        dropped_pframe_windows,
+        last_kf_request,
+    } = state;
+    let mut media_reassembler = ChunkReassembler::default();
     let (udp_rx_tx, mut udp_rx) = mpsc::channel::<IncomingUdpPacket>(256);
     let mut reader_tasks = Vec::with_capacity(sockets.len());
 
@@ -777,7 +983,11 @@ async fn run_host_webrtc_loop(
                         }
                     }
                     Event::ChannelData(cd) => {
-                        if ctrl_chan_id == Some(cd.id) {
+                        if let (Some(sinks), true) = (&media_sink, media_chan_id == Some(cd.id)) {
+                            if let Some((kind, payload)) = media_reassembler.push(&cd.data) {
+                                deliver_media(sinks, kind, &payload);
+                            }
+                        } else if ctrl_chan_id == Some(cd.id) {
                             if let Some((DC_KIND_CONTROL, payload)) =
                                 ctrl_reassembler.push(&cd.data)
                             {
@@ -1012,7 +1222,20 @@ async fn run_host_webrtc_loop(
     if announced_ready {
         // A frame queued on a failed SCTP association may never arrive. Resume
         // the relay with a fresh reference for each open window.
-        trigger_host_keyframe_recovery(&host_ctrl_out_tx, &last_kf_request, 0);
+        if media_sink.is_some() {
+            // We are the receiving side: ask the host over QUIC.
+            let req = pb::ControlEnvelope {
+                seq: 0,
+                payload: Some(pb::control_envelope::Payload::RequestKeyframe(
+                    pb::RequestKeyframe { window_id: 0 },
+                )),
+            };
+            if let Ok(framed) = encode_control(&req) {
+                let _ = iroh_ctrl_in_tx.try_send(framed);
+            }
+        } else {
+            trigger_host_keyframe_recovery(&host_ctrl_out_tx, &last_kf_request, 0);
+        }
     }
     for t in reader_tasks {
         t.abort();
@@ -1139,7 +1362,7 @@ mod tests {
         let (iroh_ctrl_tx, mut iroh_ctrl_rx) = mpsc::channel::<Bytes>(16);
         let (host_ctrl_tx, mut host_ctrl_rx) = mpsc::channel::<pb::ControlEnvelope>(16);
         let (host_bridge, answer_sdp) =
-            accept_browser_webrtc_offer(&offer_sdp, iroh_ctrl_tx, host_ctrl_tx, false)
+            accept_browser_webrtc_offer(&offer_sdp, iroh_ctrl_tx, host_ctrl_tx, false, false)
                 .await
                 .unwrap();
 
