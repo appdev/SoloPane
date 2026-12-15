@@ -1602,9 +1602,46 @@ pub unsafe extern "C" fn openuu_set_app_dirs(
     .unwrap_or(-99)
 }
 
+/// Opt-in core tracing for field debugging. Off unless the marker file
+/// `~/Library/Logs/OpenUU/core-trace.enabled` exists; its first line, if any, is the
+/// filter (default: P2P upgrade, ICE and transport at debug). Output goes to
+/// `core.log` next to it. The apps never install a subscriber, so without this the
+/// core's tracing output is dropped.
+fn init_core_trace_log() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let Some(dir) = dirs::home_dir().map(|h| h.join("Library/Logs/OpenUU")) else {
+            return;
+        };
+        let Ok(marker) = std::fs::read_to_string(dir.join("core-trace.enabled")) else {
+            return;
+        };
+        let filter = marker
+            .lines()
+            .next()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .unwrap_or("openuu_core::webrtc_p2p=debug,openuu_core::transport=debug,is=debug,str0m=info")
+            .to_string();
+        let Ok(file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("core.log"))
+        else {
+            return;
+        };
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
+            .with_ansi(false)
+            .with_writer(std::sync::Mutex::new(file))
+            .try_init();
+    });
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn openuu_runtime_create(device_name: *const c_char) -> *mut OpenUURuntime {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        init_core_trace_log();
         let name = if device_name.is_null() {
             None
         } else {
@@ -1653,6 +1690,7 @@ pub unsafe extern "C" fn openuu_runtime_create_with_dir(
     config_dir: *const c_char,
 ) -> *mut OpenUURuntime {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        init_core_trace_log();
         let name = if device_name.is_null() {
             None
         } else {
