@@ -50,6 +50,9 @@ package_macos_app() {
   local APP_DIR="$2"
 
   echo "==> 2/3 Building OpenUUApp (macOS Swift release, arch=${ARCH})..."
+  # SwiftPM does not track libopenuu_core.a as an input. Without this it can keep an
+  # executable linked against an older core when no Swift file changed.
+  rm -f "$(swift build --disable-sandbox --cache-path /tmp/openuu-spm-cache --package-path "$ROOT_DIR/apps/macos" -c release --arch "$ARCH" --show-bin-path)/OpenUUApp"
   swift build \
     --disable-sandbox \
     --cache-path /tmp/openuu-spm-cache \
