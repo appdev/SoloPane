@@ -9,6 +9,6 @@ publish = false
 
 [dependencies]
 openuu-core = { path = "../../crates/openuu-core" }
-iroh = "=1.5.0"
-iroh-relay = { version = "=1.5.0", features = ["server"] }
+iroh = "=1.7.0"
+iroh-relay = { version = "=1.7.0", features = ["server"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util", "macros"] }
