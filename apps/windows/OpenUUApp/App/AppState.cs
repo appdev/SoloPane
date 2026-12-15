@@ -615,7 +615,7 @@ public sealed class AppState : ObservableBase, IDisposable
         set => SetField(ref _wanAllowInsecureTls, value);
     }
 
-    private bool _wanAllowDirectInterface;
+    private bool _wanAllowDirectInterface = true;
     public bool WanAllowDirectInterface
     {
         get => _wanAllowDirectInterface;

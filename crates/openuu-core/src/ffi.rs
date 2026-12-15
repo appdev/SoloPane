@@ -6645,7 +6645,10 @@ mod tests {
 
     #[test]
     fn ffi_direct_interface_permission_participates_in_endpoint_reuse() {
-        let legacy: WanConfig = serde_json::from_str("{}").unwrap();
+        let missing: WanConfig = serde_json::from_str("{}").unwrap();
+        assert!(missing.allow_direct_interface);
+        let legacy: WanConfig =
+            serde_json::from_str(r#"{"allow_direct_interface":false}"#).unwrap();
         assert!(!legacy.allow_direct_interface);
         assert!(host_refresh_allowed(&legacy, false));
         assert!(!host_refresh_allowed(&legacy, true));
@@ -6861,7 +6864,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(openuu_set_wan_config_json(host_rt, wan_json_1.as_ptr()), 0);
-            assert!(!(*probe_rt).snapshot_identity().wan_config.allow_direct_interface);
+            assert!((*probe_rt).snapshot_identity().wan_config.allow_direct_interface);
 
             // Simulate Host holding its shared iroh endpoint
             let host_lease = SharedIrohHostLease::new(Arc::clone(&(*host_rt).shared_iroh));

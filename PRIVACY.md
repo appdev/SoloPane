@@ -20,7 +20,7 @@ OpenUU only establishes network connections when explicitly used or configured b
 
 ### Optional physical adapter access on macOS and Windows
 
-The **Allow direct P2P over physical adapters** setting is off by default. When enabled, native IPv4 probes and peer connections may travel outside a local VPN or proxy. STUN providers and remote peers may see your real public IP and UDP port. If the system supplies a synthetic Fake-IP for `stun.cloudflare.com`, OpenUU may ask Cloudflare DNS over HTTPS for that public hostname only. This lookup contains no device code, peer address, credentials or private relay name. Builds limited to OpenUU's own STUN server skip it. To return all native connections to system routing, turn the option off, save and restart OpenUU and any Windows background service.
+The **Allow direct P2P over physical adapters** setting is on by default, including after upgrades. While it is on, native IPv4 probes and peer connections may travel outside a local VPN or proxy. STUN providers and remote peers may see your real public IP and UDP port. If the system supplies a synthetic Fake-IP for `stun.cloudflare.com`, OpenUU may ask Cloudflare DNS over HTTPS for that public hostname only. This lookup contains no device code, peer address, credentials or private relay name. Builds limited to OpenUU's own STUN server skip it. To return all native connections to system routing, turn the option off, save and restart OpenUU and any Windows background service.
 
 ## Local Data Storage
 

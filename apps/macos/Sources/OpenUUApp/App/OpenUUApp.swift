@@ -346,7 +346,7 @@ final class AppState: ObservableObject {
     @Published var wanRelayAuthToken: String = AppState.defaultRelayToken
     @Published var wanEnablePublicFallback: Bool = true
     @Published var wanAllowInsecureTLS: Bool = false
-    @Published private(set) var wanAllowDirectInterface = false
+    @Published private(set) var wanAllowDirectInterface = true
     @Published var hostLinkBadge: String = ""
 
     private var discoveryTimer: Timer?
@@ -1321,7 +1321,7 @@ final class AppState: ObservableObject {
             wanRelayAuthToken = snap.wan_config.relay_auth_token ?? ""
             wanEnablePublicFallback = snap.wan_config.enable_public_fallback
             wanAllowInsecureTLS = snap.wan_config.allow_insecure_tls
-            wanAllowDirectInterface = snap.wan_config.allow_direct_interface ?? false
+            wanAllowDirectInterface = snap.wan_config.allow_direct_interface ?? true
         }
     }
 

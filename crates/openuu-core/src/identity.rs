@@ -61,9 +61,10 @@ pub struct WanConfig {
     /// Allow self-signed TLS certificates when deploying pure-IP HTTPS servers without a domain.
     #[serde(default)]
     pub allow_insecure_tls: bool,
-    /// Opt in to IPv4 STUN and native P2P using a physical desktop adapter.
-    /// Old profiles must not start sending traffic outside a VPN on upgrade.
-    #[serde(default)]
+    /// Bind IPv4 STUN and native P2P to the physical desktop adapter so local
+    /// TUN proxies (FlClash, Mihomo, aTrust...) don't swallow the punch traffic.
+    /// On by default, profiles without the field included; users can turn it off.
+    #[serde(default = "default_true")]
     pub allow_direct_interface: bool,
 }
 
@@ -75,7 +76,7 @@ impl Default for WanConfig {
             relay_auth_token: default_relay_auth_token(),
             enable_public_fallback: true,
             allow_insecure_tls: false,
-            allow_direct_interface: false,
+            allow_direct_interface: true,
         }
     }
 }
@@ -681,11 +682,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn physical_route_permission_is_opt_in_and_failed_saves_roll_back() {
-        let mut cfg: WanConfig = serde_json::from_str("{}").unwrap();
+    fn physical_route_is_on_by_default_and_failed_saves_roll_back() {
+        let missing: WanConfig = serde_json::from_str("{}").unwrap();
+        assert!(missing.allow_direct_interface);
+        assert!(WanConfig::default().allow_direct_interface);
+        let cfg: WanConfig =
+            serde_json::from_str(r#"{"allow_direct_interface":false}"#).unwrap();
         assert!(!cfg.allow_direct_interface);
-        assert!(!WanConfig::default().allow_direct_interface);
-        cfg.allow_direct_interface = true;
         let dir = std::env::temp_dir().join(format!("openuu-route-{}", Uuid::new_v4()));
         let mut id = DeviceIdentity::load_or_create(Some(&dir), None).unwrap();
         id.set_wan_config(cfg.clone()).unwrap();
@@ -694,7 +697,7 @@ mod tests {
         loaded.set_wan_config(WanConfig::default()).unwrap();
         loaded.config_path = dir.join("identity.json").join("invalid");
         assert!(loaded.set_wan_config(cfg).is_err());
-        assert!(!loaded.wan_config.allow_direct_interface);
+        assert!(loaded.wan_config.allow_direct_interface);
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -149,7 +149,7 @@ public sealed class WanConfigModel : IEquatable<WanConfigModel>
     public bool AllowInsecureTls { get; set; } = false;
 
     [JsonPropertyName("allow_direct_interface")]
-    public bool AllowDirectInterface { get; set; }
+    public bool AllowDirectInterface { get; set; } = true;
 
     internal bool HasSameServerSettings(WanConfigModel? other)
     {
