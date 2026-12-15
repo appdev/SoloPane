@@ -513,12 +513,17 @@ async fn bind_host_ice_sockets(rtc: &mut Rtc) -> Result<Vec<BoundCandidateSocket
     Ok(bound)
 }
 
-/// Opens `count` extra sockets on the physical LAN IPv4 and returns a server-reflexive
-/// candidate for each one that got a STUN mapping; the sockets join `bound`. ICE then checks
-/// every local/remote socket pair, so the direct path survives a NAT or firewall that drops
-/// some 5-tuples. Binding the LAN IP (not 0.0.0.0) keeps the traffic off local TUN proxies
-/// through scoped routing.
-async fn gather_punch_candidates(bound: &mut Vec<BoundCandidateSocket>, count: usize) -> Vec<Candidate> {
+/// A punch socket's STUN mapping plus its own local address.
+struct PunchCandidate {
+    srflx: Candidate,
+    local_addr: SocketAddr,
+}
+
+/// Opens `count` extra sockets on the physical LAN IPv4 and returns the ones that got a STUN
+/// mapping; the sockets join `bound`. ICE then checks every local/remote socket pair, so the
+/// direct path survives a NAT or firewall that drops some 5-tuples. Binding the LAN IP (not
+/// 0.0.0.0) keeps the traffic off local TUN proxies through scoped routing.
+async fn gather_punch_candidates(bound: &mut Vec<BoundCandidateSocket>, count: usize) -> Vec<PunchCandidate> {
     let mut out = Vec::new();
     let Some(lan_ip) = local_private_ipv4s().into_iter().next() else {
         return out;
@@ -539,7 +544,7 @@ async fn gather_punch_candidates(bound: &mut Vec<BoundCandidateSocket>, count: u
         let Ok((socket, Some(cand))) = res else { continue };
         let Ok(local_addr) = socket.local_addr() else { continue };
         bound.push(BoundCandidateSocket { socket, local_addr });
-        out.push(cand);
+        out.push(PunchCandidate { srflx: cand, local_addr });
     }
     debug!(gathered = out.len(), count, %lan_ip, "WebRTC punch sockets gathered");
     out
@@ -667,6 +672,19 @@ pub async fn start_native_webrtc_offer(
     Ok(handle)
 }
 
+/// str0m only answers a peer's check on an address that is a local host candidate, and
+/// drops it as "unknown interface" otherwise. Register each punch socket's own address so
+/// the peer's checks to our mapping get answered. These private addresses are not
+/// signalled: the peer could never reach them. The host candidate also outranks the
+/// srflx one with the same base, so ICE folds their pairs into one per remote address.
+fn add_punch_bases(rtc: &mut Rtc, punch: &[PunchCandidate]) {
+    for p in punch {
+        if let Ok(host) = Candidate::host(p.local_addr, Protocol::Udp) {
+            rtc.add_local_candidate(host);
+        }
+    }
+}
+
 /// Splits a reassembled media DataChannel message back into a frame for the app.
 fn deliver_media(sinks: &MediaSinks, kind: u8, data: &[u8]) {
     match kind {
@@ -744,10 +762,13 @@ pub async fn accept_browser_webrtc_offer(
     let mut sockets = bind_host_ice_sockets(&mut rtc).await?;
     // A native client brings its own spread of punch sockets; match it so ICE has
     // many tuples to try. Browsers keep the fast single-socket answer.
-    if enable_stun && native_peer {
-        for cand in gather_punch_candidates(&mut sockets, PUNCH_SOCKET_COUNT).await {
-            rtc.add_local_candidate(cand);
-        }
+    let punch = if enable_stun && native_peer {
+        gather_punch_candidates(&mut sockets, PUNCH_SOCKET_COUNT).await
+    } else {
+        Vec::new()
+    };
+    for p in &punch {
+        rtc.add_local_candidate(p.srflx.clone());
     }
     let mut trickle = None;
     if enable_stun {
@@ -770,6 +791,7 @@ pub async fn accept_browser_webrtc_offer(
         .accept_offer(offer)
         .map_err(|e| OpenUUError::Protocol(format!("str0m accept_offer failed: {e}")))?;
     let answer_sdp = answer.to_sdp_string();
+    add_punch_bases(&mut rtc, &punch);
 
     // Immediately send SDP Answer over the authenticated `iroh` control stream
     let answer_env = pb::ControlEnvelope {
@@ -847,7 +869,7 @@ async fn run_webrtc_loop(
     iroh_ctrl_in_tx: mpsc::Sender<Bytes>,
     host_ctrl_out_tx: mpsc::Sender<pb::ControlEnvelope>,
     media_sink: Option<MediaSinks>,
-    deferred_candidates: Vec<Candidate>,
+    deferred_candidates: Vec<PunchCandidate>,
     state: BridgeState,
 ) {
     let BridgeState {
@@ -861,9 +883,10 @@ async fn run_webrtc_loop(
     } = state;
     let mut media_reassembler = ChunkReassembler::default();
     // Start checking from the deferred candidates now; announce them a little later.
+    add_punch_bases(&mut rtc, &deferred_candidates);
     let mut to_announce: Vec<String> = deferred_candidates
         .into_iter()
-        .filter_map(|c| rtc.add_local_candidate(c).map(|added| added.to_sdp_string()))
+        .filter_map(|p| rtc.add_local_candidate(p.srflx).map(|added| added.to_sdp_string()))
         .collect();
     let announce_at = tokio::time::Instant::now() + PUNCH_TRICKLE_DELAY;
     let (udp_rx_tx, mut udp_rx) = mpsc::channel::<IncomingUdpPacket>(256);
