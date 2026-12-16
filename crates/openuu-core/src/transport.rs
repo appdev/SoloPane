@@ -277,7 +277,7 @@ impl SessionBackend {
                     LinkMode::WanRelay
                 } else { mode };
                 let link_transport = LinkTransport::Quic;
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 let (mode, link_transport) =
                     crate::tailscale::path(addr.ip()).unwrap_or((mode, link_transport));
                 let physical_lan = mode == LinkMode::Lan && is_verified_physical_lan_peer(addr.ip());
@@ -301,7 +301,7 @@ impl SessionBackend {
                 let addr = c.remote_address();
                 let is_v6 = addr.is_ipv6();
                 let proto = match (tel.mode, is_v6) {
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "macos", windows))]
                     _ if matches!(tel.link_transport, LinkTransport::Tailscale | LinkTransport::TailscalePending) => "QUIC (Tailscale)",
                     #[cfg(feature = "embedded-tsnet")]
                     _ if crate::tsnet::is_overlay(addr.ip()) => {
@@ -651,6 +651,8 @@ type DiagWaiterMap =
 /// A live multiplexed QUIC session (used symmetrically by both Host and Client over LAN Quinn or WAN Iroh),
 /// with optional transparent WebRTC P2P data-plane upgrade (`str0m`) for browser clients.
 pub struct PeerSession {
+    #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
+    system_tail: bool,
     pub(crate) switching_capture: std::sync::atomic::AtomicBool,
     backend: SessionBackend,
     webrtc_bridge: Arc<std::sync::RwLock<Option<WebRtcBridgeHandle>>>,
@@ -682,7 +684,17 @@ impl PeerSession {
                 }
             }
         }
-        self.backend.link_telemetry()
+        let link = self.backend.link_telemetry();
+        #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
+        if self.system_tail {
+            return LinkTelemetry {
+                mode: LinkMode::WanRelay, // Conservative media budget while the VPN owns path selection.
+                link_transport: LinkTransport::TailscaleSystem,
+                physical_lan: false,
+                ..link
+            };
+        }
+        link
     }
 
     pub fn detailed_transport_metrics(&self) -> (LinkTelemetry, String, bool, u32, u64, u64) {
@@ -1765,7 +1777,7 @@ pub(crate) async fn dial_quinn(
     } else {
         "[::]:0".parse().unwrap()
     };
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let prepared = match prepared {
         Some(ep) => Some(ep),
         None => crate::tailscale::client(host_addr.ip()).await?,
@@ -2544,6 +2556,10 @@ fn spawn_session_loops(
     });
 
     let session = Arc::new(PeerSession {
+        #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
+        system_tail: matches!(&backend, SessionBackend::Quinn(conn)
+            if crate::tailscale::mobile::enabled()
+                && crate::tailscale::mobile::tunnel_source(conn.remote_address().ip()).is_some()),
         switching_capture: std::sync::atomic::AtomicBool::new(false),
         backend,
         webrtc_bridge,
@@ -3109,7 +3125,7 @@ mod tests {
         .expect("tsnet QUIC timed out");
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[tokio::test]
     #[ignore = "requires two helper processes from scripts/test-tailscale-plugin.sh"]
     async fn plugin_tsnet_quic() {

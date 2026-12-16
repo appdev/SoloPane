@@ -34,6 +34,12 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "std"] }
 uuid = { version = "1", features = ["v4"] }
 
+[target.'cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))'.dependencies]
+simple-dns = "0.13"
+
+[dev-dependencies]
+simple-dns = "0.13"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis"] }
 

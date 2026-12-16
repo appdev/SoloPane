@@ -13,7 +13,7 @@ pub mod webrtc_p2p;
 
 pub use identity::{default_cache_dir, set_global_app_dirs};
 
-#[cfg(any(target_os = "macos", feature = "embedded-tsnet"))]
+#[cfg(any(target_os = "macos", windows, feature = "embedded-tsnet"))]
 mod ts_socket;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android", target_env = "ohos"))]
 mod tailscale;

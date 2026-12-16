@@ -63,7 +63,7 @@ Copy-Item -Force $coreDllSrc (Join-Path $nativeOutDir "openuu_core.dll")
 $csprojPath = Join-Path $RootDir "apps\windows\OpenUUApp\OpenUUApp.csproj"
 [xml]$csprojXml = Get-Content $csprojPath -Encoding UTF8
 $appVersion = ($csprojXml.Project.PropertyGroup.Version | Select-Object -First 1)
-if (-not $appVersion) { $appVersion = "0.12.0" }
+if (-not $appVersion) { $appVersion = "0.12.1" }
 
 $verNums = ($appVersion -split '[\.-]' | Select-Object -First 3)
 $vMaj = if ($verNums.Count -ge 1) { [int]$verNums[0] } else { 0 }
@@ -194,10 +194,13 @@ if (Test-Path $publishDir) {
 
 $scValue = if ($SelfContained) { "true" } else { "false" }
 Write-Host "==> 3/5 Publishing OpenUUApp v$appVersion (.NET 8 WPF win-x64, self-contained=$scValue)..."
+& (Join-Path $PSScriptRoot "build-tailscale-plugin.ps1")
+$pluginHash = (Get-FileHash (Join-Path $RootDir "build\plugins\OpenUU-Tailscale-win-x64.exe") -Algorithm SHA256).Hash
 dotnet publish $csprojPath `
     -c Release `
     -r win-x64 `
     --self-contained $scValue `
+    -p:TailscalePluginHash=$pluginHash `
     -p:PublishSingleFile=false `
     -p:DebugType=embedded `
     -o $publishDir

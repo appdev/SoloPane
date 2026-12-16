@@ -107,7 +107,7 @@ OpenUU 可以只传一个软件窗口。它按原尺寸出现在你的桌面上�
 macOS、Windows 与 Linux 桌面端同时包含控制端与被控端，内置 10 种界面语言。
 
 - **6 项侧边栏**（Linux 为 5 项）。日常使用：`远程控制`、`设备列表`、`链路检测`；配置与管理：`安全与权限`（系统权限、Windows 服务状态、信任设备）、`网络与日志`（寻址与中继配置、日志；Linux 合并于`设置`）、`设置`（语言、开机自启、画质、音频与键鼠协同、软件更新）。
-- **开机自启与启动后自动开启被控。** macOS 通过 `SMAppService` 注册登录项；Windows 在服务模式下切换服务启动类型，便携模式下使用最高权限的登录计划任务。另有独立开关在应用启动时自动开启被控，无人值守的电脑重启后即可连接。
+- **开机自启、自动开启被控与 macOS 菜单栏常驻模式。** macOS 通过 `SMAppService` 注册登录项，支持驻留顶部菜单栏并在关闭所有窗口后隐藏 Dock 图标（开机自启时静默无窗口运行）；Windows 在服务模式下切换服务启动类型，便携模式下使用最高权限的登录计划任务。另有独立开关在应用启动时自动开启被控，无人值守的电脑重启后即可连接。
 - **白话版「链路检测」。** 在不打断现有会话的前提下探测目标设备，用通俗的话说明连接路径（局域网 / P2P / 中继）、延迟、抖动、丢包、帧率节奏和画面清晰度；每台设备的检测报告单独保存。双端对比 **NAT 类型**（`锥形 NAT` / `对称型 NAT4` / `UDP 受限`）与 **公网 IPv6** 状态。一键复制 AI 提示词，用来开启路由器 IPv6 / UPnP，或为 `Clash / Mihomo / Surge / Sing-box / v2rayN` 添加 `DIRECT` 直连与 Fake-IP 绕过规则。
 - **Windows `SYSTEM` 服务与锁屏控制。** 可选的 `OpenUUService` 以 `NT AUTHORITY\SYSTEM` 身份运行被控端，开机即启动，并在 `Win+L` 锁屏和 UAC 弹窗之间自动跟随输入桌面，可以远程唤醒锁屏并输入密码或 PIN。可在安装向导或 **设置** 中安装。
 
@@ -305,13 +305,17 @@ OpenUU 默认使用公共节点，开箱即可跨公网连接，不需要先准�
 open ./build/OpenUU.app
 ```
 
-**macOS 可选 Tailscale 网络扩展**
+**Android 和 iOS**
+
+先在手机的 Tailscale 官方应用中连接到被控端所在的网络，并启用 MagicDNS。在 OpenUU 的 **设置 → Tailscale** 打开「使用系统 Tailscale」，输入 9 位设备码和 OpenUU 访问密码即可。自动模式保留局域网和 Iroh，勾选「新建远控连接仅用 Tailscale」后不再回退。实际走 Tailscale 时，会话显示 Tailscale 和延迟。详见[手机端设置](docs/tailscale.md#手机端设置)。
+
+**macOS 和 Windows x64 可选 Tailscale 网络扩展**
 
 打开 **设置 → Tailscale**。默认关闭，保留现有局域网和 Iroh 路径。已有 Tailscale 的用户选择 **系统客户端** 即可使用本机登录状态。可直接 **下载并安装** 独立组件，也可选择 **从文件安装** 对应版本和架构的插件，选择 **独立插件** 后通过 Tailscale 官网登录。插件作为独立节点入网，每次只启用一种接入方式。
 
 在首页输入 9 位 OpenUU 设备码。勾选「新建远控连接仅用 Tailscale」后，优先使用本地信任记录，必要时通过已配置的寻址服务查询设备身份。远控和音视频只走 Tailscale。无法唯一匹配时，可选择设备或输入私网 IPv4、MagicDNS 名称。被控端须开启 OpenUU 被控服务，网络策略需允许其 UDP 端口（默认 39481）。使用原有 OpenUU 访问密码。**新建远控连接仅用 Tailscale** 只允许连接本机可见的私网设备，不改变被控端其他监听方式。详见[接入方式、路由和验证](docs/tailscale.md)。
 
-Mac 的设备列表和并行操控工作台会按会话显示路径与延迟。Tailscale 连接显示「Tailscale 直连」或「Tailscale 中继」，Iroh 跨网连接显示「Iroh 直连」或「OpenUU 中继」。节点尚未报告路径时显示「Tailscale 确认中」。
+Mac 和 Windows 的设备列表和并行操控工作台会按会话显示路径与延迟。Tailscale 连接显示「Tailscale 直连」或「Tailscale 中继」，Iroh 跨网连接显示「Iroh 直连」或「OpenUU 中继」。节点尚未报告路径时显示「Tailscale 确认中」。
 
 可选插件需 Go 1.27.4 或更新版本及 Python 3。Apple Silicon 本地测试构建命令如下。
 
@@ -323,6 +327,9 @@ MACOS_ARCH=arm64 OPENUU_ENABLE_TS_PLUGIN=1 ./scripts/build-macos.sh
 ```
 
 **Windows 控制端 & 被控端**
+
+Windows 构建还需 Go 1.27.4 和 Python 3。构建脚本会单独生成可选插件。开发版请在设置中选「独立插件 → 从文件安装」，使用同一次构建生成的 `build\plugins\OpenUU-Tailscale-win-x64.exe`。OpenUU 桌面程序运行时，插件可用于控制和被控。若 Windows 服务已接管被控，请用系统 Tailscale 接受连接，插件仍可用于控制其他设备。
+
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1
 .\build\OpenUU-Windows\OpenUU.exe

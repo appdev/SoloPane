@@ -9,8 +9,9 @@
     content="OpenUU 是免费开源的远程控制工具。除了完整远程桌面，还能把家里或公司电脑上的单个软件窗口拉到当前屏幕并排使用，也能在电脑上远程操控安卓手机。支持 Mac、Windows、Linux、安卓、iPhone / iPad，以及免安装的浏览器网页版。"
   />
   <meta name="theme-color" content="#fafafa" />
-  <link rel="icon" type="image/png" href="/favicon.png" />
-  <link rel="apple-touch-icon" href="/assets/logo-192.png" />
+  <link rel="icon" href="/favicon.ico" sizes="48x48" />
+  <link rel="icon" type="image/png" sizes="64x64" href="/favicon.png" />
+  <link rel="apple-touch-icon" sizes="192x192" href="/assets/logo-192.png" />
 
   <link rel="alternate" hreflang="zh-Hans" href="https://openuu.1kb.ren/?lang=zh-Hans" />
   <link rel="alternate" hreflang="zh-Hant" href="https://openuu.1kb.ren/?lang=zh-Hant" />
@@ -35,6 +36,16 @@
   <meta name="twitter:card" content="summary_large_image" />
 
   <link rel="stylesheet" href="/styles.css?v=20261215-2" />
+  <style>
+    .hm-verify{margin-top:18px;padding:11px 15px;border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.78);display:flex;align-items:center;gap:9px;font-size:.79rem;line-height:1.58;color:var(--ink-secondary)}
+    .hm-verify svg{flex-shrink:0;color:var(--accent-ink)}
+    .hm-verify p{margin:0;overflow-wrap:anywhere}
+    .hm-verify code,.footer-verify code{font-family:var(--font-mono);font-size:.75rem;padding:1.5px 6px;border-radius:5px;background:var(--surface);border:1px solid var(--line);color:var(--ink)}
+    .hm-verify a{color:var(--accent-ink);font-weight:550;text-decoration:underline;text-decoration-color:rgba(13,148,136,.3);text-underline-offset:2px}
+    .footer-verify{margin-top:14px;padding-top:14px;border-top:1px dashed var(--line);font-size:.77rem;line-height:1.6;color:var(--ink-muted)}
+    .footer-verify p{margin:0}
+    .footer-verify a{color:var(--ink-secondary);text-decoration:underline;text-underline-offset:2px}
+  </style>
 </head>
 <body>
   <!-- ========================================================================
@@ -139,11 +150,9 @@
       <div class="container">
         <div class="hero-split">
         <div class="hero-copy">
-        <a href="#whats-new" class="hero-announce">
+        <a href="#harmonyos" class="hero-announce">
           <i class="live-dot" aria-hidden="true"></i>
-          <b>v0.12.0</b>
-          <span data-i18n="hero.announce">自动切回直连、锁原画与 Tailscale</span>
-          <span aria-hidden="true">›</span>
+          <span data-i18n="hero.announce">全新 · 鸿蒙 NEXT 原生控制端开启公测（PC / 平板 / 手机）›</span>
         </a>
 
         <h1 data-i18n-html="hero.h1">把另一台电脑上的软件，<br />直接拉到眼前用。</h1>
@@ -156,7 +165,7 @@
           <a
             id="hero-dl-btn"
             data-dl-role="macos"
-            href="https://github.com/onekb/OpenUU/releases/download/v0.12.0/OpenUU-v0.12.0-macOS-arm64.dmg"
+            href="https://github.com/onekb/OpenUU/releases/download/v0.12.1/OpenUU-v0.12.1-macOS-arm64.dmg"
             class="btn btn-lg btn-primary"
           >
             <span id="hero-dl-label">免费下载 Mac 版</span>
@@ -176,7 +185,7 @@
           <i aria-hidden="true">·</i>
           <span data-i18n="hero.r3">支持 10 种语言</span>
           <i aria-hidden="true">·</i>
-          <span class="ver-tag"><span data-i18n="hero.ver_prefix">当前版本 </span><b data-ver>v0.12.0</b></span>
+          <span class="ver-tag"><span data-i18n="hero.ver_prefix">当前版本 </span><b data-ver>v0.12.1</b></span>
         </div>
         </div>
 
@@ -748,31 +757,6 @@
       </div>
     </section>
 
-    <section class="container release-strip" id="whats-new" aria-labelledby="news-title">
-      <header>
-        <h2 id="news-title"><span data-i18n="news.title">版本亮点</span> <span>v0.12.0</span></h2>
-        <a href="https://github.com/onekb/OpenUU/releases/tag/v0.12.0" target="_blank" rel="noopener noreferrer"><span data-i18n="news.notes">完整更新日志</span> ↗</a>
-      </header>
-      <div class="release-features">
-        <article>
-          <svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="4" cy="17" r="2.5"/><circle cx="20" cy="17" r="2.5"/><path d="M6.5 17h11M5 11l3-4m2-2h4m2 2 3 4"/></svg>
-          <h3 data-i18n="news.direct">从中继自动切回直连</h3>
-          <p data-i18n="news.direct_desc">原生客户端通过中继连上后，会继续尝试 P2P 直连。一旦成功，当前会话自动切换，无需重连。</p>
-        </article>
-        <article>
-          <svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8V4h4m10 0h4v4m0 8v4h-4M7 20H3v-4M9 9h6m-3 0v7m-2 0h4"/></svg>
-          <h3 data-i18n="news.quality">看小字时，试试「锁原画」</h3>
-          <p data-i18n="news.quality_desc">两端更新后，在原生客户端的画质菜单选择「锁原画」。带宽不足时保持原画档分辨率，帧率可能降低。</p>
-        </article>
-        <article>
-          <svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="m6.3 15.7 4.4-8.4m2.6 0 4.4 8.4M8 18h8"/></svg>
-          <h3 data-i18n="news.tail">Mac 可选 Tailscale</h3>
-          <p data-i18n="news.tail_desc">两台 Mac 在同一 Tailscale 网络中互相可见时，勾选「新建远控连接仅用 Tailscale」，用原来的 9 位设备码和访问密码连接。会话状态会显示直连或中继。</p>
-          <a href="#tailscale"><span data-i18n="tail.link">Tailscale 接入与下载</span> ↓</a>
-        </article>
-      </div>
-    </section>
-
     <!-- ======================================================================
          WHY — SINGLE-APP WINDOW SPOTLIGHT + CORE PILLARS
          ====================================================================== -->
@@ -1126,7 +1110,7 @@
       <div class="container">
         <div class="sec-head" data-reveal>
           <h2 data-i18n="dl.h2">免费下载 OpenUU</h2>
-          <p><span data-i18n="dl.sub_prefix">系统已自动为你标出适合当前设备的安装包（最新版本 </span><span data-ver>v0.12.0</span><span data-i18n="dl.sub_suffix">，全部原生客户端均内置 10 种语言）。</span></p>
+          <p><span data-i18n="dl.sub_prefix">系统已自动为你标出适合当前设备的安装包（最新版本 </span><span data-ver>v0.12.1</span><span data-i18n="dl.sub_suffix">，全部原生客户端均内置 10 种语言）。</span></p>
         </div>
 
         <!-- Download mirror speed test: R2 / CF CDN / GitHub raced in the browser -->
@@ -1173,7 +1157,7 @@
             <div class="dl-actions-col">
               <a
                 data-dl-link="macos"
-                href="https://github.com/onekb/OpenUU/releases/download/v0.12.0/OpenUU-v0.12.0-macOS-arm64.dmg"
+                href="https://github.com/onekb/OpenUU/releases/download/v0.12.1/OpenUU-v0.12.1-macOS-arm64.dmg"
                 class="btn btn-primary"
                 data-i18n="dl.mac_btn"
               >
@@ -1181,7 +1165,7 @@
               </a>
               <a
                 data-dl-link="macos-intel"
-                href="https://github.com/onekb/OpenUU/releases/download/v0.12.0/OpenUU-v0.12.0-macOS-x86_64.dmg"
+                href="https://github.com/onekb/OpenUU/releases/download/v0.12.1/OpenUU-v0.12.1-macOS-x86_64.dmg"
                 class="dl-alt-link"
                 data-i18n="dl.mac_intel"
               >
@@ -1206,7 +1190,7 @@
             <div class="dl-actions-col">
               <a
                 data-dl-link="windows"
-                href="https://github.com/onekb/OpenUU/releases/download/v0.12.0/OpenUU-v0.12.0-Windows-x64-Setup.exe"
+                href="https://github.com/onekb/OpenUU/releases/download/v0.12.1/OpenUU-v0.12.1-Windows-x64-Setup.exe"
                 class="btn btn-secondary"
                 data-i18n="dl.win_btn"
               >
@@ -1214,7 +1198,7 @@
               </a>
               <a
                 data-dl-link="windows-zip"
-                href="https://github.com/onekb/OpenUU/releases/download/v0.12.0/OpenUU-v0.12.0-Windows-x64.zip"
+                href="https://github.com/onekb/OpenUU/releases/download/v0.12.1/OpenUU-v0.12.1-Windows-x64.zip"
                 class="dl-alt-link"
                 data-i18n="dl.win_zip"
               >
@@ -1237,7 +1221,7 @@
             <div class="dl-actions-col">
               <a
                 data-dl-link="linux"
-                href="https://github.com/onekb/OpenUU/releases/download/v0.12.0/OpenUU-v0.12.0-Linux-amd64.deb"
+                href="https://github.com/onekb/OpenUU/releases/download/v0.12.1/OpenUU-v0.12.1-Linux-amd64.deb"
                 class="btn btn-secondary"
                 data-i18n="dl.linux_btn"
               >
@@ -1246,7 +1230,7 @@
               <div class="dl-alt-row">
                 <a
                   data-dl-link="linux-tar"
-                  href="https://github.com/onekb/OpenUU/releases/download/v0.12.0/OpenUU-v0.12.0-Linux-x86_64.tar.gz"
+                  href="https://github.com/onekb/OpenUU/releases/download/v0.12.1/OpenUU-v0.12.1-Linux-x86_64.tar.gz"
                   class="dl-alt-link"
                   data-i18n="dl.linux_tar"
                 >
@@ -1255,7 +1239,7 @@
                 <span class="dl-alt-sep" aria-hidden="true">·</span>
                 <a
                   data-dl-link="linux-arm64"
-                  href="https://github.com/onekb/OpenUU/releases/download/v0.12.0/OpenUU-v0.12.0-Linux-arm64.deb"
+                  href="https://github.com/onekb/OpenUU/releases/download/v0.12.1/OpenUU-v0.12.1-Linux-arm64.deb"
                   class="dl-alt-link"
                   data-i18n="dl.linux_arm64"
                 >
@@ -1278,7 +1262,7 @@
             </div>
             <a
               data-dl-link="android"
-              href="https://github.com/onekb/OpenUU/releases/download/v0.12.0/OpenUU-v0.12.0-Android-arm64.apk"
+              href="https://github.com/onekb/OpenUU/releases/download/v0.12.1/OpenUU-v0.12.1-Android-arm64.apk"
               class="btn btn-secondary"
               data-i18n="dl.and_btn"
             >
@@ -1305,7 +1289,7 @@
             </div>
             <a
               data-dl-link="ios"
-              href="https://github.com/onekb/OpenUU/releases/download/v0.12.0/OpenUU-v0.12.0-iOS-unsigned.ipa"
+              href="https://github.com/onekb/OpenUU/releases/download/v0.12.1/OpenUU-v0.12.1-iOS-unsigned.ipa"
               class="btn btn-secondary"
               data-i18n="dl.ios_btn"
             >
@@ -1345,14 +1329,15 @@
 
         <section class="tail-panel" id="tailscale" aria-labelledby="tail-title">
           <div>
-            <div class="tail-meta">macOS · <span data-ver>v0.12.0</span></div>
+            <div class="tail-meta">macOS &amp; Windows x64 · <span data-ver>v0.12.1</span></div>
             <h3 id="tail-title" data-i18n="tail.title">Tailscale 独立插件</h3>
-            <p data-i18n="tail.system">已在 Mac 上登录 Tailscale？打开 OpenUU「设置 → Tailscale」，选择「系统客户端」即可，无需安装插件。</p>
-            <p data-i18n="tail.install">也可以在设置里直接下载安装独立插件。若下载较慢，请按芯片选择与 OpenUU 版本一致的文件，在设置里点「从文件安装」，选择「独立插件」并在 Tailscale 官网登录。</p>
+            <p data-i18n="tail.system">已在电脑上登录 Tailscale？打开 OpenUU「设置 → Tailscale」，选择「系统客户端」即可，无需安装插件。</p>
+            <p data-i18n="tail.install">也可以在设置里直接下载安装独立插件。若下载较慢，请按系统与芯片选择与 OpenUU 版本一致的文件，在设置里点「从文件安装」，选择「独立插件」并在 Tailscale 官网登录。</p>
           </div>
           <div class="tail-downloads">
-            <a class="btn btn-secondary" data-dl-link="tailscale-arm64" href="https://github.com/onekb/OpenUU/releases/download/v0.12.0/OpenUU-v0.12.0-Tailscale-arm64" download>Apple Silicon ↓</a>
-            <a class="btn btn-secondary" data-dl-link="tailscale-x86_64" href="https://github.com/onekb/OpenUU/releases/download/v0.12.0/OpenUU-v0.12.0-Tailscale-x86_64" download>Intel ↓</a>
+            <a class="btn btn-secondary" data-dl-link="tailscale-arm64" href="https://github.com/onekb/OpenUU/releases/download/v0.12.1/OpenUU-v0.12.1-Tailscale-arm64" download>macOS Apple Silicon ↓</a>
+            <a class="btn btn-secondary" data-dl-link="tailscale-x86_64" href="https://github.com/onekb/OpenUU/releases/download/v0.12.1/OpenUU-v0.12.1-Tailscale-x86_64" download>macOS Intel ↓</a>
+            <a class="btn btn-secondary" data-dl-link="tailscale-win-x64" href="https://github.com/onekb/OpenUU/releases/download/v0.12.1/OpenUU-v0.12.1-Tailscale-win-x64.exe" download>Windows x64 (.exe) ↓</a>
             <a href="#mirror-bar" class="dl-alt-link"><span data-i18n="tail.mirrors">切换下载线路</span> ↑</a>
           </div>
         </section>
@@ -1447,14 +1432,14 @@
               <div class="hm-opt-actions">
                 <a
                   data-dl-link="harmonyos-hap"
-                  href="/v1/r2/v0.12.0/OpenUU-v0.12.0-HarmonyOS-unsigned-arm64.hap"
-                  download="OpenUU-v0.12.0-HarmonyOS-unsigned-arm64.hap"
+                  href="/v1/r2/v0.12.1/OpenUU-v0.12.1-HarmonyOS-unsigned-arm64.hap"
+                  download="OpenUU-v0.12.1-HarmonyOS-unsigned-arm64.hap"
                   class="btn btn-secondary"
                 >
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><polyline points="7 10 12 15 17 10"/><path d="M5 21h14"/></svg>
                   <span data-i18n="hm.o3_btn">下载未签名 .hap</span>
                 </a>
-                <span class="hm-meta" id="hm-hap-meta"><code>v0.12.0 · arm64 · 26 MB</code></span>
+                <span class="hm-meta" id="hm-hap-meta"><code>v0.12.1 · arm64 · 26 MB</code></span>
                 <div class="hm-ai">
                   <div class="hm-ai-actions">
                     <button type="button" class="hm-ai-copy" id="copy-hm-prompt">
@@ -1477,6 +1462,13 @@
               </div>
             </li>
           </ol>
+
+          <div class="hm-verify">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5l-8-3Z"/><path d="m9 12 2 2 4-4"/>
+            </svg>
+            <!--email_off--><p data-i18n-html="hm.verify">官方鸿蒙应用标识：包名 <code>ren.onekb.openuu</code> · 华为 AppGallery APP ID <code>6917624071734714463</code> · 官方支持邮箱 <a href="mailto:1@1kb.ren">1@1kb.ren</a></p><!--/email_off-->
+          </div>
         </section>
 
         <!-- Web Client (full-width banner card) -->
@@ -1499,7 +1491,7 @@
             <a data-dl-link="web" href="/web/" class="btn btn-secondary" data-i18n="dl.web_btn">在浏览器中打开 →</a>
             <a
               data-dl-link="web-zip"
-              href="https://github.com/onekb/OpenUU/releases/download/v0.12.0/OpenUU-v0.12.0-Web-Client.zip"
+              href="https://github.com/onekb/OpenUU/releases/download/v0.12.1/OpenUU-v0.12.1-Web-Client.zip"
               class="dl-alt-link"
               data-i18n="dl.web_zip"
             >
@@ -1656,7 +1648,7 @@
               <dt data-i18n="notice.contact_label">唯一联络方式</dt>
               <dd>
                 <a href="https://github.com/onekb/OpenUU/issues" target="_blank" rel="noopener noreferrer" class="official-link">github.com/onekb/OpenUU/issues</a>
-                <span class="official-hint" data-i18n="notice.contact_hint">仅支持 GitHub Issues，不提供私信、邮件、电话或其他联系方式</span>
+                <span class="official-hint" data-i18n="notice.contact_hint">仅支持 GitHub Issues，其他自称官方的联系方式均不可信</span>
               </dd>
             </div>
             <div class="official-row">
@@ -1730,8 +1722,11 @@
         <a href="https://github.com/onekb/OpenUU/issues" target="_blank" rel="noopener noreferrer" data-i18n="footer.issues">意见反馈</a>
         <a href="#official-notice" data-i18n="footer.notice">官方渠道与防骗声明</a>
         <a href="https://github.com/onekb/OpenUU/blob/main/CODE_SIGNING_POLICY.md" target="_blank" rel="noopener noreferrer">Code signing policy</a>
-        <a href="https://github.com/onekb/OpenUU/blob/main/PRIVACY.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.privacy">隐私政策</a>
+        <a href="/privacy.html" data-i18n="footer.privacy">隐私政策</a>
       </div>
+    </div>
+    <div class="container footer-verify">
+      <!--email_off--><p data-i18n-html="hm.verify">官方鸿蒙应用标识：包名 <code>ren.onekb.openuu</code> · 华为 AppGallery APP ID <code>6917624071734714463</code> · 官方支持邮箱 <a href="mailto:1@1kb.ren">1@1kb.ren</a></p><!--/email_off-->
     </div>
   </footer>
 
