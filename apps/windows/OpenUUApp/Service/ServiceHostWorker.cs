@@ -345,6 +345,7 @@ public sealed class ServiceHostWorker : IDisposable
                 }
                 else if (msg.Contains("disconnected", StringComparison.OrdinalIgnoreCase))
                 {
+                    _inputInjector.ReleaseModifiers();
                     bool wasConnected = _hasActiveHostClient;
                     bool shouldRelock = wasConnected && (
                         _cfg.LockScreenOnDisconnect
@@ -390,6 +391,11 @@ public sealed class ServiceHostWorker : IDisposable
                     _dispatcher.BeginInvoke(() => _captureManager.RelayBudget = budget);
                     break;
                 }
+                case "focus_window":
+                    _inputInjector.ReleaseModifiers(evt.WindowId ?? 0);
+                    _dispatcher.BeginInvoke(() => _captureManager.HandleDesktopFocusUpdate(
+                        evt.WindowId ?? 0, evt.OccludedWindowIds ?? Array.Empty<uint>(), evt.HasVisibilityState));
+                    break;
                 case "stream_quality":
                 {
                     bool hevcUnsupported = evt.HevcUnsupported ?? false;
@@ -522,6 +528,9 @@ public sealed class ServiceHostWorker : IDisposable
                     break;
                 }
                 default:
+                    if (evt.WindowId is uint inputId && (evt.Type is "scroll" or "key" or "text_commit" ||
+                        (evt.Type == "mouse" && evt.EventType is 1 or 3)))
+                        _dispatcher.BeginInvoke(() => _captureManager.NotifyInputActivity(inputId, evt.Type == "scroll"));
                     _inputInjector.HandleControlEvent(evt);
                     break;
             }
@@ -575,6 +584,7 @@ public sealed class ServiceHostWorker : IDisposable
     {
         if (!_isHostRunning) return;
         _mobileViewport.RestoreAll();
+        _inputInjector.ReleaseModifiers();
         _captureManager.StopAll();
         _notificationMonitor.Stop();
         _clipboardSync.Stop();
@@ -591,6 +601,7 @@ public sealed class ServiceHostWorker : IDisposable
 
     private void StopAllStreams()
     {
+        _inputInjector.ReleaseModifiers();
         _captureManager.StopAll();
         _activeStreamCount = 0;
         _hostBridge.SendWindowTopology(Array.Empty<WindowTopologyItem>());

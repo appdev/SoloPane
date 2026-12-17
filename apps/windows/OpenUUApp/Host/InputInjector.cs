@@ -13,6 +13,44 @@ public sealed class InputInjector : IDisposable
 {
     private readonly BlockingCollection<Action> _queue = new(1024);
     private readonly Thread _workerThread;
+    private readonly HashSet<ushort> _heldModifiers = new();
+    private uint _focusWindow;
+    private long _lastDesktopCursorMs = -34;
+    private int _releasePending;
+
+    public void ReleaseModifiers(uint nextFocus = 0)
+    {
+        if (_disposed || (nextFocus != 0 && nextFocus == _focusWindow)) return;
+        _focusWindow = nextFocus;
+        try
+        {
+            if (!_queue.TryAdd(ReleaseHeldModifiers))
+                Interlocked.Exchange(ref _releasePending, 1);
+        }
+        catch (InvalidOperationException) { } // Worker releases on shutdown.
+    }
+
+    private void ReleaseHeldModifiers()
+    {
+        if (_heldModifiers.Count == 0) return;
+        var releases = _heldModifiers.Select(vk => MakeVkInput(vk, false)).ToArray();
+        SendTracked(releases);
+    }
+
+    private void SendTracked(Win32Interop.INPUT[] keys)
+    {
+        uint sent = Win32Interop.SendInput((uint)keys.Length, keys, Marshal.SizeOf<Win32Interop.INPUT>());
+        for (int i = 0; i < sent; ++i)
+        {
+            var key = keys[i].U.ki;
+            if (!IsModifier(key.wVk)) continue;
+            if ((key.dwFlags & Win32Interop.KEYEVENTF_KEYUP) == 0) _heldModifiers.Add(key.wVk);
+            else _heldModifiers.Remove(key.wVk);
+        }
+    }
+
+    private static bool IsModifier(ushort vk) =>
+        vk is 0x10 or 0xA0 or 0xA1 or 0x11 or 0xA2 or 0xA3 or 0x12 or 0xA4 or 0xA5 or 0x5B or 0x5C;
     private volatile bool _disposed;
 
     private Win32Interop.POINT? _savedHostCursor;
@@ -178,7 +216,10 @@ public sealed class InputInjector : IDisposable
             if (_disposed) break;
             try { work(); }
             catch { }
+            if (Volatile.Read(ref _releasePending) != 0 && _queue.Count == 0 &&
+                Interlocked.Exchange(ref _releasePending, 0) != 0) ReleaseHeldModifiers();
         }
+        ReleaseHeldModifiers();
     }
 
     private static IntPtr ResolveHwnd(uint windowId)
@@ -420,7 +461,12 @@ public sealed class InputInjector : IDisposable
                         : (button == 2 ? Win32Interop.MOUSEEVENTF_MIDDLEUP : Win32Interop.MOUSEEVENTF_LEFTUP);
                     SendMouseAbsolute(px, py, upFlag, 0);
                 }
-                InspectAndEmitCursor();
+                long cursorMs = Environment.TickCount64;
+                if (cursorMs - _lastDesktopCursorMs >= 34)
+                {
+                    _lastDesktopCursorMs = cursorMs;
+                    InspectAndEmitCursor();
+                }
                 break;
             }
             case "scroll":
@@ -743,7 +789,7 @@ public sealed class InputInjector : IDisposable
         if (!KeyCodeMapper.TryMapCgKeyCodeToVk(cgKeyCode, out ushort vk))
             return;
 
-        bool isModifierKey = vk is 0x10 or 0xA0 or 0xA1 or 0x11 or 0xA2 or 0xA3 or 0x12 or 0xA4 or 0xA5 or 0x5B or 0x5C;
+        bool isModifierKey = IsModifier(vk);
 
         // Translate Mac/iOS/Android Command+<Key> shortcuts (Copy/Paste/Undo/Zoom `⌘+`/`⌘-`, Send `⌘+Enter`,
         // Comment `⌘+/`, Jump/Delete Word `⌘+←/→/⌫`, Switch Tab `⌘+Tab`, etc.) into Windows Ctrl+<Key>
@@ -775,7 +821,7 @@ public sealed class InputInjector : IDisposable
             if (wantCtrl) inputs.Add(MakeVkInput(0x11, false));
         }
 
-        Win32Interop.SendInput((uint)inputs.Count, inputs.ToArray(), Marshal.SizeOf<Win32Interop.INPUT>());
+        SendTracked(inputs.ToArray());
     }
 
     private static void SendKeyChord(ushort vk, uint modifiers)

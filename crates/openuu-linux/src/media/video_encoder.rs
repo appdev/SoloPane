@@ -4,7 +4,7 @@
 //! for Wayland Portal & GNOME Mutter streams.
 
 use std::os::unix::io::RawFd;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -17,6 +17,13 @@ use crate::models::{
     VIDEO_FLAG_KEYFRAME,
 };
 
+pub(crate) fn request_recovery(sink: &gst_app::AppSink) {
+    sink.call_async(|sink| {
+        let _ = sink.send_event(gstreamer_video::UpstreamForceKeyUnitEvent::builder()
+            .all_headers(true).build());
+    });
+}
+
 pub type EncodedFrameCallback = Arc<
     dyn Fn(
             u8,    // codec
@@ -26,7 +33,7 @@ pub type EncodedFrameCallback = Arc<
             u16,   // reported_width (2x logical points)
             u16,   // reported_height (2x logical points)
             &[u8], // annex_b_data
-        ) + Send
+        ) -> bool + Send
         + Sync,
 >;
 
@@ -237,7 +244,7 @@ pub fn compute_stream_params(
         };
         kbps = kbps.min(q.max_bitrate_kbps.max(floor));
     }
-    if locked && tier != StreamNetworkTier::Lan {
+    if locked && !q.cc && tier != StreamNetworkTier::Lan {
         // Reserve 0.08 bits per pixel per frame. Reduce cadence before size.
         fps = fps.min((kbps as u64 * 12_500 / pixels).max(1) as u32);
     }
@@ -265,7 +272,7 @@ pub fn compute_stream_params(
 
 fn has_hevc_encoder() -> bool {
     let _ = gst::init();
-    ["vah265lpenc", "vah265enc", "nvh265enc", "x265enc"]
+    ["vah265lpenc", "vah265enc", "nvh265enc"]
         .iter()
         .any(|&name| gst::ElementFactory::find(name).is_some())
 }
@@ -283,7 +290,7 @@ fn build_encoder_stage(codec: u8, bitrate_kbps: u32, _fps: u32) -> Result<(u8, S
             return Ok((
                 VIDEO_CODEC_HEVC,
                 format!(
-                    "vah265lpenc name=codec bitrate={bitrate_kbps} key-int-max={VA_MAX_GOP} target-usage=7 ! \
+                    "vah265lpenc name=codec bitrate={bitrate_kbps} key-int-max={VA_MAX_GOP} target-usage=7 b-frames=0 ! \
                      h265parse config-interval=-1 ! video/x-h265,stream-format=byte-stream,alignment=au"
                 ),
             ));
@@ -292,7 +299,7 @@ fn build_encoder_stage(codec: u8, bitrate_kbps: u32, _fps: u32) -> Result<(u8, S
             return Ok((
                 VIDEO_CODEC_HEVC,
                 format!(
-                    "vah265enc name=codec bitrate={bitrate_kbps} key-int-max={VA_MAX_GOP} target-usage=7 ! \
+                    "vah265enc name=codec bitrate={bitrate_kbps} key-int-max={VA_MAX_GOP} target-usage=7 b-frames=0 ! \
                      h265parse config-interval=-1 ! video/x-h265,stream-format=byte-stream,alignment=au"
                 ),
             ));
@@ -313,7 +320,7 @@ fn build_encoder_stage(codec: u8, bitrate_kbps: u32, _fps: u32) -> Result<(u8, S
         return Ok((
             VIDEO_CODEC_H264,
             format!(
-                "vah264lpenc name=codec bitrate={bitrate_kbps} key-int-max={VA_MAX_GOP} target-usage=7 ! \
+                "vah264lpenc name=codec bitrate={bitrate_kbps} key-int-max={VA_MAX_GOP} target-usage=7 b-frames=0 ! \
                  h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au"
             ),
         ));
@@ -322,7 +329,7 @@ fn build_encoder_stage(codec: u8, bitrate_kbps: u32, _fps: u32) -> Result<(u8, S
         return Ok((
             VIDEO_CODEC_H264,
             format!(
-                "vah264enc name=codec bitrate={bitrate_kbps} key-int-max={VA_MAX_GOP} target-usage=7 ! \
+                "vah264enc name=codec bitrate={bitrate_kbps} key-int-max={VA_MAX_GOP} target-usage=7 b-frames=0 ! \
                  h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au"
             ),
         ));
@@ -433,6 +440,7 @@ fn should_run_idle_refine(
 
 /// Raw BGRx frame encoder used by X11 full-screen and `XComposite` single-window capture.
 pub struct BgraVideoEncoder {
+    background: bool,
     pipeline: gst::Pipeline,
     appsrc: gst_app::AppSrc,
     params: StreamEncodeParams,
@@ -471,7 +479,7 @@ impl BgraVideoEncoder {
             "appsrc name=src is-live=true format=time do-timestamp=true \
              caps=\"video/x-raw,format=BGRx,width={src_w},height={src_h},framerate={}/1\" ! \
              {scale_stage}videoconvert ! video/x-raw,format=I420 ! \
-             {enc_stage} ! appsink name=sink sync=false max-buffers=4 drop=true emit-signals=true",
+             {enc_stage} ! appsink name=sink sync=false max-buffers=4 drop=false emit-signals=true",
             params.fps
         );
 
@@ -508,7 +516,13 @@ impl BgraVideoEncoder {
                             Ordering::Relaxed,
                         );
                         let flags = if kf { VIDEO_FLAG_KEYFRAME } else { 0 };
-                        on_encoded(actual_codec, flags, window_id, now_us(), rep_w, rep_h, data);
+                        if is_delta && !kf && buffer.flags().contains(gst::BufferFlags::DISCONT) {
+                            request_recovery(sink);
+                            return Ok(gst::FlowSuccess::Ok);
+                        }
+                        if !on_encoded(actual_codec, flags, window_id, now_us(), rep_w, rep_h, data) {
+                            request_recovery(sink);
+                        }
                     }
                     Ok(gst::FlowSuccess::Ok)
                 })
@@ -523,6 +537,7 @@ impl BgraVideoEncoder {
         Ok(Self {
             pipeline,
             appsrc,
+            background: false,
             params,
             actual_codec,
             start_instant: now,
@@ -539,6 +554,19 @@ impl BgraVideoEncoder {
         self.params
     }
 
+    pub fn ready_for_capture(&mut self, background: bool, force: bool) -> bool {
+        if background != self.background {
+            self.background = background;
+            self.refine_remaining = 0;
+            let kbps = self.params.bitrate_kbps;
+            let target = if background { background_bitrate(kbps) } else { kbps };
+            if !set_live_bitrate(&self.pipeline, target) {
+                tracing::warn!("X11 encoder does not support live bitrate changes");
+            }
+        }
+        force || !background || self.last_push_at.elapsed() >= Duration::from_millis(200)
+    }
+
     /// Keep the encoder and its references when only its live bitrate changed.
     pub fn apply_params(&mut self, next: StreamEncodeParams) -> bool {
         if self.params == next {
@@ -548,7 +576,11 @@ impl BgraVideoEncoder {
             bitrate_kbps: next.bitrate_kbps,
             ..self.params
         }) != next
-            || !set_live_bitrate(&self.pipeline, next.bitrate_kbps)
+            || !set_live_bitrate(&self.pipeline, if self.background {
+                background_bitrate(next.bitrate_kbps)
+            } else {
+                next.bitrate_kbps
+            })
         {
             return false;
         }
@@ -575,6 +607,7 @@ impl BgraVideoEncoder {
         let now = Instant::now();
         let hash = fast_sample_hash(bgrx);
         if !force_push && self.frames_pushed > 3 && hash == self.last_hash {
+            if self.background { return Ok(false); }
             let last_bytes = self.last_encoded_bytes.load(Ordering::Relaxed);
             if !should_run_idle_refine(
                 &mut self.refine_remaining,
@@ -618,6 +651,10 @@ impl Drop for BgraVideoEncoder {
     fn drop(&mut self) {
         let _ = self.pipeline.set_state(gst::State::Null);
     }
+}
+
+pub(crate) fn background_bitrate(kbps: u32) -> u32 {
+    kbps.min(200.max(kbps * 3 / 10))
 }
 
 fn set_live_bitrate(pipeline: &gst::Pipeline, kbps: u32) -> bool {
@@ -675,6 +712,7 @@ pub(crate) fn apply_pipewire_params(
 pub struct PipeWireVideoEncoder {
     pipeline: gst::Pipeline,
     params: Mutex<StreamEncodeParams>,
+    reported: Arc<AtomicU32>,
     stopped: Arc<AtomicBool>,
 }
 
@@ -697,10 +735,10 @@ impl PipeWireVideoEncoder {
 
         let desc = format!(
             "pipewiresrc name=pwsrc {fd_prop}path={pipewire_node_id} do-timestamp=true keepalive-time=1000 ! \
-             videorate name=pace drop-only=true max-rate={} ! \
+             valve name=visibility ! videorate name=pace drop-only=true max-rate={} ! \
              videoscale ! videoconvert ! \
              capsfilter name=scaled caps=\"video/x-raw,format=I420,width={},height={}\" ! \
-             {enc_stage} ! appsink name=sink sync=false max-buffers=4 drop=true emit-signals=true",
+             {enc_stage} ! appsink name=sink sync=false max-buffers=4 drop=false emit-signals=true",
             params.fps, params.enc_w, params.enc_h
         );
 
@@ -716,8 +754,9 @@ impl PipeWireVideoEncoder {
 
         let stopped = Arc::new(AtomicBool::new(false));
         let stop_cb = stopped.clone();
-        let rep_w = params.reported_w;
-        let rep_h = params.reported_h;
+        // Publish both dimensions together so a resize cannot tear a frame's metadata.
+        let reported = Arc::new(AtomicU32::new((u32::from(params.reported_w) << 16) | u32::from(params.reported_h)));
+        let size = reported.clone();
 
         appsink.set_callbacks(
             gst_app::AppSinkCallbacks::builder()
@@ -733,7 +772,15 @@ impl PipeWireVideoEncoder {
                     if !data.is_empty() {
                         let kf = !is_delta || is_annexb_keyframe(actual_codec, data);
                         let flags = if kf { VIDEO_FLAG_KEYFRAME } else { 0 };
-                        on_encoded(actual_codec, flags, window_id, now_us(), rep_w, rep_h, data);
+                        if is_delta && !kf && buffer.flags().contains(gst::BufferFlags::DISCONT) {
+                            request_recovery(sink);
+                            return Ok(gst::FlowSuccess::Ok);
+                        }
+                        let dims = size.load(Ordering::Relaxed);
+                        let (rep_w, rep_h) = ((dims >> 16) as u16, dims as u16);
+                        if !on_encoded(actual_codec, flags, window_id, now_us(), rep_w, rep_h, data) {
+                            request_recovery(sink);
+                        }
                     }
                     Ok(gst::FlowSuccess::Ok)
                 })
@@ -748,10 +795,18 @@ impl PipeWireVideoEncoder {
             pipeline,
             stopped,
             params: Mutex::new(params),
+            reported,
         })
     }
 
+    pub fn set_paused(&self, paused: bool) {
+        if let Some(valve) = self.pipeline.by_name("visibility") {
+            valve.set_property("drop", paused);
+        }
+    }
+
     pub fn apply_params(&self, next: StreamEncodeParams) {
+        self.reported.store((u32::from(next.reported_w) << 16) | u32::from(next.reported_h), Ordering::Relaxed);
         apply_pipewire_params(&self.pipeline, &self.params, next);
     }
 
@@ -803,12 +858,16 @@ mod tests {
         assert_eq!((q.max_long_edge, q.max_fps, q.max_bitrate_kbps), (2560, 60, 8500));
         let budget = RelayBudget { max_long_edge: 480, max_fps: 6, max_bitrate_kbps: 100, cc: false };
         let constrained = budget.limit(q);
+        let cc = RelayBudget { cc: true, ..budget }.limit(q);
+        assert_eq!((cc.max_long_edge, cc.max_fps, cc.max_bitrate_kbps), (2560, 60, 100));
         for tier in [StreamNetworkTier::WanRelay, StreamNetworkTier::WanDirect] {
             for dynamic in [false, true] {
                 let stream = |w, h, cfg| {
                     compute_stream_params(1920., 1080., w, h, 60, false, dynamic, tier, 410, 3, cfg)
                 };
                 let slow = stream(3840, 2160, constrained);
+                let controlled = stream(3840, 2160, cc);
+                assert!(controlled.fps > 1 && controlled.bitrate_kbps == 100);
                 let fast = stream(3840, 2160, q);
                 assert_eq!((slow.enc_w, slow.enc_h), (2560, 1440));
                 assert_eq!((fast.enc_w, fast.enc_h), (slow.enc_w, slow.enc_h));

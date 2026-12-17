@@ -46,10 +46,11 @@
 
   const DICT = {
     "zh-Hans": {
+      "brand.name": "串门",
       "html.lang": "zh-CN",
-      "page.title": "OpenUU — 把另一台电脑上的软件，直接拉到眼前用",
-      "page.desc": "OpenUU 是免费开源的远程控制工具。除了完整远程桌面，还能把家里或公司电脑上的单个软件窗口拉到当前屏幕并排使用，也能在电脑上远程操控安卓手机。支持 Mac、Windows、Linux、安卓、iPhone / iPad，以及免安装的浏览器网页版。",
-      "og.title": "OpenUU — 把另一台电脑或手机，直接拉到眼前用",
+      "page.title": "串门 — 把另一台电脑上的软件，直接拉到眼前用",
+      "page.desc": "串门 是免费开源的远程控制工具。除了完整远程桌面，还能把家里或公司电脑上的单个软件窗口拉到当前屏幕并排使用，也能在电脑上远程操控安卓手机。支持 Mac、Windows、Linux、安卓、iPhone / iPad，以及免安装的浏览器网页版。",
+      "og.title": "串门 — 把另一台电脑或手机，直接拉到眼前用",
       "og.desc": "免费开源的远程控制软件：把远端 Mac / Windows / Linux 电脑的单个软件窗口拉到当前屏幕并排使用，免 Root 操控安卓手机。支持 Mac、Windows、Linux、安卓、iPhone / iPad 与浏览器网页版。",
 
       "nav.aria": "页面导航",
@@ -60,15 +61,15 @@
       "nav.gh_aria": "前往 GitHub 开源仓库",
       "nav.download_btn": "下载",
       "nav.web": "网页版",
-      "nav.web_title": "在浏览器中打开 OpenUU Web 控制端",
+      "nav.web_title": "在浏览器中打开 串门 Web 控制端",
       "lang.aria": "切换语言",
       "lang.label": "简体中文",
       "lang.short": "简",
 
       "hero.announce": "全新 · 鸿蒙 NEXT 原生控制端开启公测（PC / 平板 / 手机）›",
       "tail.title": "Tailscale 独立插件",
-      "tail.system": "已在电脑上登录 Tailscale？打开 OpenUU「设置 → Tailscale」，选择「系统客户端」即可，无需安装插件。",
-      "tail.install": "也可以在设置里直接下载安装独立插件。若下载较慢，请按系统与芯片选择与 OpenUU 版本一致的文件，在设置里点「从文件安装」，选择「独立插件」并在 Tailscale 官网登录。",
+      "tail.system": "已在电脑上登录 Tailscale？打开 串门「设置 → Tailscale」，选择「系统客户端」即可，无需安装插件。",
+      "tail.install": "也可以在设置里直接下载安装独立插件。若下载较慢，请按系统与芯片选择与 串门 版本一致的文件，在设置里点「从文件安装」，选择「独立插件」并在 Tailscale 官网登录。",
       "tail.mirrors": "切换下载线路",
       "tail.link": "Tailscale 接入与下载",
       "hero.h1": "把另一台电脑上的软件，<br />直接拉到眼前用。",
@@ -78,9 +79,9 @@
       "hero.dl.linux": "免费下载 Linux 版",
       "hero.dl.android": "免费下载安卓版",
       "hero.dl.ios": "下载 iPhone / iPad 版",
-      "hero.dl.web": "在浏览器中打开 OpenUU",
+      "hero.dl.web": "在浏览器中打开 串门",
       "hero.web_btn": "在浏览器中打开 →",
-      "hero.caption": "网页版免安装即用，被控电脑需安装 OpenUU。",
+      "hero.caption": "网页版免安装即用，被控电脑需安装 串门。",
       "hero.more.desktop": "查看全部平台与手机版 ›",
       "hero.more.mobile": "查看 Mac / Windows / Linux 电脑版 ›",
       "hero.more.web": "下载原生客户端 ›",
@@ -111,7 +112,7 @@
       "hm.o2_h": "扫码加入公测",
       "hm.o2_p": "用鸿蒙手机或平板的相机 / 扫一扫识别下方二维码，即可打开同一公测页。",
       "hm.o2_title": "已在手机上浏览？点二维码直接打开公测页",
-      "hm.o2_alt": "OpenUU 鸿蒙版华为应用市场公测二维码",
+      "hm.o2_alt": "串门 鸿蒙版华为应用市场公测二维码",
       "hm.o2_note": "已在手机上浏览？直接点二维码也能打开",
       "hm.o3_tag": "方案三 · 开发者 / 极客",
       "hm.o3_h": "未签名 .hap 自签包",
@@ -131,13 +132,13 @@
       "hm.modal_view_rich": "排版",
       "hm.modal_view_raw": "纯文本",
       "hm.verify": "官方鸿蒙应用标识：包名 <code>ren.onekb.openuu</code> · 华为 AppGallery APP ID <code>6917624071734714463</code> · 官方支持邮箱 <a href=\"mailto:1@1kb.ren\">1@1kb.ren</a>",
-      "hm_sign_prompt": `你是我的鸿蒙（HarmonyOS NEXT）开发助手。请一步步帮我把 OpenUU 的未签名安装包自签名，并安装到我已连接的鸿蒙设备（PC / 平板 / 手机）上。
+      "hm_sign_prompt": `你是我的鸿蒙（HarmonyOS NEXT）开发助手。请一步步帮我把 串门 的未签名安装包自签名，并安装到我已连接的鸿蒙设备（PC / 平板 / 手机）上。
 
 背景信息：
 - 安装包：OpenUU-v0.13.0-HarmonyOS-unsigned-arm64.hap（arm64，约 26 MB）
 - 下载地址：https://openuu.1kb.ren/v1/r2/v0.13.0/OpenUU-v0.13.0-HarmonyOS-unsigned-arm64.hap（如果本地还没有，请先用 curl 下载到当前目录）
 - 项目源码：https://github.com/onekb/OpenUU
-- 原包名 ren.onekb.openuu 已被官方注册，我必须换成自己的唯一包名（例如 com.<我的名字>.openuu）。OpenUU 只使用普通系统权限，没有任何受限 ACL 权限，所以用免费的调试证书即可安装。
+- 原包名 ren.onekb.openuu 已被官方注册，我必须换成自己的唯一包名（例如 com.<我的名字>.openuu）。串门 只使用普通系统权限，没有任何受限 ACL 权限，所以用免费的调试证书即可安装。
 
 请按以下步骤执行：
 
@@ -164,7 +165,7 @@
 - 重新打包时，请用 Python zipfile 等方式保持每个条目原有的压缩方式（尤其是 libs/ 下未压缩的 .so 必须保持 STORED），输出 openuu-patched-unsigned.hap。
 - 用以下命令签名（替换尖括号内容）：
   java -jar hap-sign-tool.jar sign-app -mode localSign -signAlg SHA256withECDSA -keyAlias "<keyAlias>" -keyPwd "<密钥密码>" -keystoreFile "<xxx.p12>" -keystorePwd "<密钥库密码>" -appCertFile "<xxx.cer>" -profileFile "<xxx.p7b>" -inFile openuu-patched-unsigned.hap -outFile openuu-signed.hap
-- 用 hdc install -r openuu-signed.hap 安装；如果设备上已有其他签名的 OpenUU，请先 hdc uninstall <包名>。
+- 用 hdc install -r openuu-signed.hap 安装；如果设备上已有其他签名的 串门，请先 hdc uninstall <包名>。
 - 安装成功后，根据 module.json 中的入口 Ability 名称运行 hdc shell aa start -a <Ability> -b <我的包名> 启动应用。
 
 要求：
@@ -175,7 +176,7 @@
       "hero.r3": "支持 10 种语言",
       "hero.ver_prefix": "当前版本 ",
 
-      "sphere.aria": "OpenUU 独特功能 3D 球体：悬停或聚焦关键字查看简介",
+      "sphere.aria": "串门 独特功能 3D 球体：悬停或聚焦关键字查看简介",
       "sphere.hint": "悬停查看独特功能 · 拖拽自由旋转",
       "sphere.hint_touch": "点按查看独特功能 · 左右滑动旋转",
       "sphere.more": "了解更多 ›",
@@ -227,18 +228,18 @@
 
 
       "stage.tablist_aria": "使用效果对比",
-      "stage.mode_single": "OpenUU 单窗口同屏",
+      "stage.mode_single": "串门 单窗口同屏",
       "stage.mode_single_extra": "（自动演示中）",
       "stage.mode_legacy": "传统远程桌面",
       "stage.mode_legacy_extra": "（对比痛点）",
-      "stage.s0": "1. 打开 OpenUU 输入代码连接",
+      "stage.s0": "1. 打开 串门 输入代码连接",
       "stage.s1": "2. 点选「微信」单独拉出窗口",
       "stage.s2": "3. 从公司电脑直接拖照片进群发送",
       "stage.s3": "4. 顺手勾掉本机待办",
       "stage.l0": "1. 整块大屏缩成 52%，小字模糊费眼",
       "stage.l1": "2. 上下两排程序坞重叠，极易点错",
       "stage.l2": "3. 大黑框挡住本地软件，无法对照",
-      "stage.static_alt": "OpenUU 单窗口模式：远端电脑的软件窗口与本机窗口并排显示",
+      "stage.static_alt": "串门 单窗口模式：远端电脑的软件窗口与本机窗口并排显示",
       "stage.static_caption": "单窗口模式：远端软件与本机软件并排使用",
 
       "mac.menu_file": "文件",
@@ -246,8 +247,8 @@
       "mac.menu_view": "显示",
       "mac.menu_window": "窗口",
       "mac.menu_help": "帮助",
-      "mac.connected_1": "OpenUU 已连 1 台电脑",
-      "mac.connected_2": "OpenUU 已连 2 台电脑",
+      "mac.connected_1": "串门 已连 1 台电脑",
+      "mac.connected_2": "串门 已连 2 台电脑",
       "mac.clock": "11月21日 周六 14:30",
 
       "drag.file": "三亚海边全家福_原图.jpg",
@@ -267,7 +268,7 @@
       "notes.t3": "把三亚全家福原图发到家人群",
       "notes.callout": "小贴士：照片在公司电脑备份盘里，直接从右边窗口拖进中间微信就能发。",
 
-      "ouu.win_title": "OpenUU — 远程控制",
+      "ouu.win_title": "串门 — 远程控制",
       "ouu.brand_title": "连接远程电脑",
       "ouu.brand_sub": "输入对方电脑上的 9 位数字与密码",
       "ouu.code_label": "设备代码（家里电脑）",
@@ -359,14 +360,14 @@
       "dock.files": "来自公司电脑：访达",
 
       "why.h2": "远程的是软件，不是整块屏幕",
-      "why.sub": "OpenUU 可以只传另一台设备上的某一个窗口，而不是它的整个桌面。",
+      "why.sub": "串门 可以只传另一台设备上的某一个窗口，而不是它的整个桌面。",
       "win.eyebrow": "窗口独立远程",
       "win.h3": "远端窗口落在你的桌面上，就是一个真正的窗口",
       "win.desc": "想回一条家里 Mac 上的消息，或改公司电脑里的一行代码？只打开那一个软件。它按原尺寸摆在本地窗口旁边，没有第二条菜单栏，也没有第二个程序坞。需要整块屏幕时，一键切到整屏桌面。",
-      "win.fig_aria": "对比：传统远程桌面窗口与 OpenUU 窗口独立远程",
+      "win.fig_aria": "对比：传统远程桌面窗口与 串门 窗口独立远程",
       "win.old_label": "传统远程桌面",
       "win.old_cap": "整块远端屏幕装进一个框：两条菜单栏、两个程序坞，文字被缩小。",
-      "win.new_label": "OpenUU",
+      "win.new_label": "串门",
       "win.new_cap": "只有你打开的窗口，原尺寸显示，各自有独立的程序坞图标。",
       "win.tag_local": "本机",
       "win.tag_mac": "公司 Mac",
@@ -375,7 +376,7 @@
       "win.f1_p": "每个远端软件都能用 Cmd+Tab 切换、出现在调度中心，带未读角标，通知点一下就能打开。",
       "win.f2_k": "Windows",
       "win.f2_h": "独立的任务栏按钮",
-      "win.f2_p": "每个远端软件使用独立的 AppUserModelID，不会和 OpenUU 合并成一组。",
+      "win.f2_p": "每个远端软件使用独立的 AppUserModelID，不会和 串门 合并成一组。",
       "win.f3_k": "浏览器",
       "win.f3_h": "弹出窗口与画中画",
       "win.f3_p": "在网页版里，任意软件都能弹出成独立的系统窗口，尺寸与远端窗口 1:1 一致；也可以用画中画置顶。",
@@ -418,9 +419,9 @@
       "mob.g3": "虚拟触控板",
       "mob.g4": "直接触控",
 
-      "web.eyebrow": "OpenUU Web · WASM + WebRTC P2P",
+      "web.eyebrow": "串门 Web · WASM + WebRTC P2P",
       "web.h2": "不装软件，打开浏览器就能远控",
-      "web.sub": "在任意电脑的浏览器里输入 9 位设备代码，连上家里或公司已安装 OpenUU 的电脑。",
+      "web.sub": "在任意电脑的浏览器里输入 9 位设备代码，连上家里或公司已安装 串门 的电脑。",
       "web.f1_h": "控制端免安装",
       "web.f1_p": "借用的电脑、公司受管理的电脑或 ChromeOS 都能用，关闭标签页即断开。",
       "web.f2_h": "WebRTC 点对点直连",
@@ -429,8 +430,8 @@
       "web.f3_p": "每个远端软件都能弹出为独立窗口，支持置顶画中画（Document PiP），Chrome / Edge 可安装为桌面应用。",
       "web.cta": "在浏览器中打开 →",
       "web.req": "推荐 Chrome / Edge 116+",
-      "web.note": "控制端免安装，被控电脑需安装 OpenUU。",
-      "web.mock_aria": "OpenUU Web 工作台与弹出窗口示意",
+      "web.note": "控制端免安装，被控电脑需安装 串门。",
+      "web.mock_aria": "串门 Web 工作台与弹出窗口示意",
       "web.mock_host": "家里电脑",
       "web.mock_full": "完整桌面",
       "web.mock_apps": "窗口",
@@ -438,13 +439,13 @@
       "how.h2": "怎么用？三步就连上",
       "how.sub": "不用注册繁琐的账号，两台设备装好软件就能直接配对。",
       "how.s1_h3": "在被控设备上开启「允许控制」",
-      "how.s1_p": "在你想远程访问的那台 Mac、Windows 电脑、Linux 电脑或安卓手机上打开 OpenUU，点一下开启被控，屏幕上会自动显示本机的 <strong>9 位数字代码</strong>和访问密码。",
+      "how.s1_p": "在你想远程访问的那台 Mac、Windows 电脑、Linux 电脑或安卓手机上打开 串门，点一下开启被控，屏幕上会自动显示本机的 <strong>9 位数字代码</strong>和访问密码。",
       "how.s2_h3": "在另一台设备上输入代码",
       "how.s2_p": "打开你手头的另一台 Windows、Mac、Linux 电脑、手机或平板：如果连着同一个 Wi-Fi，直接点列表里出现的电脑名字；如果出门在外，输入那 9 位数字和密码即可。",
       "how.s3_h3": "挑选窗口或进入桌面",
       "how.s3_p": "连上之后，想单独拉哪个软件出来用就点哪个，也可以一键进入完整桌面。第一次连过之后会自动存好，以后点一下直接秒连。",
 
-      "dl.h2": "免费下载 OpenUU",
+      "dl.h2": "免费下载 串门",
       "dl.sub_prefix": "系统已自动为你标出适合当前设备的安装包（最新版本 ",
       "dl.sub_suffix": "，全部原生客户端均内置 10 种语言）。",
       "dl.rec": "适合当前设备",
@@ -467,7 +468,7 @@
       "dl.and_btn": "下载安卓版 (.apk)",
       "dl.ios_title": "iPhone / iPad",
       "dl.ios_desc": "用 iPhone 或 iPad 远程控制你的 Mac、Windows 或 Linux 电脑。提供未签名安装包（.ipa），可用 AltStore / SideStore / Sideloadly 等工具自行安装。",
-      "dl.ios_warn": "OpenUU <strong>从未上架过 App Store</strong>，商店里的任何同名应用都是仿冒，请勿下载或付费。",
+      "dl.ios_warn": "串门 <strong>从未上架过 App Store</strong>，商店里的任何同名应用都是仿冒，请勿下载或付费。",
       "dl.ios_btn": "下载安装包 (.ipa)",
       "dl.web_title": "浏览器 / 网页版",
       "dl.web_desc": "免安装控制端，在 Chrome、Edge、Safari 26+、Firefox 中直接连接远端电脑。Chrome / Edge 116+ 可安装为 PWA 并弹出独立窗口。",
@@ -489,34 +490,34 @@
 
       "faq.h2": "常见问题",
       "faq.q1": "Mac / Windows 第一次打开弹出系统安全提醒怎么办？",
-      "faq.a1_intro": "这是因为 OpenUU 是个人免费开源作品（全部源码公开），暂时没有每年付费购买苹果或微软的商业签名证书，属于系统的正常首次提醒。<br /><strong>Windows 电脑：</strong>双击运行安装版 <code>OpenUU-*-Setup.exe</code>（或解压便携版双击 <code>OpenUU.exe</code>），若弹出蓝色 SmartScreen 窗口，点击<strong>「更多信息」→「仍要运行」</strong>即可（若需远控以管理员权限运行的软件窗口，可在设置内一键以管理员身份重启）。<br /><strong>Mac 电脑（方式一）：</strong>在弹窗点「完成」，然后打开<strong>「系统设置 → 隐私与安全性」</strong>，滑到最底部点<strong>「仍要打开」</strong>。<br /><strong>Mac 电脑（方式二，最快）：</strong>把 OpenUU 拖进「应用程序」文件夹后，打开「终端」粘贴下面这行命令回车：",
+      "faq.a1_intro": "这是因为 串门 是个人免费开源作品（全部源码公开），暂时没有每年付费购买苹果或微软的商业签名证书，属于系统的正常首次提醒。<br /><strong>Windows 电脑：</strong>双击运行安装版 <code>SoloPane-*-Setup.exe</code>（或解压便携版双击 <code>OpenUU.exe</code>），若弹出蓝色 SmartScreen 窗口，点击<strong>「更多信息」→「仍要运行」</strong>即可（若需远控以管理员权限运行的软件窗口，可在设置内一键以管理员身份重启）。<br /><strong>Mac 电脑（方式一）：</strong>在弹窗点「完成」，然后打开<strong>「系统设置 → 隐私与安全性」</strong>，滑到最底部点<strong>「仍要打开」</strong>。<br /><strong>Mac 电脑（方式二，最快）：</strong>把 串门 拖进「应用程序」文件夹后，打开「终端」粘贴下面这行命令回车：",
       "faq.copy_cmd": "复制命令",
       "faq.copied": "已复制",
       "faq.q2": "安卓手机怎么开启被控？能不能把多个手机 App 和微信分身拉成独立窗口？",
-      "faq.a2": "安卓被控端有<strong>两种模式</strong>，都不需要数据线或额外辅助工具：<ul class=\"faq-list\"><li><strong>基础整屏模式（即开即用）：</strong>开启「OpenUU 远程触控服务」后点「开启被控」，在电脑上查看并操控整台手机屏幕。</li><li><strong>多窗口增强模式（推荐）：</strong>在首页切到「多窗口增强模式」，通过 Android 11+ 的「无线调试」在通知栏输入一次 6 位配对码即可激活（手机重启前有效；已 Root 设备可一键激活）。</li><li><strong>激活后：</strong>不再需要录屏弹窗和无障碍授权，可在 Mac / Windows 上同时把多个手机 App 拉成独立窗口；「微信」与「微信 (分身)」会拆成两个独立图标直接打开。</li></ul>",
+      "faq.a2": "安卓被控端有<strong>两种模式</strong>，都不需要数据线或额外辅助工具：<ul class=\"faq-list\"><li><strong>基础整屏模式（即开即用）：</strong>开启「串门 远程触控服务」后点「开启被控」，在电脑上查看并操控整台手机屏幕。</li><li><strong>多窗口增强模式（推荐）：</strong>在首页切到「多窗口增强模式」，通过 Android 11+ 的「无线调试」在通知栏输入一次 6 位配对码即可激活（手机重启前有效；已 Root 设备可一键激活）。</li><li><strong>激活后：</strong>不再需要录屏弹窗和无障碍授权，可在 Mac / Windows 上同时把多个手机 App 拉成独立窗口；「微信」与「微信 (分身)」会拆成两个独立图标直接打开。</li></ul>",
       "faq.q3": "真的完全免费吗？以后会不会限速或收费？",
       "faq.a3": "完全免费，没有会员分级，也不会人为限制画面清晰度和帧率。网络条件允许时，两台设备会直接点对点传输。全部源代码公开，任何人都可以审查。",
       "faq.q4": "远程连接安全吗？别人会不会猜中我的 9 位数字连进来？",
       "faq.a4": "连接需要同时知道 9 位设备代码和访问密码；密码以零知识证明方式校验，不会明文传输，连续输错会自动临时封禁。原生客户端之间使用 TLS 1.3 + Ed25519 信道绑定鉴权加密，网页版的 WebRTC 直连使用 DTLS 加密。走中继时，中继服务器只转发密文，看不到你的屏幕内容。",
       "faq.q5": "进阶选项：我想自己搭建专属私有服务器，或者查看开源代码？",
-      "faq.a5_intro": "OpenUU 默认装好就能跨网使用，普通用户不需要任何配置。如果你希望 100% 私有化部署，可以参考仓库中的 <code>deploy/</code> 目录，或复制下方提示词交给 AI 编程助手自动部署：",
+      "faq.a5_intro": "串门 默认装好就能跨网使用，普通用户不需要任何配置。如果你希望 100% 私有化部署，可以参考仓库中的 <code>deploy/</code> 目录，或复制下方提示词交给 AI 编程助手自动部署：",
       "faq.copy_prompt": "复制一键部署提示词",
       "faq.q6": "怎么切换稳定版和测试版（Beta）更新通道？",
       "faq.a6": "在 Mac、Windows、Linux、安卓或 iPhone / iPad 客户端的「设置 → 更新通道」中选择「稳定版（推荐）」或「测试版（Beta）」。测试版会更早收到新功能，版本号旁显示橙色 <strong>BETA</strong> 标记；切回稳定版后，下一个正式版发布时会照常提示升级。本页下载的都是稳定版。",
       "faq.q7": "网页版需要什么浏览器？能不能跳过系统安全提示？",
-      "faq.a7": "网页版（<code>/web/</code>）是免安装的控制端，支持新版 Chrome、Edge、Safari 26+ 和 Firefox；Chrome / Edge 116+ 还支持置顶画中画和安装为 PWA。如果你只想控制别的电脑，又不想处理 macOS / Windows 的首次安全提示，直接用网页版即可。被控的那台电脑仍需安装 OpenUU。也可以下载 <code>Web-Client.zip</code> 部署到自己的服务器。",
+      "faq.a7": "网页版（<code>/web/</code>）是免安装的控制端，支持新版 Chrome、Edge、Safari 26+ 和 Firefox；Chrome / Edge 116+ 还支持置顶画中画和安装为 PWA。如果你只想控制别的电脑，又不想处理 macOS / Windows 的首次安全提示，直接用网页版即可。被控的那台电脑仍需安装 串门。也可以下载 <code>Web-Client.zip</code> 部署到自己的服务器。",
 
       "oss.title": "开源不易，去 GitHub 点颗 Star 支持一下？",
-      "oss.desc": "OpenUU 免费开源，没有广告，支持 Mac、Windows、Linux、iPhone / iPad、安卓与浏览器网页版。可以在 GitHub 查看源码、点 Star 关注更新，或在 Issues 反馈问题。",
+      "oss.desc": "串门 免费开源，没有广告，支持 Mac、Windows、Linux、iPhone / iPad、安卓与浏览器网页版。可以在 GitHub 查看源码、点 Star 关注更新，或在 Issues 反馈问题。",
       "oss.star_btn": "前往 GitHub 点 Star",
       "oss.issue_btn": "提建议 / 反馈问题",
 
       "notice.strip_aria": "官方渠道与防骗声明",
-      "notice.strip": "OpenUU <strong>从未上架苹果 App Store</strong>，商店内同名应用均非官方，谨防上当受骗",
+      "notice.strip": "串门 <strong>从未上架苹果 App Store</strong>，商店内同名应用均非官方，谨防上当受骗",
       "notice.strip_cta": "认准官方渠道 ›",
       "notice.title": "官方渠道与防骗声明",
-      "notice.sub": "请只通过以下渠道获取 OpenUU 及相关信息，保护好你的设备与财产安全。",
-      "notice.alert": "OpenUU <strong>并未在苹果 App Store 上架过</strong>，谨防上当受骗。除下列官方渠道外，其他任何网站、应用、账号或群组均与本项目无关。",
+      "notice.sub": "请只通过以下渠道获取 串门 及相关信息，保护好你的设备与财产安全。",
+      "notice.alert": "串门 <strong>并未在苹果 App Store 上架过</strong>，谨防上当受骗。除下列官方渠道外，其他任何网站、应用、账号或群组均与本项目无关。",
       "notice.repo_label": "开源地址",
       "notice.site_label": "唯一官网",
       "notice.contact_label": "唯一联络方式",
@@ -526,7 +527,7 @@
       "notice.issue_label": "官方声明",
       "notice.issue_link": "GitHub 置顶公告 #66 ↗",
 
-      "footer.tagline": "OpenUU · 免费开源的远程控制工具",
+      "footer.tagline": "串门 · 免费开源的远程控制工具",
       "footer.gh": "开源主页 (GitHub)",
       "footer.releases": "历史版本下载",
       "footer.issues": "意见反馈",
@@ -538,21 +539,22 @@
       "footer.health_down": "服务状态未知",
       "footer.health_down_title": "暂时无法访问连接服务（/health）",
 
-      "self_host_prompt": `请帮我部署一套私有的 OpenUU 跨网寻址（Coord）与打洞中继（Relay）服务器。
+      "self_host_prompt": `请帮我部署一套私有的 串门 跨网寻址（Coord）与打洞中继（Relay）服务器。
 开源仓库地址：https://github.com/onekb/OpenUU （请先拉取或阅读仓库下的 deploy/ 目录与 README.md）。
 
 部署要求：
 1. 云服务器方案请参考 \`deploy/docker-compose.yml\`、\`deploy/Dockerfile.coord\` 与 \`deploy/Caddyfile\`；零暴露公网 IP 方案请参考 \`deploy/cloudflare-worker\` 与 \`deploy/cloudflare-relay-worker\`（Cloudflare Workers + D1 + Tunnel）。
 2. 先向我确认服务器 SSH 信息与解析好的 Coord / Relay 二级域名（或是否采用纯 IP 自签证书 / Cloudflare 方案）。
 3. 自动完成容器构建启动、HTTPS 证书签发、端口放行（TCP 80/443，UDP 443/3478/7842）及中继鉴权 Bearer Token 配置，并验证 \`/health\` 接口返回正常。
-4. 部署完成后，直接输出需要填入 OpenUU「网络与日志」页面的三项配置：设备码寻址 (Coord URL)、打洞与中继 (Relay URL)、中继鉴权 Token。`
+4. 部署完成后，直接输出需要填入 串门「网络与日志」页面的三项配置：设备码寻址 (Coord URL)、打洞与中继 (Relay URL)、中继鉴权 Token。`
     },
 
     "zh-Hant": {
+      "brand.name": "串門",
       "html.lang": "zh-TW",
-      "page.title": "OpenUU — 把另一台電腦上的軟體，直接拉到眼前用",
-      "page.desc": "OpenUU 是免費開源的遠端控制工具。除了完整遠端桌面，還能把家裡或公司電腦上的單個軟體視窗拉到目前螢幕並排使用，也能在電腦上遠端操控 Android 手機。支援 Mac、Windows、Linux、Android、iPhone / iPad，以及免安裝的瀏覽器網頁版。",
-      "og.title": "OpenUU — 把另一台電腦或手機，直接拉到眼前用",
+      "page.title": "串門 — 把另一台電腦上的軟體，直接拉到眼前用",
+      "page.desc": "串門 是免費開源的遠端控制工具。除了完整遠端桌面，還能把家裡或公司電腦上的單個軟體視窗拉到目前螢幕並排使用，也能在電腦上遠端操控 Android 手機。支援 Mac、Windows、Linux、Android、iPhone / iPad，以及免安裝的瀏覽器網頁版。",
+      "og.title": "串門 — 把另一台電腦或手機，直接拉到眼前用",
       "og.desc": "免費開源的遠端控制軟體：把遠端 Mac / Windows / Linux 電腦的單個軟體視窗拉到目前螢幕並排使用，免 Root 操控 Android 手機。支援 Mac、Windows、Linux、Android、iPhone / iPad 與瀏覽器網頁版。",
 
       "nav.aria": "頁面導覽",
@@ -563,15 +565,15 @@
       "nav.gh_aria": "前往 GitHub 開源倉庫",
       "nav.download_btn": "下載",
       "nav.web": "網頁版",
-      "nav.web_title": "在瀏覽器中開啟 OpenUU Web 控制端",
+      "nav.web_title": "在瀏覽器中開啟 串門 Web 控制端",
       "lang.aria": "切換語言",
       "lang.label": "繁體中文",
       "lang.short": "繁",
 
       "hero.announce": "全新 · 鴻蒙 NEXT 原生控制端開放公測（PC / 平板 / 手機）›",
       "tail.title": "Tailscale 獨立外掛程式",
-      "tail.system": "已在電腦上登入 Tailscale？開啟 OpenUU「設定 → Tailscale」，選擇「系統用戶端」即可，無需安裝外掛程式。",
-      "tail.install": "也可以在設定直接下載安裝獨立外掛程式。若下載較慢，請依系統與晶片選擇與 OpenUU 版本相符的檔案，在設定點選「從檔案安裝」，選擇「獨立外掛程式」並在 Tailscale 官網登入。",
+      "tail.system": "已在電腦上登入 Tailscale？開啟 串門「設定 → Tailscale」，選擇「系統用戶端」即可，無需安裝外掛程式。",
+      "tail.install": "也可以在設定直接下載安裝獨立外掛程式。若下載較慢，請依系統與晶片選擇與 串門 版本相符的檔案，在設定點選「從檔案安裝」，選擇「獨立外掛程式」並在 Tailscale 官網登入。",
       "tail.mirrors": "切換下載來源",
       "tail.link": "Tailscale 接入與下載",
       "hero.h1": "把另一台電腦上的軟體，<br />直接拉到眼前用。",
@@ -581,9 +583,9 @@
       "hero.dl.linux": "免費下載 Linux 版",
       "hero.dl.android": "免費下載 Android 版",
       "hero.dl.ios": "下載 iPhone / iPad 版",
-      "hero.dl.web": "在瀏覽器中開啟 OpenUU",
+      "hero.dl.web": "在瀏覽器中開啟 串門",
       "hero.web_btn": "在瀏覽器中開啟 →",
-      "hero.caption": "網頁版免安裝即用，被控電腦需安裝 OpenUU。",
+      "hero.caption": "網頁版免安裝即用，被控電腦需安裝 串門。",
       "hero.more.desktop": "查看全部平台與手機版 ›",
       "hero.more.mobile": "查看 Mac / Windows / Linux 電腦版 ›",
       "hero.more.web": "下載原生用戶端 ›",
@@ -614,7 +616,7 @@
       "hm.o2_h": "掃碼加入公測",
       "hm.o2_p": "用鴻蒙手機或平板的相機 / 掃一掃辨識下方 QR 碼，即可開啟同一公測頁。",
       "hm.o2_title": "已在手機上瀏覽？點 QR 碼直接開啟公測頁",
-      "hm.o2_alt": "OpenUU 鴻蒙版華為應用市場公測 QR 碼",
+      "hm.o2_alt": "串門 鴻蒙版華為應用市場公測 QR 碼",
       "hm.o2_note": "已在手機上瀏覽？直接點 QR 碼也能開啟",
       "hm.o3_tag": "方案三 · 開發者 / 極客",
       "hm.o3_h": "未簽名 .hap 自簽套件",
@@ -634,13 +636,13 @@
       "hm.modal_view_rich": "排版",
       "hm.modal_view_raw": "純文字",
       "hm.verify": "官方鴻蒙應用標識：套件名 <code>ren.onekb.openuu</code> · 華為 AppGallery APP ID <code>6917624071734714463</code> · 官方支援信箱 <a href=\"mailto:1@1kb.ren\">1@1kb.ren</a>",
-      "hm_sign_prompt": `你是我的鴻蒙（HarmonyOS NEXT）開發助手。請一步步幫我把 OpenUU 的未簽名安裝包自簽名，並安裝到我已連接的鴻蒙裝置（PC / 平板 / 手機）上。
+      "hm_sign_prompt": `你是我的鴻蒙（HarmonyOS NEXT）開發助手。請一步步幫我把 串門 的未簽名安裝包自簽名，並安裝到我已連接的鴻蒙裝置（PC / 平板 / 手機）上。
 
 背景資訊：
 - 安裝包：OpenUU-v0.13.0-HarmonyOS-unsigned-arm64.hap（arm64，約 26 MB）
 - 下載網址：https://openuu.1kb.ren/v1/r2/v0.13.0/OpenUU-v0.13.0-HarmonyOS-unsigned-arm64.hap（如果本機還沒有，請先用 curl 下載到目前目錄）
 - 專案原始碼：https://github.com/onekb/OpenUU
-- 原套件名稱 ren.onekb.openuu 已被官方註冊，我必須換成自己的唯一套件名稱（例如 com.<我的名字>.openuu）。OpenUU 只使用一般系統權限，沒有任何受限 ACL 權限，所以用免費的除錯憑證即可安裝。
+- 原套件名稱 ren.onekb.openuu 已被官方註冊，我必須換成自己的唯一套件名稱（例如 com.<我的名字>.openuu）。串門 只使用一般系統權限，沒有任何受限 ACL 權限，所以用免費的除錯憑證即可安裝。
 
 請依以下步驟執行：
 
@@ -667,7 +669,7 @@
 - 重新打包時，請用 Python zipfile 等方式保留每個項目原本的壓縮方式（尤其是 libs/ 下未壓縮的 .so 必須維持 STORED），輸出 openuu-patched-unsigned.hap。
 - 用以下指令簽名（替換尖括號內容）：
   java -jar hap-sign-tool.jar sign-app -mode localSign -signAlg SHA256withECDSA -keyAlias "<keyAlias>" -keyPwd "<金鑰密碼>" -keystoreFile "<xxx.p12>" -keystorePwd "<金鑰庫密碼>" -appCertFile "<xxx.cer>" -profileFile "<xxx.p7b>" -inFile openuu-patched-unsigned.hap -outFile openuu-signed.hap
-- 用 hdc install -r openuu-signed.hap 安裝；如果裝置上已有其他簽名的 OpenUU，請先 hdc uninstall <套件名稱>。
+- 用 hdc install -r openuu-signed.hap 安裝；如果裝置上已有其他簽名的 串門，請先 hdc uninstall <套件名稱>。
 - 安裝成功後，依 module.json 中的入口 Ability 名稱執行 hdc shell aa start -a <Ability> -b <我的套件名稱> 啟動應用程式。
 
 要求：
@@ -678,7 +680,7 @@
       "hero.r3": "支援 10 種語言",
       "hero.ver_prefix": "目前版本 ",
 
-      "sphere.aria": "OpenUU 獨特功能 3D 球體：懸停或聚焦關鍵字查看簡介",
+      "sphere.aria": "串門 獨特功能 3D 球體：懸停或聚焦關鍵字查看簡介",
       "sphere.hint": "懸停查看獨特功能 · 拖曳自由旋轉",
       "sphere.hint_touch": "輕點查看獨特功能 · 左右滑動旋轉",
       "sphere.more": "了解更多 ›",
@@ -730,18 +732,18 @@
 
 
       "stage.tablist_aria": "使用效果對比",
-      "stage.mode_single": "OpenUU 單視窗同螢幕",
+      "stage.mode_single": "串門 單視窗同螢幕",
       "stage.mode_single_extra": "（自動示範中）",
       "stage.mode_legacy": "傳統遠端桌面",
       "stage.mode_legacy_extra": "（對比痛點）",
-      "stage.s0": "1. 開啟 OpenUU 輸入代碼連線",
+      "stage.s0": "1. 開啟 串門 輸入代碼連線",
       "stage.s1": "2. 點選「LINE」單獨拉出視窗",
       "stage.s2": "3. 從公司電腦直接拖曳照片進群傳送",
       "stage.s3": "4. 順手勾掉本機待辦",
       "stage.l0": "1. 整塊大螢幕縮成 52%，小字模糊費眼",
       "stage.l1": "2. 上下兩排 Dock 重疊，極易誤點",
       "stage.l2": "3. 大黑框擋住本機軟體，無法對照",
-      "stage.static_alt": "OpenUU 單視窗模式：遠端電腦的軟體視窗與本機視窗並排顯示",
+      "stage.static_alt": "串門 單視窗模式：遠端電腦的軟體視窗與本機視窗並排顯示",
       "stage.static_caption": "單視窗模式：遠端軟體與本機軟體並排使用",
 
       "mac.menu_file": "檔案",
@@ -749,8 +751,8 @@
       "mac.menu_view": "顯示方式",
       "mac.menu_window": "視窗",
       "mac.menu_help": "輔助說明",
-      "mac.connected_1": "OpenUU 已連 1 台電腦",
-      "mac.connected_2": "OpenUU 已連 2 台電腦",
+      "mac.connected_1": "串門 已連 1 台電腦",
+      "mac.connected_2": "串門 已連 2 台電腦",
       "mac.clock": "11月21日 週六 14:30",
 
       "drag.file": "海邊全家福_原圖.jpg",
@@ -770,7 +772,7 @@
       "notes.t3": "把全家福原圖傳到家人群組",
       "notes.callout": "小提示：照片在公司電腦備份碟裡，直接從右邊視窗拖進中間聊天室就能傳送。",
 
-      "ouu.win_title": "OpenUU — 遠端控制",
+      "ouu.win_title": "串門 — 遠端控制",
       "ouu.brand_title": "連線遠端電腦",
       "ouu.brand_sub": "輸入對方電腦上的 9 位數字與密碼",
       "ouu.code_label": "裝置代碼（家裡電腦）",
@@ -862,14 +864,14 @@
       "dock.files": "來自公司電腦：Finder",
 
       "why.h2": "遠端的是軟體，不是整塊螢幕",
-      "why.sub": "OpenUU 可以只傳另一台裝置上的某一個視窗，而不是它的整個桌面。",
+      "why.sub": "串門 可以只傳另一台裝置上的某一個視窗，而不是它的整個桌面。",
       "win.eyebrow": "視窗獨立遠控",
       "win.h3": "遠端視窗落在你的桌面上，就是一個真正的視窗",
       "win.desc": "想回一則家裡 Mac 上的訊息，或改公司電腦裡的一行程式碼？只開那一個軟體。它以原尺寸擺在本機視窗旁邊，沒有第二條選單列，也沒有第二個 Dock。需要整塊螢幕時，一鍵切到整屏桌面。",
-      "win.fig_aria": "對比：傳統遠端桌面視窗與 OpenUU 視窗獨立遠控",
+      "win.fig_aria": "對比：傳統遠端桌面視窗與 串門 視窗獨立遠控",
       "win.old_label": "傳統遠端桌面",
       "win.old_cap": "整塊遠端螢幕裝進一個框：兩條選單列、兩個 Dock，文字被縮小。",
-      "win.new_label": "OpenUU",
+      "win.new_label": "串門",
       "win.new_cap": "只有你開啟的視窗，原尺寸顯示，各自有獨立的 Dock 圖示。",
       "win.tag_local": "本機",
       "win.tag_mac": "公司 Mac",
@@ -878,7 +880,7 @@
       "win.f1_p": "每個遠端軟體都能用 Cmd+Tab 切換、出現在指揮中心，帶未讀標記，通知點一下就能打開。",
       "win.f2_k": "Windows",
       "win.f2_h": "獨立的工作列按鈕",
-      "win.f2_p": "每個遠端軟體使用獨立的 AppUserModelID，不會和 OpenUU 合併成一組。",
+      "win.f2_p": "每個遠端軟體使用獨立的 AppUserModelID，不會和 串門 合併成一組。",
       "win.f3_k": "瀏覽器",
       "win.f3_h": "彈出視窗與子母畫面",
       "win.f3_p": "在網頁版裡，任何軟體都能彈出成獨立的系統視窗，尺寸與遠端視窗 1:1 一致；也可以用子母畫面置頂。",
@@ -921,9 +923,9 @@
       "mob.g3": "虛擬觸控板",
       "mob.g4": "直接觸控",
 
-      "web.eyebrow": "OpenUU Web · WASM + WebRTC P2P",
+      "web.eyebrow": "串門 Web · WASM + WebRTC P2P",
       "web.h2": "不裝軟體，打開瀏覽器就能遠控",
-      "web.sub": "在任何電腦的瀏覽器裡輸入 9 位裝置代碼，連上家裡或公司已安裝 OpenUU 的電腦。",
+      "web.sub": "在任何電腦的瀏覽器裡輸入 9 位裝置代碼，連上家裡或公司已安裝 串門 的電腦。",
       "web.f1_h": "控制端免安裝",
       "web.f1_p": "借用的電腦、公司受管理的電腦或 ChromeOS 都能用，關閉分頁即中斷連線。",
       "web.f2_h": "WebRTC 點對點直連",
@@ -932,8 +934,8 @@
       "web.f3_p": "每個遠端軟體都能彈出為獨立視窗，支援置頂子母畫面（Document PiP），Chrome / Edge 可安裝為桌面應用程式。",
       "web.cta": "在瀏覽器中開啟 →",
       "web.req": "建議使用 Chrome / Edge 116+",
-      "web.note": "控制端免安裝，被控電腦需安裝 OpenUU。",
-      "web.mock_aria": "OpenUU Web 工作台與彈出視窗示意",
+      "web.note": "控制端免安裝，被控電腦需安裝 串門。",
+      "web.mock_aria": "串門 Web 工作台與彈出視窗示意",
       "web.mock_host": "家裡電腦",
       "web.mock_full": "完整桌面",
       "web.mock_apps": "視窗",
@@ -941,13 +943,13 @@
       "how.h2": "怎麼用？三步就連上",
       "how.sub": "不用註冊繁瑣帳號，兩台裝置裝好軟體就能直接配對。",
       "how.s1_h3": "在被控裝置上開啟「允許控制」",
-      "how.s1_p": "在你想遠端存取的那台 Mac、Windows 電腦、Linux 電腦或 Android 手機上開啟 OpenUU，點一下開啟被控，螢幕上會自動顯示本機的 <strong>9 位數字代碼</strong>與存取密碼。",
+      "how.s1_p": "在你想遠端存取的那台 Mac、Windows 電腦、Linux 電腦或 Android 手機上開啟 串門，點一下開啟被控，螢幕上會自動顯示本機的 <strong>9 位數字代碼</strong>與存取密碼。",
       "how.s2_h3": "在另一台裝置上輸入代碼",
       "how.s2_p": "開啟你手邊的另一台 Windows、Mac、Linux 電腦、手機或平板：如果連著同一個 Wi-Fi，直接點清單裡出現的電腦名稱；如果出門在外，輸入那 9 位數字與密碼即可。",
       "how.s3_h3": "挑選視窗或進入桌面",
       "how.s3_p": "連上之後，想單獨拉哪個軟體出來用就點哪個，也可以一鍵進入完整桌面。第一次連過後會自動存好，以後點一下直接秒連。",
 
-      "dl.h2": "免費下載 OpenUU",
+      "dl.h2": "免費下載 串門",
       "dl.sub_prefix": "系統已自動為你標出適合目前裝置的安裝檔（最新版本 ",
       "dl.sub_suffix": "，全部原生用戶端均內建 10 種語言）。",
       "dl.rec": "適合目前裝置",
@@ -970,7 +972,7 @@
       "dl.and_btn": "下載 Android 版 (.apk)",
       "dl.ios_title": "iPhone / iPad",
       "dl.ios_desc": "用 iPhone 或 iPad 遠端控制你的 Mac、Windows 或 Linux 電腦。提供未簽署安裝檔（.ipa），可用 AltStore / SideStore / Sideloadly 等工具自行安裝。",
-      "dl.ios_warn": "OpenUU <strong>從未上架過 App Store</strong>，商店中任何同名 App 皆為仿冒，請勿下載或付費。",
+      "dl.ios_warn": "串門 <strong>從未上架過 App Store</strong>，商店中任何同名 App 皆為仿冒，請勿下載或付費。",
       "dl.ios_btn": "下載安裝檔 (.ipa)",
       "dl.web_title": "瀏覽器 / 網頁版",
       "dl.web_desc": "免安裝控制端，在 Chrome、Edge、Safari 26+、Firefox 中直接連線遠端電腦。Chrome / Edge 116+ 可安裝為 PWA 並彈出獨立視窗。",
@@ -992,34 +994,34 @@
 
       "faq.h2": "常見問題",
       "faq.q1": "Mac / Windows 第一次開啟跳出系統安全提醒怎麼辦？",
-      "faq.a1_intro": "這是因為 OpenUU 是個人免費開源作品（全部原始碼公開），暫時沒有每年付費購買蘋果或微軟的商業簽章憑證，屬於系統的正常首次提醒。<br /><strong>Windows 電腦：</strong>雙擊執行安裝版 <code>OpenUU-*-Setup.exe</code>（或解壓縮可攜版雙擊 <code>OpenUU.exe</code>），若跳出藍色 SmartScreen 視窗，點擊<strong>「其他資訊」→「仍要執行」</strong>即可（如需遠控以管理員權限執行的視窗，可在設定內一鍵以管理員身分重啟）。<br /><strong>Mac 電腦（方式一）：</strong>在彈窗點「完成」，然後開啟<strong>「系統設定 → 隱私權與安全性」</strong>，滑到最底部點<strong>「強制打開」</strong>。<br /><strong>Mac 電腦（方式二，最快）：</strong>把 OpenUU 拖進「應用程式」資料夾後，開啟「終端機」貼上底下這行指令按 Enter：",
+      "faq.a1_intro": "這是因為 串門 是個人免費開源作品（全部原始碼公開），暫時沒有每年付費購買蘋果或微軟的商業簽章憑證，屬於系統的正常首次提醒。<br /><strong>Windows 電腦：</strong>雙擊執行安裝版 <code>SoloPane-*-Setup.exe</code>（或解壓縮可攜版雙擊 <code>OpenUU.exe</code>），若跳出藍色 SmartScreen 視窗，點擊<strong>「其他資訊」→「仍要執行」</strong>即可（如需遠控以管理員權限執行的視窗，可在設定內一鍵以管理員身分重啟）。<br /><strong>Mac 電腦（方式一）：</strong>在彈窗點「完成」，然後開啟<strong>「系統設定 → 隱私權與安全性」</strong>，滑到最底部點<strong>「強制打開」</strong>。<br /><strong>Mac 電腦（方式二，最快）：</strong>把 串門 拖進「應用程式」資料夾後，開啟「終端機」貼上底下這行指令按 Enter：",
       "faq.copy_cmd": "複製指令",
       "faq.copied": "已複製",
       "faq.q2": "Android 手機怎麼開啟被控？能不能把多個手機 App 和分身拉成獨立視窗？",
-      "faq.a2": "Android 被控端有<strong>兩種模式</strong>，都不需要傳輸線或額外輔助工具：<ul class=\"faq-list\"><li><strong>基礎全螢幕模式（即開即用）：</strong>開啟「OpenUU 遠端觸控服務」後點「開啟被控」，在電腦上檢視並操控整台手機畫面。</li><li><strong>多視窗增強模式（推薦）：</strong>在首頁切換至「多視窗增強模式」，透過 Android 11+ 的「無線偵錯」在通知欄輸入一次 6 位配對碼即可啟用（重開機前有效；已 Root 裝置可一鍵啟用）。</li><li><strong>啟用後：</strong>不再需要錄影彈窗與無障礙授權，可在 Mac / Windows 上同時把多個手機 App 拉成獨立視窗；主程式與分身會拆成兩個獨立圖示直接開啟。</li></ul>",
+      "faq.a2": "Android 被控端有<strong>兩種模式</strong>，都不需要傳輸線或額外輔助工具：<ul class=\"faq-list\"><li><strong>基礎全螢幕模式（即開即用）：</strong>開啟「串門 遠端觸控服務」後點「開啟被控」，在電腦上檢視並操控整台手機畫面。</li><li><strong>多視窗增強模式（推薦）：</strong>在首頁切換至「多視窗增強模式」，透過 Android 11+ 的「無線偵錯」在通知欄輸入一次 6 位配對碼即可啟用（重開機前有效；已 Root 裝置可一鍵啟用）。</li><li><strong>啟用後：</strong>不再需要錄影彈窗與無障礙授權，可在 Mac / Windows 上同時把多個手機 App 拉成獨立視窗；主程式與分身會拆成兩個獨立圖示直接開啟。</li></ul>",
       "faq.q3": "真的完全免費嗎？以後會不會限速或收費？",
       "faq.a3": "完全免費，沒有會員分級，也不會人為限制畫面清晰度與幀率。網路條件允許時，兩台裝置會直接點對點傳輸。全部原始碼公開，任何人都可以審查。",
       "faq.q4": "遠端連線安全嗎？別人會不會猜中我的 9 位數字連進來？",
       "faq.a4": "連線需要同時知道 9 位裝置代碼和存取密碼；密碼以零知識證明方式驗證，不會明文傳輸，連續輸錯會自動暫時封鎖。原生用戶端之間使用 TLS 1.3 + Ed25519 通道綁定驗證加密，網頁版的 WebRTC 直連使用 DTLS 加密。經由中繼時，中繼伺服器只轉送密文，看不到你的螢幕內容。",
       "faq.q5": "進階選項：我想自己架設專屬私有伺服器，或查看開源程式碼？",
-      "faq.a5_intro": "OpenUU 預設裝好就能跨網使用，一般使用者不需要任何設定。如果你希望 100% 私有化部署，可以參考倉庫中的 <code>deploy/</code> 目錄，或複製下方提示詞交給 AI 程式助手自動部署：",
+      "faq.a5_intro": "串門 預設裝好就能跨網使用，一般使用者不需要任何設定。如果你希望 100% 私有化部署，可以參考倉庫中的 <code>deploy/</code> 目錄，或複製下方提示詞交給 AI 程式助手自動部署：",
       "faq.copy_prompt": "複製一鍵部署提示詞",
       "faq.q6": "怎麼切換穩定版和測試版（Beta）更新通道？",
       "faq.a6": "在 Mac、Windows、Linux、Android 或 iPhone / iPad 用戶端的「設定 → 更新通道」中選擇「穩定版（推薦）」或「測試版（Beta）」。測試版會更早收到新功能，版本號旁顯示橘色 <strong>BETA</strong> 標記；切回穩定版後，下一個正式版發布時會照常提示升級。本頁下載的都是穩定版。",
       "faq.q7": "網頁版需要什麼瀏覽器？能不能跳過系統安全提示？",
-      "faq.a7": "網頁版（<code>/web/</code>）是免安裝的控制端，支援新版 Chrome、Edge、Safari 26+ 和 Firefox；Chrome / Edge 116+ 還支援置頂子母畫面和安裝為 PWA。如果你只想控制別的電腦，又不想處理 macOS / Windows 的首次安全提示，直接用網頁版即可。被控的那台電腦仍需安裝 OpenUU。也可以下載 <code>Web-Client.zip</code> 部署到自己的伺服器。",
+      "faq.a7": "網頁版（<code>/web/</code>）是免安裝的控制端，支援新版 Chrome、Edge、Safari 26+ 和 Firefox；Chrome / Edge 116+ 還支援置頂子母畫面和安裝為 PWA。如果你只想控制別的電腦，又不想處理 macOS / Windows 的首次安全提示，直接用網頁版即可。被控的那台電腦仍需安裝 串門。也可以下載 <code>Web-Client.zip</code> 部署到自己的伺服器。",
 
       "oss.title": "開源不易，去 GitHub 點顆 Star 支持一下？",
-      "oss.desc": "OpenUU 免費開源，沒有廣告，支援 Mac、Windows、Linux、iPhone / iPad、Android 與瀏覽器網頁版。可以在 GitHub 查看原始碼、點 Star 關注更新，或在 Issues 回報問題。",
+      "oss.desc": "串門 免費開源，沒有廣告，支援 Mac、Windows、Linux、iPhone / iPad、Android 與瀏覽器網頁版。可以在 GitHub 查看原始碼、點 Star 關注更新，或在 Issues 回報問題。",
       "oss.star_btn": "前往 GitHub 點 Star",
       "oss.issue_btn": "提建議 / 回報問題",
 
       "notice.strip_aria": "官方管道與防詐聲明",
-      "notice.strip": "OpenUU <strong>從未上架 Apple App Store</strong>，商店內同名 App 皆非官方，謹防受騙上當",
+      "notice.strip": "串門 <strong>從未上架 Apple App Store</strong>，商店內同名 App 皆非官方，謹防受騙上當",
       "notice.strip_cta": "認明官方管道 ›",
       "notice.title": "官方管道與防詐聲明",
-      "notice.sub": "請只透過以下管道取得 OpenUU 及相關資訊，保護好你的裝置與財產安全。",
-      "notice.alert": "OpenUU <strong>從未在 Apple App Store 上架過</strong>，謹防受騙上當。除下列官方管道外，其他任何網站、App、帳號或群組皆與本專案無關。",
+      "notice.sub": "請只透過以下管道取得 串門 及相關資訊，保護好你的裝置與財產安全。",
+      "notice.alert": "串門 <strong>從未在 Apple App Store 上架過</strong>，謹防受騙上當。除下列官方管道外，其他任何網站、App、帳號或群組皆與本專案無關。",
       "notice.repo_label": "開源位址",
       "notice.site_label": "唯一官網",
       "notice.contact_label": "唯一聯絡方式",
@@ -1029,7 +1031,7 @@
       "notice.issue_label": "官方聲明",
       "notice.issue_link": "GitHub 置頂公告 #66 ↗",
 
-      "footer.tagline": "OpenUU · 免費開源的遠端控制工具",
+      "footer.tagline": "串門 · 免費開源的遠端控制工具",
       "footer.gh": "開源主頁 (GitHub)",
       "footer.releases": "歷史版本下載",
       "footer.issues": "意見回饋",
@@ -1041,21 +1043,22 @@
       "footer.health_down": "服務狀態未知",
       "footer.health_down_title": "暫時無法存取連線服務（/health）",
 
-      "self_host_prompt": `請幫我部署一套私有的 OpenUU 跨網尋址（Coord）與打洞中繼（Relay）伺服器。
+      "self_host_prompt": `請幫我部署一套私有的 串門 跨網尋址（Coord）與打洞中繼（Relay）伺服器。
 開源倉庫網址：https://github.com/onekb/OpenUU （請先拉取或閱讀倉庫下的 deploy/ 目錄與 README.md）。
 
 部署需求：
 1. 雲端伺服器方案請參考 \`deploy/docker-compose.yml\`、\`deploy/Dockerfile.coord\` 與 \`deploy/Caddyfile\`；零暴露公網 IP 方案請參考 \`deploy/cloudflare-worker\` 與 \`deploy/cloudflare-relay-worker\`（Cloudflare Workers + D1 + Tunnel）。
 2. 先向我確認伺服器 SSH 資訊與解析好的 Coord / Relay 子網域（或是否採用純 IP 自簽憑證 / Cloudflare 方案）。
 3. 自動完成容器建置啟動、HTTPS 憑證簽發、連接埠放行（TCP 80/443，UDP 443/3478/7842）及中繼驗證 Bearer Token 設定，並驗證 \`/health\` 介面回傳正常。
-4. 部署完成後，直接輸出需要填入 OpenUU「網路與日誌」頁面的三項設定：裝置碼尋址 (Coord URL)、打洞與中繼 (Relay URL)、中繼驗證 Token。`
+4. 部署完成後，直接輸出需要填入 串門「網路與日誌」頁面的三項設定：裝置碼尋址 (Coord URL)、打洞與中繼 (Relay URL)、中繼驗證 Token。`
     },
 
     "en": {
+      "brand.name": "SoloPane",
       "html.lang": "en",
-      "page.title": "OpenUU — Pull any app from another computer straight to your screen",
-      "page.desc": "OpenUU is a free, open-source remote control tool. Beyond full remote desktop, pull individual app windows from your home or office Mac/PC side by side on your screen, or control Android phones without root. Available for macOS, Windows, Linux, Android, iOS/iPadOS, and as a zero-install web client in your browser.",
-      "og.title": "OpenUU — Pull apps from another computer or phone straight to your desk",
+      "page.title": "SoloPane — Pull any app from another computer straight to your screen",
+      "page.desc": "SoloPane is a free, open-source remote control tool. Beyond full remote desktop, pull individual app windows from your home or office Mac/PC side by side on your screen, or control Android phones without root. Available for macOS, Windows, Linux, Android, iOS/iPadOS, and as a zero-install web client in your browser.",
+      "og.title": "SoloPane — Pull apps from another computer or phone straight to your desk",
       "og.desc": "Free, open-source remote control: bring individual app windows from remote Macs & PCs onto your desktop, or control Android devices without root. Runs on macOS, Windows, Linux, Android, iOS/iPadOS, and in the browser.",
 
       "nav.aria": "Navigation",
@@ -1063,18 +1066,18 @@
       "nav.how": "How It Works",
       "nav.download": "Download",
       "nav.faq": "FAQ",
-      "nav.gh_aria": "View OpenUU on GitHub",
+      "nav.gh_aria": "View SoloPane on GitHub",
       "nav.download_btn": "Download",
       "nav.web": "Web",
-      "nav.web_title": "Open the OpenUU web client in your browser",
+      "nav.web_title": "Open the SoloPane web client in your browser",
       "lang.aria": "Switch language",
       "lang.label": "English",
       "lang.short": "EN",
 
       "hero.announce": "New · Native HarmonyOS NEXT client in open beta (PC / Tablet / Phone) ›",
       "tail.title": "Standalone Tailscale plugin",
-      "tail.system": "Already signed in to Tailscale on your Mac or Windows PC? In OpenUU, go to Settings → Tailscale and select System client. You can skip the plugin.",
-      "tail.install": "You can also install the standalone plugin in Settings. If the download is slow, get the file matching your OS, chip, and OpenUU version here. Choose Install from file in Settings, select Plugin and sign in on the Tailscale website.",
+      "tail.system": "Already signed in to Tailscale on your Mac or Windows PC? In SoloPane, go to Settings → Tailscale and select System client. You can skip the plugin.",
+      "tail.install": "You can also install the standalone plugin in Settings. If the download is slow, get the file matching your OS, chip, and SoloPane version here. Choose Install from file in Settings, select Plugin and sign in on the Tailscale website.",
       "tail.mirrors": "Change download mirror",
       "tail.link": "Tailscale setup & downloads",
       "hero.h1": "Pull any app from another computer<br />straight onto your screen.",
@@ -1084,9 +1087,9 @@
       "hero.dl.linux": "Download for Linux",
       "hero.dl.android": "Download for Android",
       "hero.dl.ios": "Download for iOS / iPadOS",
-      "hero.dl.web": "Open OpenUU in your browser",
+      "hero.dl.web": "Open SoloPane in your browser",
       "hero.web_btn": "Open in browser →",
-      "hero.caption": "The web client needs no install; the computer you control needs OpenUU.",
+      "hero.caption": "The web client needs no install; the computer you control needs SoloPane.",
       "hero.more.desktop": "All platforms & mobile apps ›",
       "hero.more.mobile": "View Mac, Windows & Linux desktop apps ›",
       "hero.more.web": "Download native apps ›",
@@ -1117,7 +1120,7 @@
       "hm.o2_h": "Scan to join the beta",
       "hm.o2_p": "Scan the QR code below with your HarmonyOS phone or tablet camera or the Scan app to open the same beta page.",
       "hm.o2_title": "Already on your phone? Tap the QR code to open the beta page",
-      "hm.o2_alt": "QR code for the OpenUU HarmonyOS open beta on Huawei AppGallery",
+      "hm.o2_alt": "QR code for the SoloPane HarmonyOS open beta on Huawei AppGallery",
       "hm.o2_note": "Already on your phone? Just tap the QR code",
       "hm.o3_tag": "Option 3 · Developers",
       "hm.o3_h": "Unsigned .hap for self-signing",
@@ -1137,13 +1140,13 @@
       "hm.modal_view_rich": "Formatted",
       "hm.modal_view_raw": "Plain text",
       "hm.verify": "Official HarmonyOS App Attribution: Package <code>ren.onekb.openuu</code> · Huawei AppGallery APP ID <code>6917624071734714463</code> · Official Support <a href=\"mailto:1@1kb.ren\">1@1kb.ren</a>",
-      "hm_sign_prompt": `You are my HarmonyOS NEXT development assistant. Please walk me through self-signing the unsigned OpenUU package and installing it on my connected HarmonyOS device (PC / tablet / phone), one step at a time.
+      "hm_sign_prompt": `You are my HarmonyOS NEXT development assistant. Please walk me through self-signing the unsigned SoloPane package and installing it on my connected HarmonyOS device (PC / tablet / phone), one step at a time.
 
 Context:
 - Package: OpenUU-v0.13.0-HarmonyOS-unsigned-arm64.hap (arm64, about 26 MB)
 - Download URL: https://openuu.1kb.ren/v1/r2/v0.13.0/OpenUU-v0.13.0-HarmonyOS-unsigned-arm64.hap (if it isn't in the current directory yet, download it with curl first)
 - Source code: https://github.com/onekb/OpenUU
-- The original bundle name ren.onekb.openuu is already registered, so I must use my own unique bundle name (e.g. com.<myname>.openuu). OpenUU only requests normal system permissions and no restricted ACL permissions, so a free debug certificate is enough.
+- The original bundle name ren.onekb.openuu is already registered, so I must use my own unique bundle name (e.g. com.<myname>.openuu). SoloPane only requests normal system permissions and no restricted ACL permissions, so a free debug certificate is enough.
 
 Please follow these steps:
 
@@ -1170,7 +1173,7 @@ Step 4: Patch the bundle name, sign, and install
 - When repacking, preserve each entry's original compression method (e.g. with Python's zipfile); uncompressed .so files under libs/ in particular must stay STORED. Write the result to openuu-patched-unsigned.hap.
 - Sign it with this command (replace the angle-bracket values):
   java -jar hap-sign-tool.jar sign-app -mode localSign -signAlg SHA256withECDSA -keyAlias "<keyAlias>" -keyPwd "<key password>" -keystoreFile "<xxx.p12>" -keystorePwd "<keystore password>" -appCertFile "<xxx.cer>" -profileFile "<xxx.p7b>" -inFile openuu-patched-unsigned.hap -outFile openuu-signed.hap
-- Install it with hdc install -r openuu-signed.hap. If OpenUU signed with a different certificate is already on the device, run hdc uninstall <bundle name> first.
+- Install it with hdc install -r openuu-signed.hap. If SoloPane signed with a different certificate is already on the device, run hdc uninstall <bundle name> first.
 - After a successful install, read the entry Ability name from module.json and launch the app with hdc shell aa start -a <Ability> -b <my bundle name>.
 
 Requirements:
@@ -1181,7 +1184,7 @@ Requirements:
       "hero.r3": "10 Languages Built-In",
       "hero.ver_prefix": "Latest ",
 
-      "sphere.aria": "OpenUU signature features 3D sphere: hover or focus a keyword to read more",
+      "sphere.aria": "SoloPane signature features 3D sphere: hover or focus a keyword to read more",
       "sphere.hint": "Hover to explore features · Drag to spin",
       "sphere.hint_touch": "Tap to explore features · Swipe to spin",
       "sphere.more": "Learn more ›",
@@ -1233,18 +1236,18 @@ Requirements:
 
 
       "stage.tablist_aria": "Interactive comparison",
-      "stage.mode_single": "OpenUU Seamless Windows",
+      "stage.mode_single": "SoloPane Seamless Windows",
       "stage.mode_single_extra": " (Live Demo)",
       "stage.mode_legacy": "Traditional Remote Desktop",
       "stage.mode_legacy_extra": " (Compare)",
-      "stage.s0": "1. Enter 9-digit code in OpenUU",
+      "stage.s0": "1. Enter 9-digit code in SoloPane",
       "stage.s1": "2. Pull out WhatsApp as its own window",
       "stage.s2": "3. Drag photo directly from Office Mac",
       "stage.s3": "4. Check off local to-do",
       "stage.l0": "1. 4K screen squeezed to 52%, blurry text",
       "stage.l1": "2. Double overlapping Docks, easy misclicks",
       "stage.l2": "3. Huge black frame covers local apps",
-      "stage.static_alt": "OpenUU single-window mode: a remote app window shown next to local windows",
+      "stage.static_alt": "SoloPane single-window mode: a remote app window shown next to local windows",
       "stage.static_caption": "Single-window mode: remote and local apps side by side",
 
       "mac.menu_file": "File",
@@ -1252,8 +1255,8 @@ Requirements:
       "mac.menu_view": "View",
       "mac.menu_window": "Window",
       "mac.menu_help": "Help",
-      "mac.connected_1": "OpenUU · 1 host",
-      "mac.connected_2": "OpenUU · 2 hosts",
+      "mac.connected_1": "SoloPane · 1 host",
+      "mac.connected_2": "SoloPane · 2 hosts",
       "mac.clock": "Sat Nov 21  14:30",
 
       "drag.file": "Beach_Family_Original.jpg",
@@ -1273,7 +1276,7 @@ Requirements:
       "notes.t3": "Send original beach photo to Family Chat",
       "notes.callout": "Tip: The photo is on your Office Mac backup drive — just drag it straight into Home Mac's chat window.",
 
-      "ouu.win_title": "OpenUU — Remote Control",
+      "ouu.win_title": "SoloPane — Remote Control",
       "ouu.brand_title": "Connect to Remote PC",
       "ouu.brand_sub": "Enter the 9-digit device code & PIN",
       "ouu.code_label": "Device Code (Home Mac)",
@@ -1365,14 +1368,14 @@ Requirements:
       "dock.files": "From Office Mac: Finder",
 
       "why.h2": "Remote apps, not a remote screen",
-      "why.sub": "OpenUU can stream a single window from another device instead of its whole desktop.",
+      "why.sub": "SoloPane can stream a single window from another device instead of its whole desktop.",
       "win.eyebrow": "Single-App Window Mode",
       "win.h3": "The remote window lands on your desktop as a real window",
       "win.desc": "Need to answer a message on your home Mac or change one line of code on the office PC? Open just that app. It sits next to your local windows at its real size, with no second menu bar and no second Dock. When you need the whole screen, switch to Full Desktop in one click.",
-      "win.fig_aria": "Comparison: a traditional remote desktop window vs. OpenUU single-app windows",
+      "win.fig_aria": "Comparison: a traditional remote desktop window vs. SoloPane single-app windows",
       "win.old_label": "Traditional remote desktop",
       "win.old_cap": "The whole remote screen in one box: a second menu bar, a second Dock, text scaled down.",
-      "win.new_label": "OpenUU",
+      "win.new_label": "SoloPane",
       "win.new_cap": "Only the windows you opened, at full size, each with its own Dock icon.",
       "win.tag_local": "Local",
       "win.tag_mac": "Office Mac",
@@ -1381,7 +1384,7 @@ Requirements:
       "win.f1_p": "Each remote app shows up in Cmd+Tab and Mission Control, with unread badges and notifications you can click.",
       "win.f2_k": "Windows",
       "win.f2_h": "Its own taskbar button",
-      "win.f2_p": "Every remote app gets a separate AppUserModelID, so it isn't grouped under OpenUU.",
+      "win.f2_p": "Every remote app gets a separate AppUserModelID, so it isn't grouped under SoloPane.",
       "win.f3_k": "Browser",
       "win.f3_h": "Pop-out and Picture-in-Picture",
       "win.f3_p": "In the Web Client, any app pops out into its own OS window at the remote window's exact size (1:1), or stays on top in PiP.",
@@ -1408,7 +1411,7 @@ Requirements:
       "why.c6_p": "An optional SYSTEM service makes the PC reachable from boot, lets you wake the Win+L lock screen and type a password or PIN, and handles UAC prompts.",
 
       "mob.h3": "Control your computer from a phone, with windows fitted to the screen",
-      "mob.desc": "On iPhone, iPad, Android and mobile browsers, OpenUU defaults to a Snug-style touch workspace: the host resizes windows to your phone's shape on the monitor they're already on, and puts them back afterwards. At your desk, you can also pull Android apps onto your computer as standalone windows.",
+      "mob.desc": "On iPhone, iPad, Android and mobile browsers, SoloPane defaults to a Snug-style touch workspace: the host resizes windows to your phone's shape on the monitor they're already on, and puts them back afterwards. At your desk, you can also pull Android apps onto your computer as standalone windows.",
       "mob.p1": "<strong>Fitted in place, never moved:</strong> Mac and Windows hosts resize the window on its own physical display, never on a virtual one, and restore its size and font zoom after a window switch, disconnect or crash.",
       "mob.p2": "<strong>Layered navigation:</strong> a 40pt window capsule on top (tap to switch, swipe to cycle) and a 44pt thumb dock below for keyboard, right-click and gesture mode. Tablets get a 3-zone bar.",
       "mob.p3": "<strong>App Library:</strong> running apps in recent-use order with every window listed, All Apps to launch anything installed, and Pinyin search (wx → 微信).",
@@ -1424,9 +1427,9 @@ Requirements:
       "mob.g3": "Virtual Trackpad",
       "mob.g4": "Direct Touch",
 
-      "web.eyebrow": "OpenUU Web · WASM + WebRTC P2P",
+      "web.eyebrow": "SoloPane Web · WASM + WebRTC P2P",
       "web.h2": "Remote control from any browser, nothing to install",
-      "web.sub": "Enter a 9-digit device code in any browser to reach a home or office computer running OpenUU.",
+      "web.sub": "Enter a 9-digit device code in any browser to reach a home or office computer running SoloPane.",
       "web.f1_h": "Zero-install controller",
       "web.f1_p": "Works on borrowed laptops, locked-down work machines, and ChromeOS. Close the tab to disconnect.",
       "web.f2_h": "Direct WebRTC P2P",
@@ -1435,8 +1438,8 @@ Requirements:
       "web.f3_p": "Pop any remote app into its own window, keep it on top with Document Picture-in-Picture, or install it as an app in Chrome / Edge.",
       "web.cta": "Open in browser →",
       "web.req": "Best in Chrome / Edge 116+",
-      "web.note": "The controller needs no install; the computer you control needs OpenUU.",
-      "web.mock_aria": "Preview of the OpenUU Web workbench and a popped-out window",
+      "web.note": "The controller needs no install; the computer you control needs SoloPane.",
+      "web.mock_aria": "Preview of the SoloPane Web workbench and a popped-out window",
       "web.mock_host": "Home Mac",
       "web.mock_full": "Full Desktop",
       "web.mock_apps": "Windows",
@@ -1444,13 +1447,13 @@ Requirements:
       "how.h2": "Connect in three simple steps",
       "how.sub": "No account registration required. Install on both devices and pair directly.",
       "how.s1_h3": "Enable \"Allow Control\" on the host",
-      "how.s1_p": "Open OpenUU on the Mac, Windows PC, Linux PC, or Android device you want to reach and tap Start Host. It shows your <strong>9-digit device code</strong> and access PIN.",
+      "how.s1_p": "Open SoloPane on the Mac, Windows PC, Linux PC, or Android device you want to reach and tap Start Host. It shows your <strong>9-digit device code</strong> and access PIN.",
       "how.s2_h3": "Enter the code on your controller",
       "how.s2_p": "On your other Mac, Windows or Linux PC, phone, or tablet: tap the discovered host directly on the same Wi-Fi, or enter the 9-digit code and PIN from anywhere.",
       "how.s3_h3": "Pick an app window or full desktop",
       "how.s3_p": "Pull out just the app you need or open the full remote desktop. Devices are saved after first pairing for 1-click reconnects.",
 
-      "dl.h2": "Download OpenUU Free",
+      "dl.h2": "Download SoloPane Free",
       "dl.sub_prefix": "Recommended installer for your device is highlighted below (latest ",
       "dl.sub_suffix": " — every native app includes 10 languages).",
       "dl.rec": "Recommended",
@@ -1473,7 +1476,7 @@ Requirements:
       "dl.and_btn": "Download Android (.apk)",
       "dl.ios_title": "iPhone / iPad",
       "dl.ios_desc": "Control your Mac, Windows or Linux PC from iPhone or iPad. Provided as an unsigned .ipa you can install yourself with AltStore, SideStore, or Sideloadly.",
-      "dl.ios_warn": "OpenUU has <strong>never been on the App Store</strong>. Any app there using this name is fake; do not download or pay for it.",
+      "dl.ios_warn": "SoloPane has <strong>never been on the App Store</strong>. Any app there using this name is fake; do not download or pay for it.",
       "dl.ios_btn": "Download Package (.ipa)",
       "dl.web_title": "Browser / Web",
       "dl.web_desc": "Zero-install controller that connects to remote computers from Chrome, Edge, Safari 26+, or Firefox. In Chrome / Edge 116+ you can install it as a PWA and pop windows out.",
@@ -1495,34 +1498,34 @@ Requirements:
 
       "faq.h2": "FAQ",
       "faq.q1": "Why does macOS or Windows show a security prompt on first launch?",
-      "faq.a1_intro": 'OpenUU is an independent free open-source project (all source code is public) without paid Apple/Microsoft code-signing certificates yet, so this first-run warning is expected.<br /><strong>Windows:</strong> Run <code>OpenUU-*-Setup.exe</code> (or extract and run <code>OpenUU.exe</code>). If Windows SmartScreen appears, click <strong>"More info" → "Run anyway"</strong>. (To control elevated admin windows, click "Restart as Admin" inside Settings.)<br /><strong>macOS (Option 1):</strong> Click "Done" on the prompt, then open <strong>System Settings → Privacy &amp; Security</strong> and click <strong>"Open Anyway"</strong> at the bottom.<br /><strong>macOS (Option 2, fastest):</strong> Drag OpenUU into Applications, open Terminal, and run:',
+      "faq.a1_intro": 'SoloPane is an independent free open-source project (all source code is public) without paid Apple/Microsoft code-signing certificates yet, so this first-run warning is expected.<br /><strong>Windows:</strong> Run <code>SoloPane-*-Setup.exe</code> (or extract and run <code>OpenUU.exe</code>). If Windows SmartScreen appears, click <strong>"More info" → "Run anyway"</strong>. (To control elevated admin windows, click "Restart as Admin" inside Settings.)<br /><strong>macOS (Option 1):</strong> Click "Done" on the prompt, then open <strong>System Settings → Privacy &amp; Security</strong> and click <strong>"Open Anyway"</strong> at the bottom.<br /><strong>macOS (Option 2, fastest):</strong> Drag SoloPane into Applications, open Terminal, and run:',
       "faq.copy_cmd": "Copy Command",
       "faq.copied": "Copied",
       "faq.q2": "How does Android Host work? Can I pull multiple phone apps as separate desktop windows?",
-      "faq.a2": "Android Host has <strong>two modes</strong>, and neither needs a USB cable or helper app:<ul class=\"faq-list\"><li><strong>Basic Full-Screen (no setup):</strong> Enable the OpenUU Accessibility Service and tap Start Host to view and control the whole phone screen from your Mac or PC.</li><li><strong>Enhanced Multi-Window (recommended):</strong> Switch to Enhanced Multi-Window on the Host tab and pair once via Android 11+ Wireless Debugging by entering a 6-digit code in the notification shade (lasts until reboot; one tap on rooted devices).</li><li><strong>Once active:</strong> No screen-recording prompt or accessibility grant is needed, and you can open several Android apps as separate desktop windows at once. Dual-app clones get their own icons.</li></ul>",
-      "faq.q3": "Is OpenUU really 100% free? Will there be paywalls or speed limits?",
+      "faq.a2": "Android Host has <strong>two modes</strong>, and neither needs a USB cable or helper app:<ul class=\"faq-list\"><li><strong>Basic Full-Screen (no setup):</strong> Enable the SoloPane Accessibility Service and tap Start Host to view and control the whole phone screen from your Mac or PC.</li><li><strong>Enhanced Multi-Window (recommended):</strong> Switch to Enhanced Multi-Window on the Host tab and pair once via Android 11+ Wireless Debugging by entering a 6-digit code in the notification shade (lasts until reboot; one tap on rooted devices).</li><li><strong>Once active:</strong> No screen-recording prompt or accessibility grant is needed, and you can open several Android apps as separate desktop windows at once. Dual-app clones get their own icons.</li></ul>",
+      "faq.q3": "Is SoloPane really 100% free? Will there be paywalls or speed limits?",
       "faq.a3": "Yes. It is free, with no VIP tiers and no artificial caps on resolution or FPS. When the network allows, devices connect peer-to-peer at full line speed. All source code is public for anyone to review.",
       "faq.q4": "Is remote access secure? Could someone guess my 9-digit code?",
       "faq.a4": "Connecting requires both the 9-digit device code and your access PIN. The PIN is checked with a zero-knowledge proof, so it is never sent in plain text, and repeated wrong attempts trigger a temporary lockout. Native apps encrypt sessions with TLS 1.3 and Ed25519 channel-bound authentication; the web client's direct WebRTC connection is encrypted with DTLS. When traffic goes through a relay, the relay only forwards ciphertext and cannot see your screen.",
       "faq.q5": "Advanced: Can I self-host my own signaling & relay servers?",
-      "faq.a5_intro": "OpenUU works over the internet with no setup. If you want fully private infrastructure for your team or homelab, see the <code>deploy/</code> directory in the repository, or paste the prompt below into your AI coding assistant:",
+      "faq.a5_intro": "SoloPane works over the internet with no setup. If you want fully private infrastructure for your team or homelab, see the <code>deploy/</code> directory in the repository, or paste the prompt below into your AI coding assistant:",
       "faq.copy_prompt": "Copy AI Deploy Prompt",
       "faq.q6": "How do I switch between the Stable and Beta update channels?",
       "faq.a6": "In the Mac, Windows, Linux, Android, or iPhone / iPad app, go to <strong>Settings → Update Channel</strong> and pick <strong>Stable (Recommended)</strong> or <strong>Beta (Experimental)</strong>. Beta builds get new features earlier and show an orange <strong>BETA</strong> badge next to the version. If you switch back to Stable, you will be offered the next stable release as usual. Downloads on this page are always Stable.",
       "faq.q7": "Which browsers does the web client support? Can it help me skip OS security prompts?",
-      "faq.a7": "The web client (<code>/web/</code>) is a zero-install controller for current Chrome, Edge, Safari 26+, and Firefox. Chrome / Edge 116+ also support always-on-top Picture-in-Picture and PWA install. If you only need to control another computer and would rather not deal with first-run macOS / Windows security prompts, use the web client. The computer you control still needs OpenUU installed. You can also download <code>Web-Client.zip</code> and host it on your own server.",
+      "faq.a7": "The web client (<code>/web/</code>) is a zero-install controller for current Chrome, Edge, Safari 26+, and Firefox. Chrome / Edge 116+ also support always-on-top Picture-in-Picture and PWA install. If you only need to control another computer and would rather not deal with first-run macOS / Windows security prompts, use the web client. The computer you control still needs SoloPane installed. You can also download <code>Web-Client.zip</code> and host it on your own server.",
 
-      "oss.title": "Enjoying OpenUU? Give us a Star on GitHub!",
-      "oss.desc": "OpenUU is free, open source, and ad-free, with apps for Mac, Windows, Linux, iPhone / iPad, Android, and the browser. Star the repo to follow updates or report problems in Issues.",
+      "oss.title": "Enjoying SoloPane? Give us a Star on GitHub!",
+      "oss.desc": "SoloPane is free, open source, and ad-free, with apps for Mac, Windows, Linux, iPhone / iPad, Android, and the browser. Star the repo to follow updates or report problems in Issues.",
       "oss.star_btn": "Star on GitHub",
       "oss.issue_btn": "Feedback / Issues",
 
       "notice.strip_aria": "Official channels and anti-fraud notice",
-      "notice.strip": "OpenUU has <strong>never been on the Apple App Store</strong>. Any listing there is not ours, so beware of scams.",
+      "notice.strip": "SoloPane has <strong>never been on the Apple App Store</strong>. Any listing there is not ours, so beware of scams.",
       "notice.strip_cta": "Verify official channels ›",
       "notice.title": "Official Channels & Anti-Fraud Notice",
-      "notice.sub": "To keep your devices and money safe, get OpenUU and news about it only from the channels below.",
-      "notice.alert": "OpenUU has <strong>never been published on the Apple App Store</strong>, so beware of scams. Apart from the official channels below, no other website, app, account, or group is affiliated with this project.",
+      "notice.sub": "To keep your devices and money safe, get SoloPane and news about it only from the channels below.",
+      "notice.alert": "SoloPane has <strong>never been published on the Apple App Store</strong>, so beware of scams. Apart from the official channels below, no other website, app, account, or group is affiliated with this project.",
       "notice.repo_label": "Source code",
       "notice.site_label": "Official website",
       "notice.contact_label": "Only contact channel",
@@ -1532,7 +1535,7 @@ Requirements:
       "notice.issue_label": "Official notice",
       "notice.issue_link": "Pinned GitHub notice #66 ↗",
 
-      "footer.tagline": "OpenUU · Free Open-Source Remote Control",
+      "footer.tagline": "SoloPane · Free Open-Source Remote Control",
       "footer.gh": "GitHub Repository",
       "footer.releases": "All Releases",
       "footer.issues": "Feedback",
@@ -1544,18 +1547,18 @@ Requirements:
       "footer.health_down": "Status unknown",
       "footer.health_down_title": "Signaling service (/health) is unreachable right now",
 
-      "self_host_prompt": `Please help me deploy a private OpenUU WAN Signaling (Coord) and Traversal Relay server.
+      "self_host_prompt": `Please help me deploy a private SoloPane WAN Signaling (Coord) and Traversal Relay server.
 Repository: https://github.com/onekb/OpenUU (please review the deploy/ directory and README.md first).
 
 Requirements:
 1. For VPS deployment, follow \`deploy/docker-compose.yml\`, \`deploy/Dockerfile.coord\`, and \`deploy/Caddyfile\`; for zero-exposed-IP deployment, follow \`deploy/cloudflare-worker\` and \`deploy/cloudflare-relay-worker\` (Cloudflare Workers + D1 + Tunnel).
 2. Confirm my server SSH details and DNS records for the Coord / Relay subdomains (or IP self-signed / Cloudflare mode) before making changes.
 3. Build and start the services, issue HTTPS certificates, open required ports (TCP 80/443, UDP 443/3478/7842), configure the relay Bearer Token, and verify \`/health\` responds normally.
-4. When done, output the three values to paste into OpenUU's "Network & Logs" tab: Signaling (Coord URL), Traversal (Relay URL), and Relay Auth Token.`
+4. When done, output the three values to paste into SoloPane's "Network & Logs" tab: Signaling (Coord URL), Traversal (Relay URL), and Relay Auth Token.`
     }
   };
 
-  const I18N_ASSET_VER = "20261216-1";
+  const I18N_ASSET_VER = "20261217-2";
   let currentLang = detectInitialLang();
   const pendingLoads = {};
 

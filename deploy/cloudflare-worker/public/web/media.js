@@ -413,8 +413,6 @@ export class WindowVideoDecoder {
         dec.configure({
           codec: cfgObj.codec,
           description: cfgObj.description,
-          codedWidth: width || undefined,
-          codedHeight: height || undefined,
           hardwareAcceleration: "prefer-hardware",
           optimizeForLatency: true,
         });

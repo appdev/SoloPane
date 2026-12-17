@@ -106,21 +106,21 @@ Architecture: ${DEB_ARCH}
 Installed-Size: ${INSTALLED_KB}
 Depends: libc6, libdbus-1-3, libgtk-4-1, libadwaita-1-0, libgstreamer1.0-0, libgstreamer-plugins-base1.0-0, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-libav, libpulse0, libx11-6, libxcomposite1, libxdamage1, libxfixes3, libxtst6, libxrandr2
 Recommends: gstreamer1.0-plugins-bad, gstreamer1.0-plugins-ugly, gstreamer1.0-pipewire, gstreamer1.0-gtk4, xdg-desktop-portal
-Maintainer: OpenUU Contributors <https://github.com/onekb/OpenUU>
+Maintainer: SoloPane Contributors <https://github.com/onekb/OpenUU>
 Homepage: https://openuu.1kb.ren
 Description: Low-latency P2P single-window and full-desktop remote control
- OpenUU provides P2P QUIC/WebRTC single-application window and full-screen
+ SoloPane provides P2P QUIC/WebRTC single-application window and full-screen
  remote control across Linux (X11 & Wayland), macOS, Windows, iOS, and Android.
 EOF
 
-DEB_OUT="$OUT_DIR/OpenUU-v${RELEASE_VERSION}-Linux-${DEB_ARCH}.deb"
+DEB_OUT="$OUT_DIR/SoloPane-v${RELEASE_VERSION}-Linux-${DEB_ARCH}.deb"
 dpkg-deb --root-owner-group --build "$PKG_STAGE" "$DEB_OUT"
-cp -f "$DEB_OUT" "$OUT_DIR/OpenUU-Linux-${DEB_ARCH}.deb"
+cp -f "$DEB_OUT" "$OUT_DIR/SoloPane-Linux-${DEB_ARCH}.deb"
 
 echo "==> 3/3 Packaging portable archive (.tar.gz)..."
-TAR_OUT="$OUT_DIR/OpenUU-v${RELEASE_VERSION}-Linux-${PORTABLE_ARCH}.tar.gz"
+TAR_OUT="$OUT_DIR/SoloPane-v${RELEASE_VERSION}-Linux-${PORTABLE_ARCH}.tar.gz"
 tar -C "$PKG_STAGE/usr" -czf "$TAR_OUT" bin share
-cp -f "$TAR_OUT" "$OUT_DIR/OpenUU-Linux-${PORTABLE_ARCH}.tar.gz"
+cp -f "$TAR_OUT" "$OUT_DIR/SoloPane-Linux-${PORTABLE_ARCH}.tar.gz"
 
 echo "==> Done! Linux artifacts:"
 ls -lh "$DEB_OUT" "$TAR_OUT"

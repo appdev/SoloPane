@@ -76,7 +76,11 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
     private long _lastCongestionTickMs;
     private int _relayRecoveryPending;
     private const int RelayRecoveryCooldownMs = 3000;
-    private volatile bool _streamPaused;
+    internal enum Activity { Active, Background, Paused }
+    private volatile bool _mobilePaused;
+    private volatile Activity _desktopActivityState;
+    private bool StreamPaused => _mobilePaused || _desktopActivityState == Activity.Paused;
+    private readonly object _activityLock = new();
     private volatile bool _forceKeyframe = true;
     private volatile bool _reconfigRequested;
 
@@ -84,10 +88,33 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
 
     public void SetStreamPaused(bool paused)
     {
-        bool wasPaused = _streamPaused;
-        _streamPaused = paused;
-        if (wasPaused && !paused)
-            _forceKeyframe = true;
+        lock (_activityLock)
+        {
+            bool wasPaused = StreamPaused;
+            _mobilePaused = paused;
+            if (wasPaused && !StreamPaused) _forceKeyframe = true;
+            Monitor.PulseAll(_activityLock);
+        }
+    }
+
+    internal void SetDesktopActivity(Activity state)
+    {
+        if (_isFloatingPopover || _desktopActivityState == state) return;
+        lock (_activityLock)
+        {
+            bool wasPaused = StreamPaused;
+            _desktopActivityState = state;
+            if (wasPaused && !StreamPaused) _forceKeyframe = true;
+            Monitor.PulseAll(_activityLock);
+        }
+    }
+
+    private void WaitForFrame(CancellationToken ct, int delay, bool background)
+    {
+        if (!background) { ct.WaitHandle.WaitOne(delay); return; }
+        lock (_activityLock)
+            if (!ct.IsCancellationRequested && _desktopActivityState == Activity.Background)
+                Monitor.Wait(_activityLock, delay);
     }
 
     public uint LinkRttMs
@@ -307,6 +334,7 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
         if (cts != null)
         {
             cts.Cancel();
+            lock (_activityLock) Monitor.PulseAll(_activityLock);
             try { task?.Wait(TimeSpan.FromMilliseconds(800)); }
             catch { }
             cts.Dispose();
@@ -485,6 +513,8 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
         long lastSecureDeskWarnMs = -60_000;
         bool wasCaptureBlocked = false;
         int idleRefineRemaining = 0;
+        bool backgroundRate = false;
+        bool liveRateUnavailable = false;
         const int MaxIdleRefinePasses = 6;
         const int IdleRefineStartMs = 160;
         const int IdleRefineDoneBytes = 512;
@@ -520,11 +550,17 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
 
             while (!ct.IsCancellationRequested)
             {
-                if (_streamPaused)
+                bool background;
+                lock (_activityLock)
                 {
-                    Thread.Sleep(35);
-                    continue;
+                    if (StreamPaused)
+                    {
+                        Monitor.Wait(_activityLock, 100);
+                        continue;
+                    }
+                    background = _desktopActivityState == Activity.Background;
                 }
+                if (background) idleRefineRemaining = 0;
                 long frameStartMs = sw.ElapsedMilliseconds;
 
                 if (!_isFullDesktop && _targetHwnd != IntPtr.Zero)
@@ -579,7 +615,7 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                 bool relay = tier == StreamNetworkTier.WanRelay;
                 var budget = ActiveBudget;
                 var q = _clientQuality;
-                bool originalRelay = relay && q.Mode == 1 && budget != null && !_isFloatingPopover;
+                bool originalRelay = relay && q.Mode == 1 && budget is { Cc: false } && !_isFloatingPopover;
                 bool originalRamp = originalRelay && budget is
                     { MaxLongEdge: 2560, MaxFps: 30, MaxBitrateKbps: 1200 or 2600 or 4900 };
                 // During Original's timed ramp RTT only sets cadence. All other
@@ -635,29 +671,38 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                 }
                 bool wantHevc = !q.HevcUnsupported && !_isFloatingPopover && (tier.PrefersHevc() || q.PreferHevc || q.Mode is 3 or 4);
                 byte preferredCodec = wantHevc ? (byte)2 : (byte)1;
-                // Match the native MFT's bitrate floor and compare the requested codec, since
-                // an unavailable HEVC encoder may have fallen back to H.264.
-                if (relay || locked) bitrate = Math.Max(500_000, bitrate);
+                // Keep the foreground relay/locked floor before applying the background rate.
+                if ((relay || locked) && budget is not { Cc: true }) bitrate = Math.Max(500_000, bitrate);
                 // Windows MFT accepts at least 15 fps. Pace capture separately below that.
                 int encoderFps = locked || originalRelay ? Math.Max(15, effFps) : effFps;
+                int paceFps = background ? Math.Min(5, effFps) : effFps;
+                if (background) bitrate = Math.Min(bitrate, Math.Max(200_000, (int)(bitrate * 0.30)));
                 bool shapeChanged = dims.EncW != activeEncW || dims.EncH != activeEncH || encoderFps != activeFps;
                 // A bitrate-only update can keep the current transform and its reference frames.
                 // Drivers that require a rebuild get immediate cuts but no rapid bounce back.
-                if (budget == null)
-                    nextRateRebuildIncreaseMs = 0;
-                else if (encoder != IntPtr.Zero && !shapeChanged &&
+                if (budget == null) nextRateRebuildIncreaseMs = 0;
+                bool activityChanged = backgroundRate != background;
+                if ((budget != null || activityChanged || background) && encoder != IntPtr.Zero && !shapeChanged &&
                          preferredCodec == activePreferredCodec && bitrate != activeBitrate)
                 {
-                    if (bitrate > activeBitrate && frameStartMs < nextRateRebuildIncreaseMs)
+                    // A driver that rejects live changes still benefits from capture pacing.
+                    if ((background && liveRateUnavailable) ||
+                        (!activityChanged && bitrate > activeBitrate && frameStartMs < nextRateRebuildIncreaseMs))
                         bitrate = activeBitrate;
                     else if (OpenUUNativeMethods.openuu_encoder_set_bitrate(encoder, bitrate, activeFps) == 0)
                         activeBitrate = bitrate;
+                    else if (background && bitrate < activeBitrate)
+                    {
+                        liveRateUnavailable = true;
+                        bitrate = activeBitrate;
+                    }
                     else
                         nextRateRebuildIncreaseMs = frameStartMs + 2000;
                 }
-                bool reconfigure = relay || locked
+                backgroundRate = background;
+                bool reconfigure = relay || locked || budget != null
                     ? bitrate != activeBitrate || preferredCodec != activePreferredCodec
-                    : _reconfigRequested;
+                    : _reconfigRequested || (activityChanged && bitrate != activeBitrate);
 
                 if (encoder == IntPtr.Zero || reconfigure || shapeChanged)
                 {
@@ -674,6 +719,7 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                     activeEncW = dims.EncW;
                     activeEncH = dims.EncH;
                     activeFps = encoderFps;
+                    liveRateUnavailable = false;
                     activeBitrate = bitrate;
                     activePreferredCodec = preferredCodec;
                     encoder = OpenUUNativeMethods.openuu_encoder_create(
@@ -708,14 +754,14 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                 }
 
                 bool wantForceIdr = _forceKeyframe || recoveryDue;
-                if (wantForceIdr)
-                    sentFramesAfterStart = 0;
+                bool allowRefine = !background && budget is not { Cc: true } && cong == 0;
+                if (!allowRefine) idleRefineRemaining = 0;
 
                 // Full-desktop GPU zero-copy fast path: DXGI texture -> GPU VideoProcessor NV12 -> HW MFT
                 // (includes GPU HDR->SDR tone-mapping; falls back transparently to CPU BGRA path on -20).
                 if (_isFullDesktop && dxgiCap != IntPtr.Zero)
                 {
-                    int gpuIntervalMs = Math.Max(15, 1000 / Math.Max(1, effFps));
+                    int gpuIntervalMs = Math.Max(15, 1000 / Math.Max(1, paceFps));
                     bool isInitialWarmupGpu = sentFramesAfterStart < 14;
                     bool gpuRefineReady = idleRefineRemaining > 0 &&
                                           (frameStartMs - lastMotionTickMs >= IdleRefineStartMs) &&
@@ -728,6 +774,7 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                     ulong gpuPtsUs = (ulong)(sw.Elapsed.TotalMicroseconds);
                     int gpuEncoded;
                     byte gpuIsKey;
+                    int gotNewFrame;
                     fixed (byte* pOut = annexBBuf)
                     {
                         gpuEncoded = OpenUUNativeMethods.openuu_encoder_encode_dxgi(
@@ -737,7 +784,8 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                             gpuPtsUs,
                             pOut,
                             annexBBuf.Length,
-                            out gpuIsKey
+                            out gpuIsKey,
+                            out gotNewFrame
                         );
                     }
                     if (gpuEncoded == -10)
@@ -764,7 +812,7 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                             }
                             if (gpuIsKey != 0 && Interlocked.Exchange(ref _relayRecoveryPending, 0) != 0 && relay)
                                 nextRelayRecoveryMs = frameStartMs + RelayRecoveryCooldownMs;
-                            if (forceEncodeLast && !wantForceIdr && !isInitialWarmupGpu && gpuIsKey == 0)
+                            if (gotNewFrame == 0 && forceEncodeLast && !wantForceIdr && !isInitialWarmupGpu && gpuIsKey == 0)
                             {
                                 idleRefineRemaining = gpuEncoded < IdleRefineDoneBytes
                                     ? 0
@@ -772,13 +820,13 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                             }
                             else
                             {
-                                idleRefineRemaining = MaxIdleRefinePasses;
+                                idleRefineRemaining = allowRefine ? MaxIdleRefinePasses : 0;
                                 lastMotionTickMs = frameStartMs;
                             }
                             sentFramesAfterStart++;
                             lastSentTickMs = frameStartMs;
                             byte flags = gpuIsKey != 0 ? (byte)0x01 : (byte)0x00;
-                            OnEncodedFrame?.Invoke(
+                            if (!StreamPaused) OnEncodedFrame?.Invoke(
                                 actualCodec,
                                 flags,
                                 _targetWindowId,
@@ -790,7 +838,7 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                         }
                         int gpuElapsedMs = (int)(sw.ElapsedMilliseconds - frameStartMs);
                         if (gpuIntervalMs - gpuElapsedMs > 1)
-                            ct.WaitHandle.WaitOne(gpuIntervalMs - gpuElapsedMs);
+                            WaitForFrame(ct, gpuIntervalMs - gpuElapsedMs, background);
                         continue;
                     }
                     // gpuEncoded == -20: GPU zero-copy unsupported/reset -> fall through seamlessly to CPU BGRA path
@@ -859,7 +907,7 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                 // decoder DPBs flush immediately on static windows, then run up to 6 post-motion residual
                 // refinement passes (starting 160 ms after motion stops, terminating early once residual < 512 B)
                 // and drop to zero idle re-encodes once converged.
-                int intervalMs = Math.Max(15, 1000 / Math.Max(1, effFps));
+                int intervalMs = Math.Max(15, 1000 / Math.Max(1, paceFps));
                 bool isSameContent = (capRc == 0 || (capRc == 1 && curHash != 0 && curHash == lastHash));
                 bool isInitialWarmup = sentFramesAfterStart < 14;
                 bool refineReady = isSameContent &&
@@ -904,7 +952,7 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                             nextRelayRecoveryMs = frameStartMs + RelayRecoveryCooldownMs;
                         if (!isSameContent || isKey != 0 || isInitialWarmup)
                         {
-                            idleRefineRemaining = MaxIdleRefinePasses;
+                            idleRefineRemaining = allowRefine ? MaxIdleRefinePasses : 0;
                             lastMotionTickMs = frameStartMs;
                             if (capRc == 1 && curHash != 0)
                                 lastHash = curHash;
@@ -922,7 +970,7 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                         }
                         lastSentTickMs = frameStartMs;
                         byte flags = isKey != 0 ? (byte)0x01 : (byte)0x00;
-                        OnEncodedFrame?.Invoke(
+                        if (!StreamPaused) OnEncodedFrame?.Invoke(
                             actualCodec,
                             flags,
                             _targetWindowId,
@@ -938,7 +986,7 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                 int sleepMs = intervalMs - elapsedMs;
                 if (sleepMs > 1)
                 {
-                    ct.WaitHandle.WaitOne(sleepMs);
+                    WaitForFrame(ct, sleepMs, background);
                 }
             }
         }

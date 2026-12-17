@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">OpenUU</string>
-    <string name="accessibility_service_label">OpenUU リモートタッチサービス</string>
-    <string name="accessibility_service_description">OpenUU Android ホストで、許可された操作側からの指示に基づき画面のタップ、スワイプ、システムナビゲーションを実行します。</string>
+    <string name="app_name">SoloPane</string>
+    <string name="accessibility_service_label">SoloPane リモートタッチサービス</string>
+    <string name="accessibility_service_description">SoloPane Android ホストで、許可された操作側からの指示に基づき画面のタップ、スワイプ、システムナビゲーションを実行します。</string>
 </resources>

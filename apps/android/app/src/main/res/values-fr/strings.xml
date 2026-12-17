@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">OpenUU</string>
-    <string name="accessibility_service_label">Service tactile distant OpenUU</string>
-    <string name="accessibility_service_description">Utilisé par OpenUU Android Host pour effectuer les gestes tactiles, glissements et la navigation à la demande d\'un contrôleur distant autorisé.</string>
+    <string name="app_name">SoloPane</string>
+    <string name="accessibility_service_label">Service tactile distant SoloPane</string>
+    <string name="accessibility_service_description">Utilisé par SoloPane Android Host pour effectuer les gestes tactiles, glissements et la navigation à la demande d\'un contrôleur distant autorisé.</string>
 </resources>

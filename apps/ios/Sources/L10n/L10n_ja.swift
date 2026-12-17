@@ -1,4 +1,4 @@
-// Auto-generated OpenUU iOS localization table (ja - 日本語)
+// Auto-generated SoloPane iOS localization table (ja - 日本語)
 import Foundation
 
 let l10nStrings_ja: [String: String] = [
@@ -125,7 +125,7 @@ let l10nStrings_ja: [String: String] = [
     "settings.selfhost_btn": "AI デプロイプロンプトをコピーして GitHub を開く",
     "settings.no_logs": "ログはまだありません",
     "settings.live_logs": "リアルタイムログ (%d)",
-    "settings.selfhost_prompt": "プライベートな OpenUU シグナリング（Coord）および NAT越え・リレー（Relay）サーバーの構築を手伝ってください。\nリポジトリ：https://github.com/onekb/OpenUU （まず `deploy/` と `README.md` を確認してください）。\n\n構築要件：\n1. VPS／クラウドサーバー構成は `deploy/docker-compose.yml`、`deploy/Dockerfile.coord`、`deploy/Caddyfile` を参照してください。パブリックIP非公開構成は `deploy/cloudflare-worker` と `deploy/cloudflare-relay-worker` を参照してください。\n2. 作業前にサーバーの SSH 情報と Coord / Relay サブドメイン（または自己署名 IP / Cloudflare 方式）を確認してください。\n3. サービス起動、HTTPS 証明書発行、ポート開放（TCP 80/443、UDP 443/3478/7842）、リレー認証 Bearer Token 設定を行い、`/health` の正常応答を確認してください。\n4. 完了後、OpenUU「設定とログ」へ入力する3項目（Coord URL、Relay URL、Relay Auth Token）を出力してください。",
+    "settings.selfhost_prompt": "プライベートな SoloPane シグナリング（Coord）および NAT越え・リレー（Relay）サーバーの構築を手伝ってください。\nリポジトリ：https://github.com/onekb/OpenUU （まず `deploy/` と `README.md` を確認してください）。\n\n構築要件：\n1. VPS／クラウドサーバー構成は `deploy/docker-compose.yml`、`deploy/Dockerfile.coord`、`deploy/Caddyfile` を参照してください。パブリックIP非公開構成は `deploy/cloudflare-worker` と `deploy/cloudflare-relay-worker` を参照してください。\n2. 作業前にサーバーの SSH 情報と Coord / Relay サブドメイン（または自己署名 IP / Cloudflare 方式）を確認してください。\n3. サービス起動、HTTPS 証明書発行、ポート開放（TCP 80/443、UDP 443/3478/7842）、リレー認証 Bearer Token 設定を行い、`/health` の正常応答を確認してください。\n4. 完了後、SoloPane「設定とログ」へ入力する3項目（Coord URL、Relay URL、Relay Auth Token）を出力してください。",
     "gesture.title": "タッチジェスチャーガイド",
     "gesture.sec1": "1本指ジェスチャー",
     "gesture.g1_t": "シングルタップ",
@@ -260,7 +260,7 @@ let l10nStrings_ja: [String: String] = [
     "kbd.redo": "やり直す",
     "kbd.quit_app": "終了",
     "vm.disconnected": "未接続",
-    "vm.core_ready": "OpenUU Core 準備完了 (%@, %@)",
+    "vm.core_ready": "SoloPane Core 準備完了 (%@, %@)",
     "vm.upd_prefix": "[更新] %@",
     "vm.connecting_to": "%@ に接続中...",
     "vm.handshaking": "ハンドシェイク中...",

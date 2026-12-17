@@ -61,6 +61,8 @@ pub(super) struct WebRtcRate {
     last_change: Instant,
     last_cut: Option<Instant>,
     windows: HashMap<u32, Instant>,
+    pub(super) quality_cap_kbps: Option<u32>,
+    pub(super) focused_window_id: Option<u32>,
 }
 
 impl WebRtcRate {
@@ -80,6 +82,8 @@ impl WebRtcRate {
             last_change: now,
             last_cut: None,
             windows: HashMap::new(),
+            quality_cap_kbps: None,
+            focused_window_id: None,
         }
     }
 
@@ -144,10 +148,17 @@ impl WebRtcRate {
         }
     }
 
+    pub(super) fn pause_floor_rotation(&mut self, now: Instant) {
+        self.floor_rotated_at = now;
+        self.floor_next = None;
+    }
+
     fn add_floor_sample(&mut self, now: Instant, delay: Duration) {
         if now.saturating_duration_since(self.floor_rotated_at) >= FLOOR_BUCKET {
             // 上一个桶的最小值顶上来，旧的基准作废。
-            self.floor = self.floor_next.or(self.floor);
+            if self.elevated_since.is_none() && self.queue_delay().is_none_or(|q| q <= self.congestion_threshold()) {
+                self.floor = self.floor_next.or(self.floor);
+            }
             self.floor_next = None;
             self.floor_rotated_at = now;
         }
@@ -164,7 +175,7 @@ impl WebRtcRate {
     }
 
     pub(super) fn limit_kbps(&self) -> Option<u32> {
-        self.limit
+        self.limit.map(|limit| limit.min(self.quality_cap_kbps.unwrap_or(u32::MAX)))
     }
 
     pub(super) fn delivered_kbps(&self) -> u32 {
@@ -199,10 +210,13 @@ impl WebRtcRate {
             .is_some_and(|t| now.saturating_duration_since(t) >= SUSTAIN);
         let severe = queue.is_some_and(|q| q > SEVERE_QUEUE);
         if (sustained || severe) && !cooling && !blob_active && has_dc_video {
-            // 下调目标 = min(当前上限, 实测送达速率 × 0.85)；当前上限已经不高于该目标时保持不动，避免连续下调叠加。
             let measured = if self.delivered_kbps > 0 { self.delivered_kbps } else { RELEASE_KBPS };
             let measured_target = (measured.saturating_mul(85) / 100).max(MIN_KBPS);
-            let target = self.limit.map_or(measured_target, |l| l.min(measured_target));
+            let target = match self.limit {
+                Some(limit) if severe && limit <= measured_target => (limit * 85 / 100).max(MIN_KBPS),
+                Some(limit) => limit.min(measured_target),
+                None => measured_target,
+            };
             self.last_cut = Some(now);
             // 降完要重新累计持续时间，避免下一轮冷却一结束就接着砍。
             self.elevated_since = None;
@@ -235,17 +249,15 @@ impl WebRtcRate {
 
     /// 给主机的预算。没有限制时返回全 0，主机按直连档位自行编码。
     pub(super) fn budget(&self, now: Instant) -> RelayBudget {
-        let Some(limit) = self.limit else { return RelayBudget::default() };
-        let windows = self
-            .windows
-            .values()
-            .filter(|seen| now.saturating_duration_since(**seen) <= WINDOW_ACTIVE)
-            .count()
-            .max(1) as u32;
+        let Some(limit) = self.limit_kbps() else { return RelayBudget::default() };
+        let windows = self.active_window_ids(now).count();
+        let focused = self.focused_window_id.is_some_and(|id| {
+            id != 0 && self.active_window_ids(now).any(|w| w == id)
+        });
         RelayBudget {
             max_long_edge: BUDGET_EDGE,
             max_fps: BUDGET_FPS,
-            max_bitrate_kbps: (limit / windows).max(PER_WINDOW_MIN_KBPS),
+            max_bitrate_kbps: crate::transport::window_share(limit, windows, focused).max(PER_WINDOW_MIN_KBPS),
             cc: false,
         }
     }
@@ -374,6 +386,19 @@ mod tests {
     }
 
     #[test]
+    fn focused_dc_share_requires_a_live_id() {
+        let now = Instant::now();
+        let mut rate = WebRtcRate::new(now);
+        rate.limit = Some(13_000);
+        rate.on_video(now, 1);
+        rate.on_video(now, 2);
+        rate.focused_window_id = Some(2);
+        assert_eq!(rate.budget(now).max_bitrate_kbps, 10_000);
+        rate.focused_window_id = Some(3);
+        assert_eq!(rate.budget(now).max_bitrate_kbps, 6_500);
+    }
+
+    #[test]
     fn the_cap_is_shared_between_active_windows() {
         let t0 = Instant::now();
         let mut rate = WebRtcRate::new(t0);
@@ -388,7 +413,7 @@ mod tests {
     }
 
     #[test]
-    fn cuts_do_not_compound_below_measured_target_and_blob_suppresses_cut() {
+    fn severe_queue_cuts_below_measured_target_and_blob_suppresses_cut() {
         let mut link = Link::new();
         link.run(0, 3_000, 15_000, MS * 30);
         // First cut under congestion.
@@ -396,12 +421,11 @@ mod tests {
         assert_eq!(changes.first(), Some(&RateChange::Cut));
         let first_limit = link.rate.limit_kbps().unwrap();
 
-        // While already at or below measured * 0.85, another congested tick after cooldown must not compound.
         let now = link.t0 + Duration::from_secs(5);
         link.rate.delivered_kbps = first_limit.saturating_mul(100) / 85 + 200;
         link.rate.recent = Some(MS * 400);
-        assert_eq!(link.rate.update(now, false), None);
-        assert_eq!(link.rate.limit_kbps(), Some(first_limit));
+        assert_eq!(link.rate.update(now, false), Some(RateChange::Cut));
+        assert_eq!(link.rate.limit_kbps(), Some(first_limit * 85 / 100));
 
         // Active blob transfer (within 500ms) suppresses cuts even under severe queueing.
         let mut blob_link = Link::new();

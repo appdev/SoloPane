@@ -498,7 +498,11 @@ impl Host {
             }
             tokio::select! {
                _=self.changes.changed()=>{},
-               Some(incoming)=async{self.endpoint.as_ref()?.1.accept().await},if self.endpoint.is_some()=>return incoming,
+               incoming = async { self.endpoint.as_ref()?.1.accept().await }, if self.endpoint.is_some() => {
+                   if let Some(incoming) = incoming { return incoming; }
+                   self.endpoint = None;
+                   tokio::time::sleep(Duration::from_millis(200)).await;
+               }
             }
         }
     }

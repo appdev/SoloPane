@@ -744,11 +744,20 @@ fn detect_local_proxy_listener() -> Option<String> {
 /// Global Unicast IPv6 is available and whether an active VPN / TUN virtual proxy adapter or
 /// local system proxy client (Clash / Surge / Sing-box / v2rayN) is active.
 pub fn detect_local_network_env() -> LocalNetEnvSnapshot {
-    let mut snap = LocalNetEnvSnapshot::default();
+    let mut snap = local_interfaces();
     if let Some(proxy) = detect_local_proxy_listener() {
         snap.proxy_detected = true;
         snap.proxy_detail = proxy;
     }
+    snap
+}
+
+pub(crate) fn has_local_global_ipv6() -> bool {
+    local_interfaces().has_global_ipv6
+}
+
+fn local_interfaces() -> LocalNetEnvSnapshot {
+    let mut snap = LocalNetEnvSnapshot::default();
     let Ok(ifaces) = if_addrs::get_if_addrs() else {
         return snap;
     };
@@ -831,6 +840,7 @@ pub(crate) fn loopback_only_relays(relays: &[RelayUrl], public_fallback: bool) -
 
 #[derive(Debug, Clone, Default)]
 pub struct StunProbeOutcome {
+    pub(crate) reservation: Option<Arc<tokio::net::UdpSocket>>,
     pub bound_v4_port: u16,
     pub external_addrs: Vec<SocketAddr>,
     pub symmetric_nat: bool,
@@ -948,13 +958,15 @@ pub(crate) fn parse_stun_binding_response(
 /// `IPv4:Port` mapping and NAT symmetry, and immediately closes the socket so `iroh`
 /// can bind the exact same local UDP port and reuse the live NAT mapping.
 pub async fn probe_stun_nat_mapping(preferred_v4_port: u16) -> StunProbeOutcome {
-    probe_on(
+    let mut result = probe_on(
         Ipv4Addr::UNSPECIFIED,
         preferred_v4_port,
         stun::DIAL_GRACE,
         None,
     )
-    .await
+    .await;
+    result.reservation = None;
+    result
 }
 
 // Link Check runs alongside bandwidth probes. Allow a slower second provider
@@ -1018,9 +1030,9 @@ async fn probe_on(
     let result = stun::probe(&sock, grace, dns).await;
 
     // Rebind the same local address and port in Iroh, never mix probe results from two NICs.
-    drop(sock);
-
-    stun_outcome(preferred_v4_port, bound_v4_port, result)
+    let mut outcome = stun_outcome(preferred_v4_port, bound_v4_port, result);
+    outcome.reservation = Some(Arc::new(sock));
+    outcome
 }
 
 async fn probe_native_route(
@@ -1050,15 +1062,16 @@ where
 {
     if !candidates.is_empty() {
         let mut race = tokio::task::JoinSet::new();
-        for (i, ip) in candidates.into_iter().enumerate() {
+        for (i, ip) in candidates.into_iter().chain([Ipv4Addr::UNSPECIFIED]).enumerate() {
             let attempt = probe(ip);
             race.spawn(async move {
                 if i > 0 {
-                    tokio::time::sleep(Duration::from_millis(100 * i as u64)).await;
+                    tokio::time::sleep(Duration::from_millis(if ip.is_unspecified() { 275 } else { 100 * i as u64 })).await;
                 }
                 (ip, attempt.await)
             });
         }
+        let mut fallback = None;
         let winner = tokio::time::timeout(stun::RACE_LIMIT, async {
             while let Some(result) = race.join_next().await {
                 if let Ok((ip, stun)) = result {
@@ -1068,6 +1081,7 @@ where
                     {
                         return Some((ip, stun));
                     }
+                    if ip.is_unspecified() { fallback = Some(stun); }
                 }
             }
             None
@@ -1079,7 +1093,7 @@ where
             debug!("native P2P selected a STUN-validated physical IPv4 source");
             return route;
         }
-        debug!("no usable physical STUN mapping, retrying via system routing");
+        return (Ipv4Addr::UNSPECIFIED, fallback.unwrap_or_default());
     }
     (Ipv4Addr::UNSPECIFIED, probe(Ipv4Addr::UNSPECIFIED).await)
 }
@@ -1114,7 +1128,7 @@ fn stun_outcome(
                     external_addrs.push(static_fwd);
                 }
             }
-            if let Some(predicted) = stun::predict_adjacent_port(first, other) {
+            if let Some(predicted) = stun::predict_adjacent_port(first, other, result.queried) {
                 if !external_addrs.contains(&predicted) {
                     external_addrs.push(predicted);
                 }
@@ -1131,6 +1145,7 @@ fn stun_outcome(
     );
 
     StunProbeOutcome {
+        reservation: None,
         bound_v4_port,
         external_addrs,
         symmetric_nat,
@@ -1213,7 +1228,18 @@ fn build_relay_config(
     headers: Option<&reqwest::header::HeaderMap>,
     auth_token: &str,
 ) -> RelayConfig {
-    let mut cfg = if is_cloudflare_no_qad_relay(&url, headers) {
+    static NO_QAD: std::sync::OnceLock<Mutex<std::collections::HashSet<RelayUrl>>> = std::sync::OnceLock::new();
+    let no_qad = is_cloudflare_no_qad_relay(&url, headers);
+    let cached = NO_QAD.get_or_init(Default::default).lock().is_ok_and(|mut cache| {
+        if no_qad {
+            if cache.len() >= 128 { cache.clear(); }
+            cache.insert(url.clone());
+        } else if headers.is_some() {
+            cache.remove(&url);
+        }
+        cache.contains(&url)
+    });
+    let mut cfg = if no_qad || cached {
         // Cloudflare Tunnel / Edge proxies HTTPS/WebSocket only and never forwards raw UDP 7842 QAD.
         // Disabling QAD eliminates wasted multi-second QUIC probe timeouts against CF Anycast IPs.
         RelayConfig::new(url, None)
@@ -1298,12 +1324,12 @@ async fn probe_reachable_relay_configs(
     };
 
     let token_owned = auth_token.to_string();
-    let mut handles = Vec::with_capacity(relays.len());
+    let mut handles = tokio::task::JoinSet::new();
     for url in relays {
         let client = client.clone();
         let relay_url = url.clone();
         let tok = token_owned.clone();
-        handles.push(tokio::spawn(async move {
+        handles.spawn(async move {
             let base = relay_url.to_string();
             let ping_url = format!("{}/ping", base.trim_end_matches('/'));
             match client
@@ -1317,12 +1343,16 @@ async fn probe_reachable_relay_configs(
                 }
                 _ => None,
             }
-        }));
+        });
     }
 
     let mut healthy = Vec::new();
-    for h in handles {
-        if let Ok(Some(cfg)) = h.await {
+    let mut deadline = tokio::time::Instant::now() + Duration::from_millis(1200);
+    while let Ok(Some(result)) = tokio::time::timeout_at(deadline, handles.join_next()).await {
+        if let Ok(Some(cfg)) = result {
+            if healthy.is_empty() {
+                deadline = deadline.min(tokio::time::Instant::now() + Duration::from_millis(120));
+            }
             healthy.push(cfg);
         }
     }
@@ -1396,7 +1426,7 @@ pub fn wan_quic_config() -> Result<QuicTransportConfig> {
         // RTT it must cover the bandwidth-delay product of a healthy path.
         .stream_receive_window(VarInt::from_u32(512 * 1024))
         .receive_window(VarInt::from_u32(1536 * 1024))
-        .send_window(384 * 1024)
+        .send_window(1536 * 1024)
         .datagram_receive_buffer_size(Some(64 * 1024))
         .datagram_send_buffer_size(16 * 1024);
 
@@ -1422,7 +1452,7 @@ pub(crate) fn use_bbr3_congestion_control() -> bool {
 pub async fn bind_iroh_endpoint_with_port(
     identity: &DeviceIdentity,
     local_only_no_relay: bool,
-    prefer_custom_relay_first: bool,
+    _prefer_custom_relay_first: bool,
     preferred_port: u16,
 ) -> Result<(Endpoint, StunProbeOutcome)> {
     init_crypto();
@@ -1432,7 +1462,7 @@ pub async fn bind_iroh_endpoint_with_port(
     let relay_token = identity.wan_config.relay_auth_token.trim();
 
     // A strict custom endpoint uses its configured relays regardless of HTTP
-    // health. Only wait for /ping when its result decides the fallback.
+    // health. Probe concurrently for Cloudflare headers even in strict mode.
     let loopback_only =
         loopback_only_relays(&custom_relays, identity.wan_config.enable_public_fallback);
     let probe = || {
@@ -1448,10 +1478,7 @@ pub async fn bind_iroh_endpoint_with_port(
                 (Ipv4Addr::UNSPECIFIED, StunProbeOutcome::default()),
                 Vec::new(),
             )
-        } else if !custom_relays.is_empty()
-            && prefer_custom_relay_first
-            && identity.wan_config.enable_public_fallback
-        {
+        } else if !custom_relays.is_empty() {
             tokio::join!(
                 probe(),
                 probe_reachable_relay_configs(
@@ -1479,8 +1506,8 @@ pub async fn bind_iroh_endpoint_with_port(
             Endpoint::builder(presets::Minimal)
                 .clear_address_lookup()
                 .relay_mode(RelayMode::Custom(RelayMap::from_iter(cfgs)))
-        } else if !custom_relays.is_empty() && prefer_custom_relay_first {
-            // True cascading fallback for Host: anchor on healthy custom relay(s) first;
+        } else if !custom_relays.is_empty() {
+            // Cascading fallback for both roles: anchor on healthy custom relay(s) first;
             // only fall back to overseas public n0 relays when every custom relay is unreachable.
             if !healthy_custom_cfgs.is_empty() {
                 Endpoint::builder(presets::Minimal)
@@ -1495,19 +1522,6 @@ pub async fn bind_iroh_endpoint_with_port(
                 }
                 b
             }
-        } else if !custom_relays.is_empty() {
-            // Client custom-relay-first mode: anchor strictly on configured custom relay(s)
-            // (e.g. 29ms Singapore openuu-relay.1kb.ren) instead of merging overseas n0 relays
-            // (which cause DNS failures on China Mobile 5G and cause iroh to pick US-West as home relay!).
-            let cfgs: Vec<RelayConfig> = custom_relays
-                .iter()
-                .cloned()
-                .map(|u| build_relay_config(u, None, relay_token))
-                .collect();
-            let relay_map = RelayMap::from_iter(cfgs);
-            Endpoint::builder(presets::Minimal)
-                .clear_address_lookup()
-                .relay_mode(RelayMode::Custom(relay_map))
         } else {
             Endpoint::builder(presets::N0)
         };
@@ -1537,7 +1551,7 @@ pub async fn bind_iroh_endpoint_with_port(
     // A physical address may disappear while DNS or relay checks are pending.
     while !local_only_no_relay && stun_outcome.bound_v4_port != 0 {
         if let Some(ep) =
-            try_probed_binding(make_base_builder(quic_cfg.clone()), source, &stun_outcome).await
+            try_probed_binding(make_base_builder(quic_cfg.clone()), source, &mut stun_outcome).await
         {
             return Ok((ep, stun_outcome));
         }
@@ -1545,7 +1559,7 @@ pub async fn bind_iroh_endpoint_with_port(
             break;
         }
         source = Ipv4Addr::UNSPECIFIED;
-        stun_outcome = probe_stun_nat_mapping(preferred_port).await;
+        stun_outcome = probe_on(source, preferred_port, stun::DIAL_GRACE, None).await;
     }
 
     // Fallback: OS-assigned random port if `bound_v4_port` lost a sub-millisecond bind race
@@ -1560,7 +1574,7 @@ pub async fn bind_iroh_endpoint_with_port(
 async fn try_probed_binding(
     builder: iroh::endpoint::Builder,
     source: Ipv4Addr,
-    stun: &StunProbeOutcome,
+    stun: &mut StunProbeOutcome,
 ) -> Option<Endpoint> {
     let v4 = SocketAddrV4::new(source, stun.bound_v4_port);
     let v6 = SocketAddrV6::new(
@@ -1580,6 +1594,7 @@ async fn try_probed_binding(
     for &ext in &stun.external_addrs {
         builder = builder.external_addr(ext);
     }
+    stun.reservation = None;
     let endpoint = builder.bind().await.ok()?;
     if !endpoint.bound_sockets().contains(&SocketAddr::V4(v4)) {
         endpoint.close().await;
@@ -1849,11 +1864,13 @@ pub fn build_coord_signing_message(
 }
 
 fn wan_http_builder(allow_insecure_tls: bool) -> reqwest::ClientBuilder {
-    let builder = reqwest::Client::builder();
+    let builder = reqwest::Client::builder()
+        .tcp_keepalive(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none());
     if cfg!(feature = "google-play") {
         // Native requests bypass Android's network security configuration.
         // Never forward a pairing proof or a device query to another origin.
-        builder.https_only(true).redirect(reqwest::redirect::Policy::none())
+        builder.https_only(true)
     } else {
         builder.danger_accept_invalid_certs(allow_insecure_tls)
     }
@@ -2174,7 +2191,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn probe_route_timeout_releases_socket_before_system_fallback() {
+    async fn probe_route_wildcard_races_a_stalled_adapter_and_releases_loser() {
         let local = Ipv4Addr::LOCALHOST;
         let port = bind_probe(local, 0)
             .await
@@ -2183,18 +2200,21 @@ mod tests {
             .unwrap()
             .port();
         let (ip, stun) = probe_route(vec![local], move |ip| async move {
-            let socket = tokio::net::UdpSocket::bind((ip, port)).await.unwrap();
+            let socket = bind_probe(ip, port).await.unwrap();
             if !ip.is_unspecified() {
                 std::future::pending::<()>().await;
             }
             StunProbeOutcome {
                 bound_v4_port: socket.local_addr().unwrap().port(),
+                servers_responded: 1,
+                external_addrs: vec!["113.88.70.225:49000".parse().unwrap()],
                 ..Default::default()
             }
         })
         .await;
         assert!(ip.is_unspecified());
-        assert_eq!(stun.bound_v4_port, port);
+        assert_ne!(stun.bound_v4_port, 0);
+        assert!(bind_probe(local, port).await.is_ok());
     }
 
     #[test]

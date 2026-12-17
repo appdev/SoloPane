@@ -73,7 +73,8 @@ OPENUU_MEDIA_API int32_t openuu_encoder_encode_dxgi(
     uint64_t timestamp_us,
     uint8_t *out_buf,
     int32_t out_buf_capacity,
-    uint8_t *out_is_keyframe
+    uint8_t *out_is_keyframe,
+    int32_t *out_got_new_frame
 );
 
 /// Create a low-latency Annex-B H.264 (codec=1) or HEVC (codec=2) decoder.

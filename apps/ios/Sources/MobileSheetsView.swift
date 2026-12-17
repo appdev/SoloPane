@@ -229,7 +229,7 @@ struct SettingsLogsSheet: View {
                 }
                 .listRowBackground(OpenUUTheme.surface)
 
-                Section("OpenUU") {
+                Section(L10n.t("brand.name")) {
                     LabeledContent(L10n.t("settings.current_ver")) {
                         HStack(spacing: 6) {
                             Text(MobileAppVersion.display)

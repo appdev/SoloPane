@@ -541,7 +541,8 @@ enum LinkDiagnosisEvaluator {
             enablePublicFallback: enablePublicFallback
         )
         var lines: [String] = [
-            "# OpenUU Direct Rules (Clash / Mihomo / Surge)",
+            "# SoloPane Direct Rules (Clash / Mihomo / Surge)",
+            "- PROCESS-NAME,SoloPane,DIRECT",
             "- PROCESS-NAME,OpenUU,DIRECT",
             "- PROCESS-NAME,OpenUUApp,DIRECT",
             "- PROCESS-NAME,OpenUUProxy,DIRECT",
@@ -588,7 +589,7 @@ enum LinkDiagnosisEvaluator {
         let domainSummary = (collected.domainSuffixes.map { "*.\($0)" } + customDomains + collected.ipCidrs)
             .joined(separator: ", ")
         let detectedText = evaluated.activeProxyBadge.isEmpty ? "System Proxy / TUN" : evaluated.activeProxyBadge
-        let procList = "OpenUU, OpenUUApp, OpenUUProxy (Windows: OpenUU.exe)"
+        let procList = "SoloPane, OpenUU, OpenUUApp, OpenUUProxy (Windows: OpenUU.exe)"
         return L10n.f("diag.proxy_ai_prompt_tpl", "macOS", detectedText, procList, domainSummary,
                       stunDomains.joined(separator: ", "))
     }
@@ -600,7 +601,7 @@ enum LinkDiagnosisEvaluator {
         evaluated: EvaluatedLinkDiagnosis
     ) -> String {
         var lines: [String] = []
-        lines.append("=== OpenUU \(L10n.t("tab.link_diagnostics")) ===")
+        lines.append("=== \(L10n.t("brand.name")) \(L10n.t("tab.link_diagnostics")) ===")
         lines.append("\(device.alias) (\(device.formattedTarget))")
         lines.append("[\(evaluated.overallLevel.badgeText)] \(evaluated.heroTitle)")
         lines.append(evaluated.heroSummary)

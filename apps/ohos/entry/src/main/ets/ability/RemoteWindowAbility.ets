@@ -211,7 +211,7 @@ export default class RemoteWindowAbility extends UIAbility {
 
   private applyDynamicDockIconAndLabel(unreadCount: number): void {
     this.currentUnreadCount = unreadCount;
-    const label = this.appTitle.length > 0 ? this.appTitle : 'OpenUU Remote';
+    const label = this.appTitle.length > 0 ? this.appTitle : 'SoloPane Remote';
     const rawGroup = this.bundleId.length > 0 ? `openuu_${this.bundleId}` : `openuu_win_${this.windowId}`;
     const groupId = rawGroup.length > 60 ? rawGroup.substring(0, 60) : rawGroup;
 

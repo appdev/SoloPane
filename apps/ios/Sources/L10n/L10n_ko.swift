@@ -1,4 +1,4 @@
-// Auto-generated OpenUU iOS localization table (ko - 한국어)
+// Auto-generated SoloPane iOS localization table (ko - 한국어)
 import Foundation
 
 let l10nStrings_ko: [String: String] = [
@@ -125,7 +125,7 @@ let l10nStrings_ko: [String: String] = [
     "settings.selfhost_btn": "AI 배포 프롬프트 복사 및 GitHub 열기",
     "settings.no_logs": "아직 로그가 없습니다",
     "settings.live_logs": "실시간 로그 (%d)",
-    "settings.selfhost_prompt": "프라이빗 OpenUU 시그널링(Coord) 및 통과/릴레이(Relay) 서버를 배포해 주세요.\n저장소: https://github.com/onekb/OpenUU (먼저 `deploy/`와 `README.md`를 클론하거나 확인해 주세요).\n\n요구 사항:\n1. VPS/클라우드 서버는 `deploy/docker-compose.yml`, `deploy/Dockerfile.coord`, `deploy/Caddyfile`을 참고하고, 공인 IP 비노출 구성은 `deploy/cloudflare-worker` 및 `deploy/cloudflare-relay-worker`를 참고해 주세요.\n2. 먼저 내 서버 SSH 정보와 Coord/Relay 서브도메인(또는 자체 서명 IP / Cloudflare)을 확인해 주세요.\n3. 서비스를 시작하고 HTTPS 및 방화벽 포트(TCP 80/443, UDP 443/3478/7842)와 릴레이 Bearer Token을 설정한 뒤 `/health`를 검증해 주세요.\n4. OpenUU 「설정 및 로그」에 입력할 세 가지 항목(Coord URL, Relay URL, Relay Auth Token)을 출력해 주세요.",
+    "settings.selfhost_prompt": "프라이빗 SoloPane 시그널링(Coord) 및 통과/릴레이(Relay) 서버를 배포해 주세요.\n저장소: https://github.com/onekb/OpenUU (먼저 `deploy/`와 `README.md`를 클론하거나 확인해 주세요).\n\n요구 사항:\n1. VPS/클라우드 서버는 `deploy/docker-compose.yml`, `deploy/Dockerfile.coord`, `deploy/Caddyfile`을 참고하고, 공인 IP 비노출 구성은 `deploy/cloudflare-worker` 및 `deploy/cloudflare-relay-worker`를 참고해 주세요.\n2. 먼저 내 서버 SSH 정보와 Coord/Relay 서브도메인(또는 자체 서명 IP / Cloudflare)을 확인해 주세요.\n3. 서비스를 시작하고 HTTPS 및 방화벽 포트(TCP 80/443, UDP 443/3478/7842)와 릴레이 Bearer Token을 설정한 뒤 `/health`를 검증해 주세요.\n4. SoloPane 「설정 및 로그」에 입력할 세 가지 항목(Coord URL, Relay URL, Relay Auth Token)을 출력해 주세요.",
     "gesture.title": "터치 제스처 가이드",
     "gesture.sec1": "한 손가락 제스처",
     "gesture.g1_t": "한 번 탭",
@@ -260,7 +260,7 @@ let l10nStrings_ko: [String: String] = [
     "kbd.redo": "다시 실행",
     "kbd.quit_app": "종료",
     "vm.disconnected": "연결 끊김",
-    "vm.core_ready": "OpenUU Core 준비 완료 (%@, %@)",
+    "vm.core_ready": "SoloPane Core 준비 완료 (%@, %@)",
     "vm.upd_prefix": "[업데이트] %@",
     "vm.connecting_to": "%@에 연결 중...",
     "vm.handshaking": "핸드셰이크 중...",

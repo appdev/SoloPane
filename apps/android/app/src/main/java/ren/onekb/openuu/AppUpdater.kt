@@ -541,7 +541,7 @@ class AppUpdater(
             currentVersion = curVer,
             latestVersion = latestClean,
             tagName = if (rawTag.startsWith("v")) rawTag else "v$rawTag",
-            title = obj.optString("name", "").ifBlank { "OpenUU $rawTag" },
+            title = obj.optString("name", "").ifBlank { "SoloPane $rawTag" },
             releaseNotes = obj.optString("body", "").trim(),
             publishedAt = obj.optString("published_at", ""),
             htmlUrl = obj.optString("html_url", "").ifBlank { GITHUB_RELEASES_PAGE },
@@ -690,7 +690,7 @@ class AppUpdater(
                 val orderedMirrors = rankDownloadMirrors(baseMirrors)
                 val apkFile = withContext(Dispatchers.IO) {
                     val dir = File(appContext.cacheDir, "updates").apply { mkdirs() }
-                    val target = File(dir, "OpenUU-${info.latestVersion}.apk")
+                    val target = File(dir, "SoloPane-${info.latestVersion}.apk")
                     var lastErr: Throwable? = null
                     var succeeded = false
 

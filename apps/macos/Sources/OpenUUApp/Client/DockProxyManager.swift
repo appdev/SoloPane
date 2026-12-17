@@ -607,7 +607,7 @@ final class DockProxyRunner: NSObject, NSApplicationDelegate {
         }
 
         let appKey = argValue("--app-key") ?? "remote"
-        let title = argValue("--title") ?? "OpenUU Remote"
+        let title = argValue("--title") ?? "SoloPane Remote"
         let iconPath = argValue("--icon") ?? ""
         let parentPID = pid_t(argValue("--parent-pid") ?? "0") ?? 0
         let initialBadge = argValue("--badge") ?? ""
@@ -1136,6 +1136,10 @@ final class DockProxyRunner: NSObject, NSApplicationDelegate {
         controller.setHostLockState(currentHostLockState)
         controller.setHostDisplays(currentHostDisplays, selectedWindowID: currentSelectedDisplayWindowID)
         controller.setLink(currentLink)
+        controller.onFocusAndOcclusionChanged = { [weak self] id, focused, hidden, closed in
+            self?.ipcClient.sendControl(ProxyToParentControl(
+                kind: .windowFocusState, windowID: id, boolValue: focused, secondBoolValue: hidden, windowClosed: closed))
+        }
         controller.onSelectHostDisplay = { [weak self] displayWinID in
             self?.currentSelectedDisplayWindowID = displayWinID
             for ctrl in self?.proxyWindows.values ?? [:].values {

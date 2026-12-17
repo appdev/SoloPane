@@ -29,7 +29,7 @@ impl ksni::Tray for OpenUUTray {
     }
 
     fn title(&self) -> String {
-        format!("OpenUU ({})", self.device_code)
+        format!("{} ({})", tr("串门", "SoloPane"), self.device_code)
     }
 
     fn activate(&mut self, _x: i32, _y: i32) {
@@ -40,7 +40,7 @@ impl ksni::Tray for OpenUUTray {
         use ksni::menu::*;
         vec![
             StandardItem {
-                label: tr("显示 OpenUU 主窗口", "Show OpenUU").to_string(),
+                label: tr("显示 串门 主窗口", "Show SoloPane").to_string(),
                 activate: Box::new(|tray: &mut Self| {
                     let _ = tray.tx.try_send(TrayCommand::ShowMainWindow);
                 }),
@@ -65,7 +65,7 @@ impl ksni::Tray for OpenUUTray {
             .into(),
             MenuItem::Separator,
             StandardItem {
-                label: tr("退出 OpenUU", "Quit OpenUU").to_string(),
+                label: tr("退出 串门", "Quit SoloPane").to_string(),
                 activate: Box::new(|tray: &mut Self| {
                     let _ = tray.tx.try_send(TrayCommand::Quit);
                 }),

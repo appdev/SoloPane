@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">OpenUU</string>
-    <string name="accessibility_service_label">OpenUU 원격 터치 서비스</string>
-    <string name="accessibility_service_description">OpenUU Android 호스트에서 인증된 원격 컨트롤러의 명령에 따라 화면 터치, 스와이프 및 시스템 탐색을 수행하는 데 사용됩니다.</string>
+    <string name="app_name">SoloPane</string>
+    <string name="accessibility_service_label">SoloPane 원격 터치 서비스</string>
+    <string name="accessibility_service_description">SoloPane Android 호스트에서 인증된 원격 컨트롤러의 명령에 따라 화면 터치, 스와이프 및 시스템 탐색을 수행하는 데 사용됩니다.</string>
 </resources>

@@ -449,7 +449,7 @@ fn store_secret_service(password: &str) -> Result<(), String> {
         "secret-tool",
         &[
             "store",
-            "--label=OpenUU Lock-Screen Auto-Unlock",
+            "--label=SoloPane Lock-Screen Auto-Unlock",
             "service",
             "openuu-autounlock",
             "account",
@@ -528,7 +528,7 @@ fn type_secret_x11(password: &str) -> bool {
 fn send_local_circuit_breaker_notification() {
     let _ = Command::new("notify-send")
         .args([
-            "OpenUU",
+            "SoloPane",
             "Auto-unlock was disabled after 2 consecutive failures.",
         ])
         .status();

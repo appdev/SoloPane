@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">OpenUU</string>
-    <string name="accessibility_service_label">Servicio de toque remoto OpenUU</string>
-    <string name="accessibility_service_description">Utilizado por el modo anfitrión de OpenUU en Android para realizar toques, deslizamientos y navegación desde un controlador remoto autorizado.</string>
+    <string name="app_name">SoloPane</string>
+    <string name="accessibility_service_label">Servicio de toque remoto SoloPane</string>
+    <string name="accessibility_service_description">Utilizado por el modo anfitrión de SoloPane en Android para realizar toques, deslizamientos y navegación desde un controlador remoto autorizado.</string>
 </resources>

@@ -1,3 +1,3 @@
-"CFBundleDisplayName" = "OpenUU";
-"CFBundleName" = "OpenUU";
-"NSLocalNetworkUsageDescription" = "OpenUU가 같은 Wi-Fi의 Mac 또는 Windows PC를 자동으로 찾고 연결하려면 로컬 네트워크 권한이 필요합니다.";
+"CFBundleDisplayName" = "SoloPane";
+"CFBundleName" = "SoloPane";
+"NSLocalNetworkUsageDescription" = "SoloPane가 같은 Wi-Fi의 Mac 또는 Windows PC를 자동으로 찾고 연결하려면 로컬 네트워크 권한이 필요합니다.";

@@ -1,8 +1,9 @@
 <p align="center">
-  <img src="./apps/macos/Resources/BrandMark.png" width="92" alt="OpenUU Logo" />
+  <img src="./apps/macos/Resources/BrandMark.png" width="92" alt="SoloPane Logo" />
 </p>
 
-<h1 align="center">OpenUU</h1>
+<h1 align="center">SoloPane</h1>
+<p align="center"><sub>中文名：串门 · formerly OpenUU</sub></p>
 
 <p align="center">
   <b>English</b> · <a href="./README.zh-CN.md">简体中文</a> · <a href="https://openuu.1kb.ren">Website</a>
@@ -37,10 +38,10 @@
 > - **Open-Source Repository**: [https://github.com/onekb/OpenUU](https://github.com/onekb/OpenUU) · **Official Website**: [https://openuu.1kb.ren/](https://openuu.1kb.ren/)
 > - **Contact & Support**: Only via [GitHub Issues](https://github.com/onekb/OpenUU/issues)
 > - **Official Community Groups**: Only available via the **Community / Join Group Chat** entry inside the desktop client downloaded from the official website (the only authentic official group and group owner).
-> - **App Store Scam Warning**: OpenUU has **NEVER** been published on the Apple App Store. Beware of impersonation and scams — apart from the official channels above, no third-party listings, accounts, or groups have any affiliation with this project.
+> - **App Store Scam Warning**: SoloPane has **NEVER** been published on the Apple App Store. Beware of impersonation and scams — apart from the official channels above, no third-party listings, accounts, or groups have any affiliation with this project.
 
 <p align="center">
-  <img src="./docs/images/single-window-en.png" alt="OpenUU Single-App Window Mode: remote apps from other machines sitting next to local windows" width="100%" />
+  <img src="./docs/images/single-window-en.png" alt="SoloPane Single-App Window Mode: remote apps from other machines sitting next to local windows" width="100%" />
 </p>
 
 ---
@@ -49,9 +50,9 @@
 
 Most remote desktop tools show the other computer's entire screen inside one window. You get a second menu bar, a second Dock or taskbar, text scaled down to fit, and a box you have to click into before you can find the app you came for.
 
-OpenUU can stream one app window instead. It opens on your desktop next to your local apps, at its real size, and behaves like any other window. When you need the whole screen, Full Desktop is one click away — with multi-monitor switching (toolbar picker, per-device memory, hot-unplug fallback, and `⌃⌥←/→` / `Ctrl+Alt+←/→` shortcuts) on macOS and Windows hosts.
+SoloPane can stream one app window instead. It opens on your desktop next to your local apps, at its real size, and behaves like any other window. When you need the whole screen, Full Desktop is one click away — with multi-monitor switching (toolbar picker, per-device memory, hot-unplug fallback, and `⌃⌥←/→` / `Ctrl+Alt+←/→` shortcuts) on macOS and Windows hosts.
 
-| | Traditional remote desktop | OpenUU Single-App Window |
+| | Traditional remote desktop | SoloPane Single-App Window |
 | :--- | :--- | :--- |
 | **What you see** | The whole remote screen, scaled into one box | Only the windows you opened, at real size |
 | **Switching apps** | Click into the box, then find the app inside it | Each app has its own Dock or taskbar icon; `Cmd+Tab` goes straight to it |
@@ -63,7 +64,7 @@ What that looks like day to day:
 - **Only the window you need.** Pull a single app from a Mac, Windows PC, Linux PC or Android device and put it next to your local apps.
 - **macOS: its own Dock icon.** Each remote app appears in `Cmd+Tab` and Mission Control, shows unread badges, and opens when you click its notification.
 - **macOS icon cache.** The client keeps the highest-resolution icon received for each app on each device and reuses it when the host omits the icon. Above 32 MiB the cache shrinks to 24 MiB, removing seldom-used icons first. Icons unused for 30 days expire on the next cache access.
-- **Windows: its own taskbar button.** Each remote app gets a separate `AppUserModelID`, so Windows doesn't group it under OpenUU.
+- **Windows: its own taskbar button.** Each remote app gets a separate `AppUserModelID`, so Windows doesn't group it under SoloPane.
 - **Linux: X11 and GNOME Wayland.** Native GTK4 + GStreamer windows, with `XComposite` per-window capture on X11 and `xdg-desktop-portal` + PipeWire + companion GNOME Shell Extension on GNOME Wayland.
 - **HarmonyOS NEXT: PC, Tablet and Phone.** One native ArkTS + N-API app runs across HarmonyOS PCs (independent borderless multi-window workbench, frosted HUD capsule bar, dynamic taskbar app icons with unread badges, and file drag-out), tablets and phones (adaptive touch canvas and soft-key bar).
 - **Browser: pop-out and PiP.** In the [Web Client](https://openuu.1kb.ren/web/), any app pops out into a standalone OS window sized 1:1 to the remote window, or stays on top in Picture-in-Picture.
@@ -76,7 +77,7 @@ What that looks like day to day:
 
 ## Mobile: Snug-Style Touch Workspace
 
-On iOS, Android and touch-capable mobile browsers, OpenUU opens remote sessions in a Snug-style workspace designed for driving a desktop from a phone. It is the default on mobile.
+On iOS, Android and touch-capable mobile browsers, SoloPane opens remote sessions in a Snug-style workspace designed for driving a desktop from a phone. It is the default on mobile.
 
 - **Layered portrait navigation.** On phones (`< 600pt/dp`), a **40pt top capsule** shows the active window with its app icon and window count. Tap it to open the window and App Library switcher, or swipe it left or right to cycle windows. A **44pt bottom thumb dock** holds `Touch Gesture`, `Window Layout`, `Keyboard`, `Right-Click` and `More`. Tablets and wide screens (`≥ 600pt/dp`) get a single 3-zone bar: `Navigation | Window Tabs | Tools`.
 - **In-place window fitting on the host.** In **Snug Adaptive Fit**, the macOS or Windows host resizes the focused window to the phone's aspect ratio **on the physical monitor it is already on**. Open windows are never moved to a virtual display. Fitting skips macOS full-screen Spaces and backs off when someone at the computer drags or resizes the window. Original frames and font-zoom steps are written to a crash-safe ledger (`mobile_viewport_restore.json`) and restored on window switch, on disconnect, or at the next host launch after a crash.
@@ -117,16 +118,16 @@ The macOS, Windows and Linux apps are both controller and host, and ship in 10 l
 ## Quick Start
 
 1. **Turn on Host Mode on the device you want to control** (Mac, Windows PC, Linux PC or Android device). On macOS, grant **Screen Recording** and **Accessibility** the first time; Windows needs no setup. On Linux, X11 works out of the box; GNOME Wayland uses the system Screen Cast portal, plus the optional companion GNOME Shell Extension for Single-App Window mode.
-2. **Connect from a controller.** Use the native OpenUU app (Mac, Windows, Linux, HarmonyOS NEXT, iOS or Android), or open [openuu.1kb.ren/web](https://openuu.1kb.ren/web/) in a browser. The controller needs nothing installed; the host still needs OpenUU.
+2. **Connect from a controller.** Use the native SoloPane app (Mac, Windows, Linux, HarmonyOS NEXT, iOS or Android), or open [openuu.1kb.ren/web](https://openuu.1kb.ren/web/) in a browser. The controller needs nothing installed; the host still needs SoloPane.
    - **Same LAN**: pick the discovered device and enter its access password.
    - **Over the internet**: enter the host's 9-digit device code and password, or paste its `openuu://` connection ticket.
 3. **Open a single app window or the full desktop.** Trusted devices reconnect without asking for the password again.
 
-**Automatic STUN selection.** The native core probes OpenUU (`openuu-relay.1kb.ren:3478`) and five third-party providers in parallel on the same UDP socket. The first valid public mapping normally wins. If two servers see different public IPs, native dialing uses the remaining probe time to look for two providers that agree on the same public IP and port. The browser tests WebRTC candidates while connecting and prefers the two fastest responding providers. It keeps the result in memory for up to three minutes and discards it on network changes. If the checks are still running, the browser can start ICE with the full pool. The existing relay stays available during negotiation.
+**Automatic STUN selection.** The native core probes SoloPane (`openuu-relay.1kb.ren:3478`) and five third-party providers in parallel on the same UDP socket. The first valid public mapping normally wins. If two servers see different public IPs, native dialing uses the remaining probe time to look for two providers that agree on the same public IP and port. The browser tests WebRTC candidates while connecting and prefers the two fastest responding providers. It keeps the result in memory for up to three minutes and discards it on network changes. If the checks are still running, the browser can start ICE with the full pool. The existing relay stays available during negotiation.
 
-**Local proxy or VPN on macOS or Windows.** **Network & Logs → Allow direct P2P over physical adapters** is on by default, including after upgrades, so P2P bypasses local TUN proxies. It may expose your real public IP to STUN servers and peers. If all traffic must stay inside a VPN, turn it off, save and restart OpenUU, including the Windows background service if enabled.
+**Local proxy or VPN on macOS or Windows.** **Network & Logs → Allow direct P2P over physical adapters** is on by default, including after upgrades, so P2P bypasses local TUN proxies. It may expose your real public IP to STUN servers and peers. If all traffic must stay inside a VPN, turn it off, save and restart SoloPane, including the Windows background service if enabled.
 
-OpenUU tries up to three physical IPv4 addresses for native P2P. It checks the STUN reply and reuses the same local address and UDP port for QUIC. If probing or binding fails, it falls back to system routing. When the system returns a Fake-IP for Cloudflare’s STUN hostname, this option can look up that name through Cloudflare DNS over HTTPS. The self-hosted-only STUN build skips that lookup. OpenUU leaves system routes, proxy rules and router settings unchanged. A forced tunnel, upstream gateway or carrier NAT can still prevent direct connections. If a running host loses the selected adapter, restart host mode after active sessions finish to select a new one.
+SoloPane tries up to three physical IPv4 addresses for native P2P. It checks the STUN reply and reuses the same local address and UDP port for QUIC. If probing or binding fails, it falls back to system routing. When the system returns a Fake-IP for Cloudflare’s STUN hostname, this option can look up that name through Cloudflare DNS over HTTPS. The self-hosted-only STUN build skips that lookup. SoloPane leaves system routes, proxy rules and router settings unchanged. A forced tunnel, upstream gateway or carrier NAT can still prevent direct connections. If a running host loses the selected adapter, restart host mode after active sessions finish to select a new one.
 
 **Automatic P2P upgrades.** Native controllers keep trying to establish a direct path while a relay carries the session. On Android, a lower-left indicator shows progress for up to 60 seconds. Success and timeout messages disappear after 3 seconds. A timeout leaves the relay connected and retries continue in the background. After a relay-only session ends, an idle controller probes again on its next connection. A listening host refreshes its network information in place so other connections can continue.
 
@@ -144,22 +145,22 @@ Prebuilt packages are on [**GitHub Releases**](https://github.com/onekb/OpenUU/r
 
 | Platform | Role | Package / Link | Requirements |
 | :--- | :--- | :--- | :--- |
-| **macOS (Apple Silicon & Intel)** | Client & Host | `OpenUU-*-macOS-arm64.dmg` (Apple Silicon)<br />`OpenUU-*-macOS-x86_64.dmg` (Intel) | macOS 14.0+; Single-App Window, Full Desktop, Launch at Login & auto-start Host |
-| **Windows (x64)** | Client & Host | `OpenUU-*-Windows-x64-Setup.exe` (installer)<br />`OpenUU-*-Windows-x64.zip` (portable) | Windows 10 / 11 64-bit; optional `SYSTEM` background service for lock-screen unlock & UAC, plus launch-at-startup & auto-start Host in both service and portable modes |
-| **Linux (X11 & Wayland)** | Client & Host | `OpenUU-*-Linux-amd64.deb` / `arm64.deb`<br />`OpenUU-*-Linux-*.tar.gz` | Linux Mint 22.3+ (X11) & Ubuntu 24.04 / 26.04+ (GNOME Wayland); native `XComposite` single-window & full-desktop on X11, `xdg-desktop-portal` + PipeWire + companion GNOME Shell Extension on Wayland |
-| **HarmonyOS NEXT (PC / Tablet / Phone)** | Client | [AppGallery Open Beta](https://openuu.1kb.ren/#harmonyos)<br />`OpenUU-*-HarmonyOS-unsigned-arm64.hap` | HarmonyOS NEXT (`2in1` PC, Tablet & Phone, `arm64`); independent multi-window workbench on PC, adaptive touch workbench on tablet & phone |
-| **Android** | Client & Host | `OpenUU-*-Android-arm64.apk` | Android 8.0+ (`arm64-v8a`); host offers Basic (full screen) and Multi-Window (per-app) modes |
-| **iOS / iPadOS** | Client | `OpenUU-*-iOS-unsigned.ipa` | iOS 17.0+; unsigned IPA for sideloading |
-| **Web Browser** | Client | [openuu.1kb.ren/web](https://openuu.1kb.ren/web/)<br />`OpenUU-*-Web-Client.zip` (self-host) | Chrome / Edge / Safari 26+ / Firefox; Chrome / Edge 116+ for PiP and PWA. The host must run OpenUU. |
+| **macOS (Apple Silicon & Intel)** | Client & Host | `SoloPane-*-macOS-arm64.dmg` (Apple Silicon)<br />`SoloPane-*-macOS-x86_64.dmg` (Intel) | macOS 14.0+; Single-App Window, Full Desktop, Launch at Login & auto-start Host |
+| **Windows (x64)** | Client & Host | `SoloPane-*-Windows-x64-Setup.exe` (installer)<br />`SoloPane-*-Windows-x64.zip` (portable) | Windows 10 / 11 64-bit; optional `SYSTEM` background service for lock-screen unlock & UAC, plus launch-at-startup & auto-start Host in both service and portable modes |
+| **Linux (X11 & Wayland)** | Client & Host | `SoloPane-*-Linux-amd64.deb` / `arm64.deb`<br />`SoloPane-*-Linux-*.tar.gz` | Linux Mint 22.3+ (X11) & Ubuntu 24.04 / 26.04+ (GNOME Wayland); native `XComposite` single-window & full-desktop on X11, `xdg-desktop-portal` + PipeWire + companion GNOME Shell Extension on Wayland |
+| **HarmonyOS NEXT (PC / Tablet / Phone)** | Client | [AppGallery Open Beta](https://openuu.1kb.ren/#harmonyos)<br />`SoloPane-*-HarmonyOS-unsigned-arm64.hap` | HarmonyOS NEXT (`2in1` PC, Tablet & Phone, `arm64`); independent multi-window workbench on PC, adaptive touch workbench on tablet & phone |
+| **Android** | Client & Host | `SoloPane-*-Android-arm64.apk` | Android 8.0+ (`arm64-v8a`); host offers Basic (full screen) and Multi-Window (per-app) modes |
+| **iOS / iPadOS** | Client | `SoloPane-*-iOS-unsigned.ipa` | iOS 17.0+; unsigned IPA for sideloading |
+| **Web Browser** | Client | [openuu.1kb.ren/web](https://openuu.1kb.ren/web/)<br />`SoloPane-*-Web-Client.zip` (self-host) | Chrome / Edge / Safari 26+ / Firefox; Chrome / Edge 116+ for PiP and PWA. The host must run SoloPane. |
 
-> **First-launch security prompts.** OpenUU isn't signed with a paid Apple Developer or Microsoft EV certificate yet, so your OS may warn you the first time you open it. The source is all here: you can [build it yourself](#build-from-source), or use the [Web Client](https://openuu.1kb.ren/web/) as a controller without downloading a binary at all.
+> **First-launch security prompts.** SoloPane isn't signed with a paid Apple Developer or Microsoft EV certificate yet, so your OS may warn you the first time you open it. The source is all here: you can [build it yourself](#build-from-source), or use the [Web Client](https://openuu.1kb.ren/web/) as a controller without downloading a binary at all.
 
 <details>
 <summary><b>Windows: SmartScreen ("Windows protected your PC")</b></summary>
 
 <br />
 
-Run `OpenUU-*-Windows-x64-Setup.exe`, or extract the `.zip` and launch `OpenUU.exe`. If SmartScreen appears, click **More info** → **Run anyway**. No extra runtime is needed. Host Mode runs elevated to capture and control admin apps, and can install an optional **Windows Background Service (`SYSTEM`)** (during Setup or in **Settings**) for unattended boot auto-start, `Win+L` lock-screen password entry, and UAC secure desktop prompts.
+Run `SoloPane-*-Windows-x64-Setup.exe`, or extract the `.zip` and launch `OpenUU.exe`. If SmartScreen appears, click **More info** → **Run anyway**. No extra runtime is needed. Host Mode runs elevated to capture and control admin apps, and can install an optional **Windows Background Service (`SYSTEM`)** (during Setup or in **Settings**) for unattended boot auto-start, `Win+L` lock-screen password entry, and UAC secure desktop prompts.
 
 </details>
 
@@ -171,12 +172,12 @@ Run `OpenUU-*-Windows-x64-Setup.exe`, or extract the `.zip` and launch `OpenUU.e
 Open the `.dmg`, drag **OpenUU.app** into `Applications`, then clear the quarantine flag:
 
 ```bash
-xattr -cr /Applications/OpenUU.app
+xattr -cr /Applications/SoloPane.app
 ```
 
 Or open **System Settings → Privacy & Security** and click **Open Anyway**. The first time you enable Host Mode, grant **Screen Recording** and **Accessibility**. You can also enable **Launch at Login** and **Auto-Start Host Mode on Launch** in **Settings** for unattended remote access.
 
-- **Lock-Screen Auto-Unlock (Optional):** Enabling **Lock-Screen Auto-Unlock** in **Settings** installs a privileged system helper into `/Library/PrivilegedHelperTools/ren.onekb.openuu.unlockd` (requires one-time administrator authorization). You will also be guided to grant **Accessibility** permission to the unlock helper so it can enter your password on the lock screen; if that permission is later revoked in System Settings, auto-unlock pauses and Settings prompts you to re-authorize it. If you disable **OpenUU** under **System Settings → Login Items & Extensions → Allow in the Background**, re-enable it there or click **Enable** again in OpenUU Settings. Deleting `OpenUU.app` does **not** automatically remove this helper — before uninstalling OpenUU, click **Disable & Uninstall** under **Settings → Lock-Screen Auto-Unlock**.
+- **Lock-Screen Auto-Unlock (Optional):** Enabling **Lock-Screen Auto-Unlock** in **Settings** installs a privileged system helper into `/Library/PrivilegedHelperTools/ren.onekb.openuu.unlockd` (requires one-time administrator authorization). You will also be guided to grant **Accessibility** permission to the unlock helper so it can enter your password on the lock screen; if that permission is later revoked in System Settings, auto-unlock pauses and Settings prompts you to re-authorize it. If you disable **SoloPane** under **System Settings → Login Items & Extensions → Allow in the Background**, re-enable it there or click **Enable** again in SoloPane Settings. Deleting `OpenUU.app` does **not** automatically remove this helper — before uninstalling SoloPane, click **Disable & Uninstall** under **Settings → Lock-Screen Auto-Unlock**.
 
 </details>
 
@@ -185,21 +186,21 @@ Or open **System Settings → Privacy & Security** and click **Open Anyway**. Th
 
 <br />
 
-On Ubuntu, Debian or Linux Mint, install the `.deb` (use `OpenUU-*-Linux-arm64.deb` on ARM64), then launch **OpenUU** from the app menu:
+On Ubuntu, Debian or Linux Mint, install the `.deb` (use `SoloPane-*-Linux-arm64.deb` on ARM64), then launch **SoloPane** from the app menu:
 
 ```bash
-sudo apt install ./OpenUU-*-Linux-amd64.deb
+sudo apt install ./SoloPane-*-Linux-amd64.deb
 ```
 
-On other distros, extract the portable archive (`OpenUU-*-Linux-arm64.tar.gz` on ARM64) and run the binary inside it:
+On other distros, extract the portable archive (`SoloPane-*-Linux-arm64.tar.gz` on ARM64) and run the binary inside it:
 
 ```bash
-mkdir openuu && tar -xzf OpenUU-*-Linux-x86_64.tar.gz -C openuu
+mkdir openuu && tar -xzf SoloPane-*-Linux-x86_64.tar.gz -C openuu
 ./openuu/bin/openuu
 ```
 
 - **X11**: Single-App Window (via `XComposite`) and Full Desktop work out of the box.
-- **GNOME Wayland**: Full Desktop goes through `xdg-desktop-portal` + PipeWire, so GNOME asks you to pick a screen the first time. Single-App Window uses the bundled companion GNOME Shell Extension, which OpenUU installs and enables for you; log out and back in once if GNOME Shell hasn't loaded it yet.
+- **GNOME Wayland**: Full Desktop goes through `xdg-desktop-portal` + PipeWire, so GNOME asks you to pick a screen the first time. Single-App Window uses the bundled companion GNOME Shell Extension, which SoloPane installs and enables for you; log out and back in once if GNOME Shell hasn't loaded it yet.
 
 </details>
 
@@ -208,7 +209,7 @@ mkdir openuu && tar -xzf OpenUU-*-Linux-x86_64.tar.gz -C openuu
 
 <br />
 
-Recommended: visit [**openuu.1kb.ren/#harmonyos**](https://openuu.1kb.ren/#harmonyos) to join the **Huawei AppGallery Open Beta** (one-tap install, no developer mode needed). Developers can also download `OpenUU-*-HarmonyOS-unsigned-arm64.hap` (uses standard permissions only, no restricted ACLs), change `bundleName`, and self-sign with a free Huawei Developer debug certificate (a one-click AI self-sign prompt is available on the website).
+Recommended: visit [**openuu.1kb.ren/#harmonyos**](https://openuu.1kb.ren/#harmonyos) to join the **Huawei AppGallery Open Beta** (one-tap install, no developer mode needed). Developers can also download `SoloPane-*-HarmonyOS-unsigned-arm64.hap` (uses standard permissions only, no restricted ACLs), change `bundleName`, and self-sign with a free Huawei Developer debug certificate (a one-click AI self-sign prompt is available on the website).
 
 </details>
 
@@ -226,7 +227,7 @@ The APK comes from GitHub Releases rather than an app store, so allow installing
 
 <br />
 
-Install `OpenUU-*-iOS-unsigned.ipa` with **AltStore**, **SideStore**, **Sideloadly** or **TrollStore**, or deploy from Xcode. With a free Apple ID, trust the developer profile under **Settings → General → VPN & Device Management** and re-sign every 7 days (TrollStore installs don't expire).
+Install `SoloPane-*-iOS-unsigned.ipa` with **AltStore**, **SideStore**, **Sideloadly** or **TrollStore**, or deploy from Xcode. With a free Apple ID, trust the developer profile under **Settings → General → VPN & Device Management** and re-sign every 7 days (TrollStore installs don't expire).
 
 </details>
 
@@ -235,10 +236,10 @@ Install `OpenUU-*-iOS-unsigned.ipa` with **AltStore**, **SideStore**, **Sideload
 ## Browser Web Client
 
 <p align="center">
-  <img src="./docs/images/web-client-en.png" alt="OpenUU Browser Web Client with a WebRTC P2P session and a popped-out app window" width="100%" />
+  <img src="./docs/images/web-client-en.png" alt="SoloPane Browser Web Client with a WebRTC P2P session and a popped-out app window" width="100%" />
 </p>
 
-- **Nothing to install on the controller.** Open [openuu.1kb.ren/web](https://openuu.1kb.ren/web/) on a borrowed laptop, a locked-down work machine or ChromeOS. Close the tab to disconnect. The computer you connect to still runs the native OpenUU host.
+- **Nothing to install on the controller.** Open [openuu.1kb.ren/web](https://openuu.1kb.ren/web/) on a borrowed laptop, a locked-down work machine or ChromeOS. Close the tab to disconnect. The computer you connect to still runs the native SoloPane host.
 - **Direct WebRTC P2P.** The browser authenticates through the existing signaling and relay nodes, then moves video and input to a direct WebRTC UDP connection on LAN, IPv6 and most home broadband, using no relay bandwidth. Behind double symmetric NAT it stays on the encrypted relay.
 - **Pop-out windows, PiP and PWA.** Detach any app or the Full Desktop into its own OS window matched to the remote size, with live drag-to-resize. Pin one on top with Document Picture-in-Picture (Chrome / Edge 116+), or install the client as a PWA to drop the address bar.
 - **Hardware decoding and full input.** WebCodecs H.264 and HEVC (falls back to H.264 automatically), stereo audio with host mute, CJK IME input, clipboard sync, drag-and-drop file transfer, and a shortcut bar (`⌘W`, `⌘C`, `⌘V`, `⌘Tab`, `⌘Space`, `Esc`).
@@ -259,7 +260,7 @@ Install `OpenUU-*-iOS-unsigned.ipa` with **AltStore**, **SideStore**, **Sideload
 
 ## Self-Hosting
 
-OpenUU works over the internet with the default public nodes, so you don't need a server to get started. To run your own signaling and relay servers, pick one of two setups:
+SoloPane works over the internet with the default public nodes, so you don't need a server to get started. To run your own signaling and relay servers, pick one of two setups:
 
 1. **Cloudflare Workers + D1**: serverless, fits in Cloudflare's free tier. See [`deploy/cloudflare-worker/README.md`](./deploy/cloudflare-worker/README.md).
 2. **Docker Compose on a VPS**: runs on a 1 vCPU / 1 GB server. See [`deploy/README.md`](./deploy/README.md).
@@ -272,14 +273,14 @@ The desktop app's **Network & Logs** tab has a built-in AI deployment prompt you
 
 ## FAQ
 
-- **Does the remote computer need OpenUU if I use the Web Client?**
-  Yes. The Web Client is only a controller. The Mac, Windows PC, Linux PC or Android device you connect to must run OpenUU with Host Mode on (v0.8.0+ for the direct WebRTC P2P upgrade).
+- **Does the remote computer need SoloPane if I use the Web Client?**
+  Yes. The Web Client is only a controller. The Mac, Windows PC, Linux PC or Android device you connect to must run SoloPane with Host Mode on (v0.8.0+ for the direct WebRTC P2P upgrade).
 - **Can I stream single apps from an Android host?**
   Yes, in the host's Multi-Window mode, which streams each app as its own window. Basic mode streams the full screen.
 - **I'm on Linux, an Intel Mac or ChromeOS. What can I use?**
-  Linux and Intel Mac both have native Client & Host releases on [GitHub Releases](https://github.com/onekb/OpenUU/releases/latest): `amd64` / `arm64` `.deb` packages and a portable `.tar.gz` for Linux (X11 and GNOME Wayland), and `OpenUU-*-macOS-x86_64.dmg` for Intel Macs. On ChromeOS, or on any machine where you'd rather install nothing, use the [Web Client](https://openuu.1kb.ren/web/) as a controller.
+  Linux and Intel Mac both have native Client & Host releases on [GitHub Releases](https://github.com/onekb/OpenUU/releases/latest): `amd64` / `arm64` `.deb` packages and a portable `.tar.gz` for Linux (X11 and GNOME Wayland), and `SoloPane-*-macOS-x86_64.dmg` for Intel Macs. On ChromeOS, or on any machine where you'd rather install nothing, use the [Web Client](https://openuu.1kb.ren/web/) as a controller.
 - **My LAN session falls back to the relay when Clash / Surge TUN mode is on.**
-  Update both host and client to **v0.8.0+**, which reads physical network interfaces directly instead of relying on the TUN default route. On macOS, also allow OpenUU under **Local Network**.
+  Update both host and client to **v0.8.0+**, which reads physical network interfaces directly instead of relying on the TUN default route. On macOS, also allow SoloPane under **Local Network**.
 - **How do I try Beta builds or go back to Stable?**
   In any native client, open **Settings → Updates → Update Channel** and pick **Stable (Recommended)** or **Beta**. Beta builds show a `BETA` badge next to the version and upgrade cleanly once the matching Stable release ships.
 
@@ -310,15 +311,15 @@ open ./build/OpenUU.app
 
 **Android and iOS**
 
-Connect the official Tailscale app on your phone to the same tailnet as the host. Enable MagicDNS and turn on **Settings → Tailscale → Use system Tailscale** in OpenUU. Enter the 9-digit code and your usual OpenUU password. Automatic mode keeps LAN and Iroh available. **Tailscale only for new connections** blocks fallback. The session badge shows Tailscale and latency when that path wins. See the [mobile setup guide](docs/tailscale.md#mobile-setup).
+Connect the official Tailscale app on your phone to the same tailnet as the host. Enable MagicDNS and turn on **Settings → Tailscale → Use system Tailscale** in SoloPane. Enter the 9-digit code and your usual SoloPane password. Automatic mode keeps LAN and Iroh available. **Tailscale only for new connections** blocks fallback. The session badge shows Tailscale and latency when that path wins. See the [mobile setup guide](docs/tailscale.md#mobile-setup).
 
 **Optional Tailscale networking on macOS and Windows x64**
 
 Open **Settings → Tailscale**. Leave it off for the existing LAN and Iroh paths. Choose **System client** to use a signed-in local Tailscale installation. Choose **Download and install** for the standalone helper or **Install from file** for a matching release asset. Select **Plugin**, then sign in through the official Tailscale website. The helper is a separate node. Only one provider is active at a time.
 
-Enter the 9-digit OpenUU code on the home screen. With **Tailscale only**, OpenUU checks local trust first and may use the configured coordination service to look up the host identity. Control, audio and video stay on Tailscale. If no unique match is available, select the peer or enter its tailnet IPv4 or MagicDNS name. The host must run OpenUU and allow its UDP port (default 39481). Use the usual OpenUU password. **Tailscale only** restricts new outbound remote sessions to locally known peers. It does not change the host’s other listeners. See [setup, routing and verification](docs/tailscale.md).
+Enter the 9-digit SoloPane code on the home screen. With **Tailscale only**, SoloPane checks local trust first and may use the configured coordination service to look up the host identity. Control, audio and video stay on Tailscale. If no unique match is available, select the peer or enter its tailnet IPv4 or MagicDNS name. The host must run SoloPane and allow its UDP port (default 39481). Use the usual SoloPane password. **Tailscale only** restricts new outbound remote sessions to locally known peers. It does not change the host’s other listeners. See [setup, routing and verification](docs/tailscale.md).
 
-The Mac and Windows device lists and workspaces show the active path and latency for each session. **Tailscale Direct** and **Tailscale Relay** identify Tailscale paths. **Iroh Direct** and **OpenUU Relay** identify direct and relayed Iroh paths. **Tailscale · Checking** means the node has not reported its path yet.
+The Mac and Windows device lists and workspaces show the active path and latency for each session. **Tailscale Direct** and **Tailscale Relay** identify Tailscale paths. **Iroh Direct** and **SoloPane Relay** identify direct and relayed Iroh paths. **Tailscale · Checking** means the node has not reported its path yet.
 
 Build the optional helper separately with Go 1.27.4 or newer and Python 3. For a local Apple Silicon test build:
 
@@ -331,7 +332,7 @@ MACOS_ARCH=arm64 OPENUU_ENABLE_TS_PLUGIN=1 ./scripts/build-macos.sh
 
 **Windows Client & Host**
 
-The Windows build also needs Go 1.27.4 and Python 3. It builds the optional helper separately. For a development build, select **Standalone plugin → Install from file** and choose the matching `build\plugins\OpenUU-Tailscale-win-x64.exe`. The plugin supports interactive hosting while OpenUU is running. If the Windows service manages hosting, use the system Tailscale client for incoming connections. The plugin can still make outgoing connections.
+The Windows build also needs Go 1.27.4 and Python 3. It builds the optional helper separately. For a development build, select **Standalone plugin → Install from file** and choose the matching `build\plugins\OpenUU-Tailscale-win-x64.exe`. The plugin supports interactive hosting while SoloPane is running. If the Windows service manages hosting, use the system Tailscale client for incoming connections. The plugin can still make outgoing connections.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1
@@ -368,7 +369,7 @@ Install Android SDK 36 and configure the release keystore locally using `OPENUU_
 # build/play-<version>/ contains the signed AAB, a local QA APK and R8 mapping.
 ```
 
-The Play build targets Android 16 and includes arm64-v8a and x86_64. It uses OpenUU's own STUN service and sends local clipboard text on request. Hosting, wireless ADB, the accessibility service and the APK updater are excluded. Both builds use `ren.onekb.openuu`. They cannot be installed side by side. A compatible, higher-version Play update can replace the full APK and remove hosting. Older Android 8 installations signed with the legacy key may be unable to update across channels.
+The Play build targets Android 16 and includes arm64-v8a and x86_64. It uses SoloPane's own STUN service and sends local clipboard text on request. Hosting, wireless ADB, the accessibility service and the APK updater are excluded. Both builds use `ren.onekb.openuu`. They cannot be installed side by side. A compatible, higher-version Play update can replace the full APK and remove hosting. Older Android 8 installations signed with the legacy key may be unable to update across channels.
 
 **iOS / iPadOS Client**
 ```bash
@@ -444,7 +445,7 @@ To check public STUN reachability on the current network, run `cargo test -p ope
 
 ## Acknowledgments
 
-Special thanks to **Snug**. OpenUU's mobile interaction design, including adaptive window fitting, one-finger inertial scrolling and the layered phone navigation, draws directly on Snug's interaction model.
+Special thanks to **Snug**. SoloPane's mobile interaction design, including adaptive window fitting, one-finger inertial scrolling and the layered phone navigation, draws directly on Snug's interaction model.
 
 ---
 
@@ -459,7 +460,7 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 
 ## Community & Announcements
 
-- **Official Channels Only**: Repository ([github.com/onekb/OpenUU](https://github.com/onekb/OpenUU)), Website ([openuu.1kb.ren](https://openuu.1kb.ren/)), and Contact ([GitHub Issues](https://github.com/onekb/OpenUU/issues) only). OpenUU has **never** been listed on the Apple App Store — beware of fake apps and scams. Aside from official channels, all other platforms, accounts, or groups are unrelated to this project.
+- **Official Channels Only**: Repository ([github.com/onekb/OpenUU](https://github.com/onekb/OpenUU)), Website ([openuu.1kb.ren](https://openuu.1kb.ren/)), and Contact ([GitHub Issues](https://github.com/onekb/OpenUU/issues) only). SoloPane has **never** been listed on the Apple App Store — beware of fake apps and scams. Aside from official channels, all other platforms, accounts, or groups are unrelated to this project.
 - **In-App Announcements**: Starting with `v0.10.0`, the macOS and Windows desktop apps support built-in official Markdown announcements for release highlights, service notices, and tips.
 - **Join the Official Group**: To verify authenticity and keep QR codes out of the repository, download the desktop client from [openuu.1kb.ren](https://openuu.1kb.ren/) and click the **Community / Join Group** button in the **bottom-left corner** of the sidebar — only the group and group owner obtained there are official.
 
@@ -467,7 +468,7 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 
 ## Feedback and License
 
-If OpenUU is useful to you, a Star on GitHub helps. Bug reports, platform requests and technical proposals are welcome in [Issues](https://github.com/onekb/OpenUU/issues). For security and supply-chain audit reasons, external pull requests aren't accepted (see [#5](https://github.com/onekb/OpenUU/issues/5)).
+If SoloPane is useful to you, a Star on GitHub helps. Bug reports, platform requests and technical proposals are welcome in [Issues](https://github.com/onekb/OpenUU/issues). For security and supply-chain audit reasons, external pull requests aren't accepted (see [#5](https://github.com/onekb/OpenUU/issues/5)).
 
 Released under the [MIT License](./LICENSE).
 

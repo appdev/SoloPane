@@ -187,7 +187,7 @@ fn open_pulse_playback(sample_rate: u32, channels: u8) -> Option<PulseSimple> {
     }
     PulseSimple::new(
         None,
-        "OpenUU",
+        "SoloPane",
         PulseDirection::Playback,
         None,
         "Remote Desktop Audio",

@@ -275,8 +275,8 @@ public static class WindowsServiceManager
             if (dir.StartsWith(@"\\", StringComparison.Ordinal))
             {
                 errorMessage =
-                    "For security, OpenUU Windows Service cannot be installed from a network/UNC path. " +
-                    "Please install OpenUU to a local NTFS drive (e.g. Program Files or D:\\OpenUU).";
+                    "For security, SoloPane Windows Service cannot be installed from a network/UNC path. " +
+                    "Please install SoloPane to a local NTFS drive (e.g. Program Files or D:\\OpenUU).";
                 return false;
             }
 
@@ -286,8 +286,8 @@ public static class WindowsServiceManager
                 string.Equals(normDir, NormalizeDirWithTrailingSep(root), StringComparison.OrdinalIgnoreCase))
             {
                 errorMessage =
-                    "For security, OpenUU Windows Service cannot be installed directly in a drive root. " +
-                    "Please install OpenUU into a dedicated subfolder (e.g. Program Files\\OpenUU or D:\\OpenUU).";
+                    "For security, SoloPane Windows Service cannot be installed directly in a drive root. " +
+                    "Please install SoloPane into a dedicated subfolder (e.g. Program Files\\OpenUU or D:\\OpenUU).";
                 return false;
             }
 
@@ -295,16 +295,16 @@ public static class WindowsServiceManager
             if (driveInfo.DriveType != DriveType.Fixed)
             {
                 errorMessage =
-                    "For security, OpenUU Windows Service can only be installed on a local fixed drive. " +
-                    "Please install OpenUU to a local NTFS drive (e.g. Program Files or D:\\OpenUU).";
+                    "For security, SoloPane Windows Service can only be installed on a local fixed drive. " +
+                    "Please install SoloPane to a local NTFS drive (e.g. Program Files or D:\\OpenUU).";
                 return false;
             }
 
             if (!string.Equals(driveInfo.DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase))
             {
                 errorMessage =
-                    "For security, custom OpenUU Windows Service directories require an NTFS drive so directory permissions can be locked down. " +
-                    "Please install OpenUU into Program Files or an NTFS volume.";
+                    "For security, custom SoloPane Windows Service directories require an NTFS drive so directory permissions can be locked down. " +
+                    "Please install SoloPane into Program Files or an NTFS volume.";
                 return false;
             }
 
@@ -322,8 +322,8 @@ public static class WindowsServiceManager
                 if (normDir.StartsWith(NormalizeDirWithTrailingSep(badRoot), StringComparison.OrdinalIgnoreCase))
                 {
                     errorMessage =
-                        "For security, OpenUU Windows Service cannot be installed inside a user profile, Temp, or Windows directory. " +
-                        "Please install OpenUU into Program Files or a dedicated folder on a local NTFS drive (e.g. D:\\OpenUU).";
+                        "For security, SoloPane Windows Service cannot be installed inside a user profile, Temp, or Windows directory. " +
+                        "Please install SoloPane into Program Files or a dedicated folder on a local NTFS drive (e.g. D:\\OpenUU).";
                     return false;
                 }
             }
@@ -335,7 +335,7 @@ public static class WindowsServiceManager
         {
             errorMessage =
                 $"Failed to secure custom service directory ACL ({ex.Message}). " +
-                "Please run as Administrator or install OpenUU into Program Files.";
+                "Please run as Administrator or install SoloPane into Program Files.";
             return false;
         }
     }
@@ -733,7 +733,7 @@ public static class WindowsServiceManager
                 migrateFrom = args[i + 1];
         }
 
-        // Ask any running interactive OpenUU GUI in this session to release UDP 39481 cleanly before service start.
+        // Ask any running interactive SoloPane GUI in this session to release UDP 39481 cleanly before service start.
         try
         {
             using var ev = EventWaitHandle.OpenExisting(@"Local\OpenUU.TakeoverExit.v1");

@@ -167,8 +167,8 @@ if [ "$PLAY" = true ]; then
   "$GRADLE_BIN" --no-daemon -p "$ROOT_DIR/apps/android" \
     -PopenuuAbis="$ABI_CSV" -PopenuuPlay=true :app:bundleRelease :app:assembleRelease
   OUTPUTS="$ROOT_DIR/apps/android/app/build/outputs"
-  AAB="OpenUU-v$VERSION-Play.aab"
-  APK="OpenUU-v$VERSION-Play-QA.apk"
+  AAB="SoloPane-v$VERSION-Play.aab"
+  APK="SoloPane-v$VERSION-Play-QA.apk"
   echo "==> 3/3 Signing and verifying the bundle and QA APK locally..."
   "$JAVA_HOME/bin/jarsigner" -keystore "$OPENUU_ANDROID_KEYSTORE" \
     -storepass:env OPENUU_ANDROID_STORE_PASS -keypass:env OPENUU_ANDROID_KEY_PASS \

@@ -73,7 +73,7 @@ impl MainWindow {
 
         let win = gtk4::ApplicationWindow::builder()
             .application(app)
-            .title("OpenUU")
+            .title(tr("串门", "SoloPane"))
             .default_width(940)
             .default_height(640)
             .build();
@@ -368,8 +368,8 @@ impl MainWindow {
 
         // 3. LAN Auto-Discovery Section
         let lan_hdr = gtk4::Label::new(Some(tr(
-            "局域网内发现的 OpenUU 设备",
-            "Discovered OpenUU Devices on LAN",
+            "局域网内发现的 串门 设备",
+            "Discovered SoloPane Devices on LAN",
         )));
         lan_hdr.set_xalign(0.0);
         lan_hdr.add_css_class("heading");
@@ -1120,8 +1120,8 @@ impl MainWindow {
         let peers = self.core.list_discovered_peers();
         if peers.is_empty() {
             let empty = gtk4::Label::new(Some(tr(
-                "正在监听局域网内的其他 OpenUU 设备...",
-                "Scanning LAN for OpenUU devices...",
+                "正在监听局域网内的其他 串门 设备...",
+                "Scanning LAN for SoloPane devices...",
             )));
             empty.set_margin_top(12);
             empty.set_margin_bottom(12);

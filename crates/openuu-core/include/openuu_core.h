@@ -228,6 +228,9 @@ int32_t openuu_send_audio_control(
     bool mute_host
 );
 
+int32_t openuu_send_focus_window(OpenUURuntime *rt, uint32_t window_id,
+    const uint32_t *occluded_ids, size_t occluded_len, bool has_visibility_state);
+
 /// Send adaptive or manual video stream quality preference (Client -> Host).
 /// `quality_mode`: 0=Auto, 1=High, 2=Balanced, 3=Smooth, 4=Low, 5=Locked Original.
 /// Pass 0 for `max_long_edge` / `max_fps` / `max_bitrate_kbps` to use preset/auto defaults.

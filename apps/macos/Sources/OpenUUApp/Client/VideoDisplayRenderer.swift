@@ -238,7 +238,7 @@ struct VideoDecoderRecoveryState {
 ///   jitter cannot permanently ratchet latency upward, while capping lead at `maxJitterLeadSec`.
 struct VideoFramePacer {
     static let initialLeadSec: Double = 0.002
-    static let directMaxJitterLeadSec: Double = 0.050
+    static let directMaxJitterLeadSec: Double = 0.033
     static let wanRelayMaxJitterLeadSec: Double = 0.075
     private static let maxValidHostDeltaSec: Double = 0.500
     private static let drainFactor: Double = 0.20
@@ -457,6 +457,7 @@ final class VideoDisplayRenderer: @unchecked Sendable {
                 if !self.cachedGopPackets.isEmpty {
                     self.framePacer.reset()
                     let snapshot = self.cachedGopPackets
+                    self.cachedGopPackets.removeAll()
                     for pkt in snapshot {
                         self.processAnnexB(packet: pkt, cachePacket: false, receivedAt: CFAbsoluteTimeGetCurrent())
                     }
@@ -667,7 +668,7 @@ final class VideoDisplayRenderer: @unchecked Sendable {
         }
 
         let hasInlineIDR = accessUnits.contains(where: \.isIDR)
-        if cachePacket {
+        if cachePacket && !isConfiguredOnMainActor {
             let isKey = ((packet.flags & 0x01) != 0) || hasInlineIDR
             if isKey {
                 cachedGopPackets.removeAll(keepingCapacity: true)

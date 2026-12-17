@@ -42,6 +42,11 @@ let package = Package(
                 .linkedFramework("Carbon"),
             ]
         ),
+        .testTarget(
+            name: "WindowActivityTests",
+            dependencies: ["OpenUUApp"],
+            path: "Tests/WindowActivity"
+        ),
         .executableTarget(
             name: "OpenUUUnlockHelper",
             path: "Sources/OpenUUUnlockHelper",

@@ -26,6 +26,7 @@ pub enum SessionUiEvent {
     VideoWindowDiscovered(u32),
     LinkQuality {
         link_mode: String,
+        link_transport: String,
         rtt_ms: u32,
         remote_addr: String,
         peer_os: String,
@@ -376,6 +377,7 @@ impl RemotePeerSession {
                     }
                     ControlEvent::LinkQuality {
                         link_mode,
+                        link_transport,
                         rtt_ms,
                         remote_addr,
                         peer_os,
@@ -390,6 +392,7 @@ impl RemotePeerSession {
                         }
                         let _ = self.ui_tx.try_send(SessionUiEvent::LinkQuality {
                             link_mode,
+                            link_transport,
                             rtt_ms,
                             remote_addr,
                             peer_os,

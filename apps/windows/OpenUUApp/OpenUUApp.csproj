@@ -12,9 +12,9 @@
     <AssemblyName>OpenUU</AssemblyName>
     <RootNamespace>OpenUU</RootNamespace>
     <Version>0.13.0</Version>
-    <Company>OpenUU</Company>
-    <Product>OpenUU</Product>
-    <Description>OpenUU - 免费开源远程控制与独家单应用无缝窗口工具 (Windows 控制端 &amp; 被控端)</Description>
+    <Company>SoloPane</Company>
+    <Product>SoloPane</Product>
+    <Description>SoloPane - 免费开源远程控制与独家单应用无缝窗口工具 (Windows 控制端 &amp; 被控端)</Description>
     <ApplicationIcon>Resources\AppIcon.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>

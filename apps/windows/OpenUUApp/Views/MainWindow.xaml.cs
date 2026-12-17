@@ -105,6 +105,8 @@ public partial class MainWindow : Window
         DeployPromptText.Text = SelfHostAiPrompt;
 
         RebuildLocalizedCombos();
+        Title = L10n.T("brand.name");
+        SidebarBrandTitleText.Text = L10n.T("brand.name");
         SidebarVersionText.Text = AppVersion.Display;
         SettingsCurrentVerText.Text = L10n.F("upd.current_ver_full", AppVersion.Display);
         var betaVis = AppVersion.IsBeta ? Visibility.Visible : Visibility.Collapsed;
@@ -223,6 +225,8 @@ public partial class MainWindow : Window
     {
         Dispatcher.BeginInvoke(() =>
         {
+            Title = L10n.T("brand.name");
+            SidebarBrandTitleText.Text = L10n.T("brand.name");
             DeployPromptText.Text = SelfHostAiPrompt;
             SettingsCurrentVerText.Text = L10n.F("upd.current_ver_full", AppVersion.Display);
             InvalidateDynamicSectionCaches();

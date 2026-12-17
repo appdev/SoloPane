@@ -552,7 +552,7 @@ public sealed class AppUpdater : ObservableBase
                         CurrentVersion = curVer,
                         LatestVersion = latestClean,
                         TagName = rawTag.StartsWith('v') ? rawTag : $"v{rawTag}",
-                        Title = !string.IsNullOrWhiteSpace(dto.Name) ? dto.Name! : $"OpenUU {rawTag}",
+                        Title = !string.IsNullOrWhiteSpace(dto.Name) ? dto.Name! : $"SoloPane {rawTag}",
                         ReleaseNotes = (dto.Body ?? "").Trim(),
                         PublishedAt = dto.PublishedAt ?? "",
                         HtmlUrl = !string.IsNullOrWhiteSpace(dto.HtmlUrl) ? dto.HtmlUrl! : GithubReleasesPage,

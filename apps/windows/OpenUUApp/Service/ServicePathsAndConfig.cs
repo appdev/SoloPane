@@ -13,9 +13,9 @@ using OpenUU.Shared;
 public static class OpenUUServiceConstants
 {
     public const string ServiceName = "OpenUUService";
-    public const string ServiceDisplayName = "OpenUU Remote Desktop Host Service";
+    public const string ServiceDisplayName = "SoloPane Remote Desktop Host Service";
     public const string ServiceDescription =
-        "Provides unattended remote access, Windows lock screen unlock (Winlogon), and UAC secure desktop control for OpenUU.";
+        "Provides unattended remote access, Windows lock screen unlock (Winlogon), and UAC secure desktop control for SoloPane.";
 
     public const string PipeName = "OpenUU.HostService.v1";
     public const string HostStopEventName = @"Global\OpenUU.ServiceHost.Stop.v1";

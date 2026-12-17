@@ -421,6 +421,12 @@ public sealed class WindowTopologyItem : IEquatable<WindowTopologyItem>
 
 public sealed class ControlEventMessage
 {
+    [JsonPropertyName("occluded_window_ids")]
+    public uint[]? OccludedWindowIds { get; set; }
+
+    [JsonPropertyName("has_visibility_state")]
+    public bool HasVisibilityState { get; set; }
+
     [JsonPropertyName("type")]
     public string Type { get; set; } = "";
 

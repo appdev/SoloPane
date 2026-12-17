@@ -59,7 +59,7 @@ public partial class MainWindow
             if (sender == TailLogout) await tail.LogoutAsync();
             if (sender == TailInstall) await tail.InstallAsync(null);
             if (sender == TailFile) {
-                var picker = new Microsoft.Win32.OpenFileDialog { Filter = "OpenUU Tailscale (*.exe)|*.exe" };
+                var picker = new Microsoft.Win32.OpenFileDialog { Filter = "SoloPane Tailscale (*.exe)|*.exe" };
                 if (picker.ShowDialog(this) == true) await tail.InstallAsync(picker.FileName);
             }
             if (sender == TailRemove) tail.Uninstall();

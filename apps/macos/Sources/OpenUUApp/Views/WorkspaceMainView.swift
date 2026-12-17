@@ -171,7 +171,7 @@ private struct WorkspaceBodyView: View {
                     .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 5) {
-                        Text("OpenUU")
+                        Text(L10n.t("brand.name"))
                             .font(.system(size: 14.5, weight: .bold))
                         if AppVersion.isBeta {
                             BetaVersionTag(compact: true)

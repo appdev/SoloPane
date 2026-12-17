@@ -22,6 +22,7 @@ getrandom = { version = "0.4", features = ["wasm_js"] }
 getrandom_03 = { package = "getrandom", version = "0.3", features = ["wasm_js"] }
 getrandom_02 = { package = "getrandom", version = "0.2", features = ["js"] }
 hex = "0.4"
+noq-proto = { version = "1", default-features = false }
 iroh = { version = "1.5", default-features = false }
 js-sys = "0.3"
 prost = "0.13"

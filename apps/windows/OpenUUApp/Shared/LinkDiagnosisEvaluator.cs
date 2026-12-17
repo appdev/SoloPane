@@ -527,8 +527,9 @@ public static class LinkDiagnosisEvaluator
     {
         var (suffixes, exact, ips) = CollectDirectDomains(coordUrl, relayUrl, enablePublicFallback);
         var sb = new StringBuilder();
-        sb.AppendLine("# OpenUU Direct Rules (Clash / Mihomo / Surge)");
+        sb.AppendLine("# SoloPane Direct Rules (Clash / Mihomo / Surge)");
         sb.AppendLine("- PROCESS-NAME,OpenUU.exe,DIRECT");
+        sb.AppendLine("- PROCESS-NAME,SoloPane,DIRECT");
         sb.AppendLine("- PROCESS-NAME,OpenUU,DIRECT");
         sb.AppendLine("- PROCESS-NAME,OpenUUProxy,DIRECT");
         foreach (var s in suffixes)
@@ -568,7 +569,7 @@ public static class LinkDiagnosisEvaluator
             .Concat(ips);
         string domainSummary = string.Join(", ", domainItems);
         string detectedText = string.IsNullOrEmpty(evaluated.ActiveProxyBadge) ? "System Proxy / TUN" : evaluated.ActiveProxyBadge;
-        string procList = "OpenUU.exe (macOS: OpenUU, OpenUUApp, OpenUUProxy)";
+        string procList = "OpenUU.exe (macOS: SoloPane, OpenUU, OpenUUApp, OpenUUProxy)";
         return L10n.F("diag.proxy_ai_prompt_tpl", "Windows", detectedText, procList, domainSummary,
             string.Join(", ", StunDomains));
     }
@@ -581,7 +582,7 @@ public static class LinkDiagnosisEvaluator
     )
     {
         var sb = new StringBuilder();
-        sb.AppendLine($"=== OpenUU {L10n.T("nav.diagnostics")} ===");
+        sb.AppendLine($"=== {L10n.T("brand.name")} {L10n.T("nav.diagnostics")} ===");
         sb.AppendLine($"{device.Alias} ({device.FormattedTarget})");
         sb.AppendLine($"[{GetBadgeText(evaluated.OverallLevel)}] {evaluated.HeroTitle}");
         sb.AppendLine(evaluated.HeroSummary);

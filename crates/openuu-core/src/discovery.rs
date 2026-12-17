@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mdns_sd::{IfKind, ServiceDaemon, ServiceEvent, ServiceInfo};
@@ -32,7 +32,7 @@ pub struct DiscoveryService {
     daemon: ServiceDaemon,
     peers: Arc<Mutex<HashMap<String, DiscoveredPeer>>>,
     registered_fullname: Mutex<Option<String>>,
-    browsing: Arc<AtomicBool>,
+    browsing: Arc<AtomicU64>,
 }
 
 /// Returns true for virtual, tunnel, loopback, or Apple private peer-to-peer interfaces
@@ -79,7 +79,7 @@ impl DiscoveryService {
             daemon,
             peers: Arc::new(Mutex::new(HashMap::new())),
             registered_fullname: Mutex::new(None),
-            browsing: Arc::new(AtomicBool::new(false)),
+            browsing: Arc::new(AtomicU64::new(0)),
         };
         svc.refresh_interface_filters();
         Ok(svc)
@@ -115,7 +115,7 @@ impl DiscoveryService {
     }
 
     pub fn is_browsing(&self) -> bool {
-        self.browsing.load(Ordering::SeqCst)
+        self.browsing.load(Ordering::SeqCst) % 2 != 0
     }
 
     /// Advertise this device as a OpenUU Host on the LAN.
@@ -177,17 +177,13 @@ impl DiscoveryService {
     /// Start browsing for OpenUU Hosts on the LAN in a background thread (idempotent).
     pub fn start_browsing(&self, self_device_id: Option<String>) -> Result<()> {
         self.refresh_interface_filters();
-        if self
-            .browsing
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
-            return Ok(());
-        }
+        let Ok(previous) = self.browsing.fetch_update(Ordering::SeqCst, Ordering::SeqCst,
+            |v| (v % 2 == 0).then_some(v.wrapping_add(1))) else { return Ok(()) };
+        let generation = previous.wrapping_add(1);
         let receiver = match self.daemon.browse(SERVICE_TYPE) {
             Ok(rx) => rx,
             Err(e) => {
-                self.browsing.store(false, Ordering::SeqCst);
+                let _ = self.browsing.compare_exchange(generation, generation.wrapping_add(1), Ordering::SeqCst, Ordering::SeqCst);
                 return Err(OpenUUError::Discovery(format!("mdns browse failed: {e}")));
             }
         };
@@ -196,6 +192,7 @@ impl DiscoveryService {
 
         std::thread::spawn(move || {
             while let Ok(event) = receiver.recv() {
+                if browsing_flag.load(Ordering::SeqCst) != generation { break; }
                 match event {
                     ServiceEvent::ServiceResolved(info) => {
                         let props = info.get_properties();
@@ -259,7 +256,7 @@ impl DiscoveryService {
                     _ => {}
                 }
             }
-            browsing_flag.store(false, Ordering::SeqCst);
+            let _ = browsing_flag.compare_exchange(generation, generation.wrapping_add(1), Ordering::SeqCst, Ordering::SeqCst);
             debug!("mDNS browse loop exited");
         });
 
@@ -269,7 +266,7 @@ impl DiscoveryService {
     /// Stop active mDNS query browsing when no UI is displaying LAN discovery results (#55),
     /// while keeping any registered Host advertisement alive.
     pub fn stop_browsing(&self) {
-        if self.browsing.swap(false, Ordering::SeqCst) {
+        if self.browsing.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| (v % 2 != 0).then_some(v.wrapping_add(1))).is_ok() {
             let _ = self.daemon.stop_browse(SERVICE_TYPE);
         }
     }

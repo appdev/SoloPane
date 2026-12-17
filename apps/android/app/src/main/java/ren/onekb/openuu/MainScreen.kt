@@ -407,7 +407,7 @@ private fun HostsHomeScreen(
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.openuu_brand_icon),
-                        contentDescription = "OpenUU",
+                        contentDescription = L10n.t("brand.name"),
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .size(30.dp)
@@ -415,7 +415,7 @@ private fun HostsHomeScreen(
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                         Text(
-                            text = "OpenUU",
+                            text = L10n.t("brand.name"),
                             fontSize = 18.sp,
                             fontWeight = FontWeight.SemiBold,
                             letterSpacing = (-0.4).sp,
@@ -1739,7 +1739,7 @@ private fun SettingsAndLogsSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("OpenUU v${BuildConfig.VERSION_NAME}", color = TextSecondary, fontSize = 13.sp)
+                    Text("${L10n.t("brand.name")} v${BuildConfig.VERSION_NAME}", color = TextSecondary, fontSize = 13.sp)
                     TextButton(onClick = {
                         val url = "https://openuu.1kb.ren/privacy.html"
                         runCatching { uriHandler.openUri(url) }.onFailure {

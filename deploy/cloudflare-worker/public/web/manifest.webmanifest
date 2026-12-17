@@ -1,8 +1,8 @@
 {
   "id": "/web/",
-  "name": "OpenUU Web",
-  "short_name": "OpenUU Web",
-  "description": "Zero-install Web client for OpenUU — P2P WebRTC remote desktop & independent application windows",
+  "name": "SoloPane Web",
+  "short_name": "SoloPane Web",
+  "description": "Zero-install Web client for SoloPane — P2P WebRTC remote desktop & independent application windows",
   "start_url": "/web/",
   "scope": "/web/",
   "display": "standalone",

@@ -12,7 +12,7 @@
 //! 5. If ICE fails (e.g. double Symmetric NAT4) or disconnects, [`PeerSession`] seamlessly falls
 //!    back to the existing `iroh` QUIC streams without needing Coturn/TURN.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -209,7 +209,7 @@ fn should_drop_pframe(
 ) -> bool {
     let effective_buffered = buffered.saturating_sub(idr_in_flight);
     effective_buffered > drop_threshold
-        || buffered.saturating_add(frame_len) > SCTP_MAX_BUFFERED_BYTES
+        || buffered.saturating_add(frame_len) > SCTP_MAX_BUFFERED_BYTES - 64 * 1024
 }
 
 fn log_drop_state(
@@ -267,6 +267,7 @@ const PUNCH_TRICKLE_DELAY: Duration = Duration::from_millis(300);
 
 /// Where a native client delivers media frames that arrive over the WebRTC media channel.
 pub struct MediaSinks {
+    pub(crate) gate: Arc<Mutex<crate::transport::VideoGate>>,
     pub video: mpsc::Sender<VideoFrame>,
     pub audio: mpsc::Sender<AudioFrame>,
     pub(crate) latency: Option<Arc<crate::transport::latency::LatencyTracker>>,
@@ -278,8 +279,8 @@ enum BridgeCommand {
     RemoteIceCandidate(String),
     SendControl(Bytes),
     SendInput { payload: Bytes, discrete: bool },
-    SendMedia { kind: u8, payload: Bytes },
-    SendRtpVideo { frame: VideoFrame, raw: Bytes },
+    SendMedia { kind: u8, payload: Bytes, queued_at: Instant },
+    SendRtpVideo { frame: VideoFrame, raw: Bytes, queued_at: Instant },
     ReleaseVideoWindow(u32),
     WindowTopology(Vec<u32>),
     SendBlobControl(Bytes),
@@ -291,7 +292,8 @@ enum BridgeCommand {
 #[derive(Clone)]
 pub struct WebRtcBridgeHandle {
     link: Arc<std::sync::OnceLock<(Arc<tokio::sync::Notify>, Instant)>>,
-    cmd_tx: mpsc::Sender<BridgeCommand>,
+    ctrl_cmd_tx: mpsc::Sender<BridgeCommand>,
+    media_cmd_tx: mpsc::Sender<BridgeCommand>,
     blob_tx: mpsc::Sender<Bytes>,
     host_ctrl_out_tx: mpsc::Sender<pb::ControlEnvelope>,
     media_ready: Arc<AtomicBool>,
@@ -302,7 +304,7 @@ pub struct WebRtcBridgeHandle {
     alive: Arc<AtomicBool>,
     rtt_ms: Arc<AtomicU32>,
     remote_peer_addr: Arc<Mutex<Option<SocketAddr>>>,
-    dropped_pframe_windows: Arc<Mutex<HashMap<u32, Instant>>>,
+    dropped_pframe_windows: Arc<Mutex<HashMap<u32, VideoLoss>>>,
     last_kf_request: Arc<Mutex<HashMap<u32, Instant>>>,
     last_drop_log: Arc<Mutex<HashMap<(u32, bool), Instant>>>,
     media_buffered_bytes: Arc<AtomicUsize>,
@@ -367,6 +369,44 @@ fn forward_host_keyframe_request(
     true
 }
 
+struct VideoLoss {
+    at: Instant,
+    idr_queued: bool,
+}
+
+impl VideoLoss {
+    fn new(at: Instant) -> Self {
+        Self { at, idr_queued: false }
+    }
+}
+
+// Deltas may queue behind a recovery IDR. The loop drains the IDR before
+// polling media again, and a later queue overflow invalidates its chain.
+fn shed_delta(losses: &Mutex<HashMap<u32, VideoLoss>>, id: u32) -> bool {
+    losses.lock().is_ok_and(|mut map| {
+        let Some(loss) = map.get_mut(&id) else { return false };
+        if loss.idr_queued { return false; }
+        loss.at = Instant::now();
+        true
+    })
+}
+
+fn idr_queued(losses: &Mutex<HashMap<u32, VideoLoss>>, id: u32, queued_at: Instant) {
+    if let Ok(mut map) = losses.lock() {
+        if let Some(loss) = map.get_mut(&id).filter(|loss| loss.at < queued_at) {
+            loss.idr_queued = true;
+        }
+    }
+}
+
+fn idr_written(losses: &Mutex<HashMap<u32, VideoLoss>>, id: u32, queued_at: Instant) {
+    if let Ok(mut map) = losses.lock() {
+        if map.get(&id).is_some_and(|loss| loss.at < queued_at) {
+            map.remove(&id);
+        }
+    }
+}
+
 impl WebRtcBridgeHandle {
     pub(crate) fn observe_link(&self, changed: Arc<tokio::sync::Notify>, started: Instant) {
         let _ = self.link.set((changed, started));
@@ -408,7 +448,7 @@ impl WebRtcBridgeHandle {
 
     pub fn add_remote_ice_candidate(&self, candidate_sdp: String) {
         let _ = self
-            .cmd_tx
+            .ctrl_cmd_tx
             .try_send(BridgeCommand::RemoteIceCandidate(candidate_sdp));
     }
 
@@ -418,7 +458,7 @@ impl WebRtcBridgeHandle {
 
     pub fn release_video_window(&self, window_id: u32) {
         if self.is_alive() {
-            let _ = self.cmd_tx.try_send(BridgeCommand::ReleaseVideoWindow(window_id));
+            let _ = self.ctrl_cmd_tx.try_send(BridgeCommand::ReleaseVideoWindow(window_id));
         }
     }
 
@@ -426,38 +466,31 @@ impl WebRtcBridgeHandle {
     /// of windows that disappeared are reclaimed immediately (design 5.2).
     pub fn observe_window_topology(&self, window_ids: Vec<u32>) {
         if self.is_rtp_video_enabled() {
-            let _ = self.cmd_tx.try_send(BridgeCommand::WindowTopology(window_ids));
+            let _ = self.ctrl_cmd_tx.try_send(BridgeCommand::WindowTopology(window_ids));
         }
     }
 
     /// Try to send an already-encoded Protobuf `ControlEnvelope` (without the 4-byte QUIC length prefix)
     /// over `"openuu-input"` (keyboard/mouse once confirmed, see [`input_channel::InputRouter`])
     /// or `"openuu-ctrl"`. Returns `true` if accepted by the WebRTC queue.
-    pub fn try_send_control_payload(&self, protobuf_bytes: Bytes) -> bool {
-        if !self.is_control_ready() {
-            return false;
-        }
-        if let Ok(env) = decode_control_payload(&protobuf_bytes) {
-            if input_channel::is_input_envelope(&env) {
-                let confirmed = self.input_confirmed.load(Ordering::Acquire);
-                let use_input = self.input_router.lock().is_ok_and(|mut r| {
-                    r.route(&env, protobuf_bytes.len(), confirmed, Instant::now())
+    pub(crate) async fn send_control_payload(&self, bytes: Bytes, input: Option<input_channel::InputMeta>) -> bool {
+        if !self.is_control_ready() { return false; }
+        let Ok(slot) = self.ctrl_cmd_tx.reserve().await else { return false };
+        if !self.is_control_ready() { return false; }
+        if let Some(env) = input {
+            let confirmed = self.input_confirmed.load(Ordering::Acquire);
+            if self.input_router.lock().is_ok_and(|mut router| {
+                router.route_meta(env, bytes.len(), confirmed, Instant::now())
+            }) {
+                slot.send(BridgeCommand::SendInput {
+                    payload: bytes,
+                    discrete: env.discrete,
                 });
-                if use_input {
-                    let discrete = input_channel::is_discrete_input(&env);
-                    return self
-                        .cmd_tx
-                        .try_send(BridgeCommand::SendInput {
-                            payload: protobuf_bytes,
-                            discrete,
-                        })
-                        .is_ok();
-                }
+                return true;
             }
         }
-        self.cmd_tx
-            .try_send(BridgeCommand::SendControl(protobuf_bytes))
-            .is_ok()
+        slot.send(BridgeCommand::SendControl(bytes));
+        true
     }
 
     /// Send a framed blob message (`[transfer_id u32][op u8][body]`) over `"openuu-media"`.
@@ -475,7 +508,7 @@ impl WebRtcBridgeHandle {
     /// Best-effort send for small blob control signals (`ABORT` / `CANCEL`) bypassing `blob_tx` backpressure.
     pub(crate) fn try_send_blob_control(&self, msg: Bytes) {
         if self.is_media_ready() {
-            let _ = self.cmd_tx.try_send(BridgeCommand::SendBlobControl(msg));
+            let _ = self.ctrl_cmd_tx.try_send(BridgeCommand::SendBlobControl(msg));
         }
     }
 
@@ -514,12 +547,7 @@ impl WebRtcBridgeHandle {
                 encoded_frame[5],
                 encoded_frame[6],
             ]);
-            if !is_idr
-                && self
-                    .dropped_pframe_windows
-                    .lock()
-                    .is_ok_and(|map| map.contains_key(&win_id))
-            {
+            if !is_idr && shed_delta(&self.dropped_pframe_windows, win_id) {
                 trigger_host_keyframe_recovery(
                     &self.host_ctrl_out_tx,
                     &self.last_kf_request,
@@ -529,28 +557,13 @@ impl WebRtcBridgeHandle {
                 );
                 return true; // Intentionally shed P-frames until next IDR.
             }
-            match self.cmd_tx.try_send(BridgeCommand::SendMedia {
-                kind,
+            let queued_at = Instant::now();
+            match self.media_cmd_tx.try_send(BridgeCommand::SendMedia {
+                queued_at, kind,
                 payload: encoded_frame,
             }) {
                 Ok(()) => {
-                    if is_idr {
-                        let recovered = self
-                            .dropped_pframe_windows
-                            .lock()
-                            .is_ok_and(|mut map| map.remove(&win_id).is_some());
-                        if recovered {
-                            log_drop_state(
-                                &self.last_drop_log,
-                                win_id,
-                                false,
-                                self.media_buffered_bytes.load(Ordering::Relaxed),
-                                self.media_drop_threshold.load(Ordering::Relaxed),
-                                self.media_idr_backlog_bytes.load(Ordering::Relaxed),
-                                Instant::now(),
-                            );
-                        }
-                    }
+                    if is_idr { idr_queued(&self.dropped_pframe_windows, win_id, queued_at); }
                     true
                 }
                 Err(mpsc::error::TrySendError::Closed(_)) => false,
@@ -564,7 +577,7 @@ impl WebRtcBridgeHandle {
                     let newly_entered = self
                         .dropped_pframe_windows
                         .lock()
-                        .is_ok_and(|mut map| map.insert(win_id, now).is_none());
+                        .is_ok_and(|mut map| map.insert(win_id, VideoLoss::new(now)).is_none());
                     if newly_entered {
                         log_drop_state(
                             &self.last_drop_log,
@@ -588,8 +601,8 @@ impl WebRtcBridgeHandle {
             }
         } else {
             !matches!(
-                self.cmd_tx.try_send(BridgeCommand::SendMedia {
-                    kind,
+                self.media_cmd_tx.try_send(BridgeCommand::SendMedia {
+                    queued_at: Instant::now(), kind,
                     payload: encoded_frame,
                 }),
                 Err(mpsc::error::TrySendError::Closed(_))
@@ -605,37 +618,18 @@ impl WebRtcBridgeHandle {
         let now = Instant::now();
         let win_id = frame.window_id;
         let is_idr = frame.is_keyframe();
-        if !is_idr {
-            let shedding = self
-                .dropped_pframe_windows
-                .lock()
-                .is_ok_and(|mut map| match map.get_mut(&win_id) {
-                    Some(seen) => {
-                        *seen = now; // still alive: keep the entry fresh
-                        true
-                    }
-                    None => false,
-                });
-            if shedding {
-                forward_host_keyframe_request(
-                    &self.host_ctrl_out_tx,
-                    &self.last_kf_request,
-                    win_id,
-                    now,
-                );
-                return true;
-            }
+        if !is_idr && shed_delta(&self.dropped_pframe_windows, win_id) {
+            forward_host_keyframe_request(
+                &self.host_ctrl_out_tx,
+                &self.last_kf_request,
+                win_id,
+                now,
+            );
+            return true;
         }
-        match self.cmd_tx.try_send(BridgeCommand::SendRtpVideo { frame, raw }) {
+        match self.media_cmd_tx.try_send(BridgeCommand::SendRtpVideo { frame, raw, queued_at: now }) {
             Ok(()) => {
-                if is_idr
-                    && self
-                        .dropped_pframe_windows
-                        .lock()
-                        .is_ok_and(|mut map| map.remove(&win_id).is_some())
-                {
-                    log_drop_state(&self.last_drop_log, win_id, false, 0, 0, 0, now);
-                }
+                if is_idr { idr_queued(&self.dropped_pframe_windows, win_id, now); }
                 true
             }
             Err(mpsc::error::TrySendError::Closed(_)) => false,
@@ -643,7 +637,7 @@ impl WebRtcBridgeHandle {
                 let newly_entered = self
                     .dropped_pframe_windows
                     .lock()
-                    .is_ok_and(|mut map| map.insert(win_id, now).is_none());
+                    .is_ok_and(|mut map| map.insert(win_id, VideoLoss::new(now)).is_none());
                 if newly_entered {
                     log_drop_state(&self.last_drop_log, win_id, true, 0, 0, 0, now);
                 }
@@ -684,7 +678,7 @@ impl WebRtcBridgeHandle {
         self.media_ready.store(false, Ordering::Release);
         self.ctrl_ready.store(false, Ordering::Release);
         self.notify_link();
-        let _ = self.cmd_tx.try_send(BridgeCommand::Shutdown);
+        let _ = self.ctrl_cmd_tx.try_send(BridgeCommand::Shutdown);
     }
 }
 
@@ -1067,7 +1061,7 @@ struct BridgeState {
     alive: Arc<AtomicBool>,
     rtt_ms: Arc<AtomicU32>,
     remote_peer_addr: Arc<Mutex<Option<SocketAddr>>>,
-    dropped_pframe_windows: Arc<Mutex<HashMap<u32, Instant>>>,
+    dropped_pframe_windows: Arc<Mutex<HashMap<u32, VideoLoss>>>,
     last_kf_request: Arc<Mutex<HashMap<u32, Instant>>>,
     last_drop_log: Arc<Mutex<HashMap<(u32, bool), Instant>>>,
     media_buffered_bytes: Arc<AtomicUsize>,
@@ -1083,9 +1077,11 @@ fn new_bridge(
     WebRtcBridgeHandle,
     BridgeState,
     mpsc::Receiver<BridgeCommand>,
+    mpsc::Receiver<BridgeCommand>,
     mpsc::Receiver<Bytes>,
 ) {
-    let (cmd_tx, cmd_rx) = mpsc::channel::<BridgeCommand>(96);
+    let (ctrl_cmd_tx, ctrl_cmd_rx) = mpsc::channel::<BridgeCommand>(128);
+    let (media_cmd_tx, media_cmd_rx) = mpsc::channel::<BridgeCommand>(96);
     let (blob_tx, blob_rx) = mpsc::channel::<Bytes>(4);
     let state = BridgeState {
         media_ready: Arc::new(AtomicBool::new(false)),
@@ -1093,7 +1089,7 @@ fn new_bridge(
         rtp_video_enabled: Arc::new(AtomicBool::new(false)),
         input_confirmed: Arc::new(AtomicBool::new(false)),
         alive: Arc::new(AtomicBool::new(true)),
-        rtt_ms: Arc::new(AtomicU32::new(0)),
+        rtt_ms: Arc::new(AtomicU32::new(60)),
         remote_peer_addr: Arc::new(Mutex::new(None)),
         dropped_pframe_windows: Arc::new(Mutex::new(HashMap::new())),
         last_kf_request: Arc::new(Mutex::new(HashMap::new())),
@@ -1106,7 +1102,8 @@ fn new_bridge(
     };
     let handle = WebRtcBridgeHandle {
         link: Arc::default(),
-        cmd_tx,
+        ctrl_cmd_tx,
+        media_cmd_tx,
         blob_tx,
         host_ctrl_out_tx: app_ctrl_tx,
         media_ready: Arc::clone(&state.media_ready),
@@ -1126,7 +1123,7 @@ fn new_bridge(
         video_budget: Arc::clone(&state.video_budget),
         ingress_filter: Arc::clone(&state.ingress_filter),
     };
-    (handle, state, cmd_rx, blob_rx)
+    (handle, state, ctrl_cmd_rx, media_cmd_rx, blob_rx)
 }
 
 fn signal_envelope(kind: pb::web_rtc_signal::Kind, sdp: String, mid: &str) -> pb::ControlEnvelope {
@@ -1155,6 +1152,20 @@ pub async fn start_native_webrtc_offer(
     answer_rx: oneshot::Receiver<String>,
     enable_stun: bool,
 ) -> Result<WebRtcBridgeHandle> {
+    publish_native_webrtc_offer(
+        iroh_ctrl_in_tx, app_ctrl_tx, sinks, answer_rx, enable_stun, |_| Ok(()),
+    )
+    .await
+}
+
+pub(crate) async fn publish_native_webrtc_offer(
+    iroh_ctrl_in_tx: mpsc::Sender<Bytes>,
+    app_ctrl_tx: mpsc::Sender<pb::ControlEnvelope>,
+    sinks: MediaSinks,
+    answer_rx: oneshot::Receiver<String>,
+    enable_stun: bool,
+    install: impl FnOnce(&WebRtcBridgeHandle) -> Result<()>,
+) -> Result<WebRtcBridgeHandle> {
     let mut rtc = new_str0m_rtc();
     // Across the internet a loopback socket only adds pairs that can never work.
     let sockets = bind_host_ice_sockets(&mut rtc, !enable_stun).await?;
@@ -1162,9 +1173,9 @@ pub async fn start_native_webrtc_offer(
     api.add_channel(DC_LABEL_CONTROL.to_string());
     api.add_channel(DC_LABEL_MEDIA.to_string());
     api.add_channel_with_config(input_channel::input_channel_config());
-    for _ in 0..rtp_video::RTP_VIDEO_SLOTS {
-        api.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
-    }
+    let receive_mids = (0..rtp_video::RTP_VIDEO_SLOTS)
+        .map(|_| api.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None))
+        .collect();
     let (offer, pending) = api
         .apply()
         .ok_or_else(|| OpenUUError::Protocol("str0m produced no WebRTC offer".into()))?;
@@ -1174,12 +1185,15 @@ pub async fn start_native_webrtc_offer(
         offer.to_sdp_string(),
         NATIVE_OFFER_TAG,
     ))?;
-    iroh_ctrl_in_tx
-        .send(framed)
+    let permit = iroh_ctrl_in_tx
+        .reserve()
         .await
         .map_err(|_| OpenUUError::Wan("WebRTC signaling closed before SDP offer".into()))?;
 
-    let (handle, state, cmd_rx, blob_rx) = new_bridge(app_ctrl_tx.clone());
+    let (handle, state, ctrl_cmd_rx, media_cmd_rx, blob_rx) = new_bridge(app_ctrl_tx.clone());
+    // Install before the peer can trickle. No suspension between publication and send.
+    install(&handle)?;
+    permit.send(framed);
     let punch = start_punch(&sockets, enable_stun);
     let cancel_handle = handle.clone();
     tokio::spawn(async move {
@@ -1212,7 +1226,8 @@ pub async fn start_native_webrtc_offer(
             rtc,
             sockets,
             None,
-            cmd_rx,
+            ctrl_cmd_rx,
+            media_cmd_rx,
             blob_rx,
             cancel_handle,
             iroh_ctrl_in_tx,
@@ -1220,6 +1235,7 @@ pub async fn start_native_webrtc_offer(
             Some(sinks),
             punch,
             false,
+            receive_mids,
             state,
         )
         .await;
@@ -1310,7 +1326,11 @@ fn deliver_media(
                 payload: Bytes::copy_from_slice(payload),
             };
             // Same policy as a full QUIC video queue: drop rather than stall the event loop.
-            let _ = sinks.video.try_send(frame);
+            if sinks.gate.lock().unwrap().accept(&frame, true) {
+                if let Err(mpsc::error::TrySendError::Full(dropped)) = sinks.video.try_send(frame) {
+                    return rtp_receiver.dropped(dropped.window_id, Instant::now()).then_some(dropped.window_id);
+                }
+            }
             request
         }
         DC_KIND_AUDIO if data.len() >= AUDIO_HEADER_LEN => {
@@ -1350,7 +1370,7 @@ pub(crate) fn new_str0m_rtc_at(now: Instant) -> Rtc {
         .enable_h264(true)
         .enable_h265(true)
         .enable_bwe(Some(Bitrate::kbps(8_000)))
-        .set_reordering_size_video(1024)
+        .set_reordering_size_video(8)
         .set_send_buffer_video(4096)
         .set_extension_map(rtp_video::extension_map_with_frame_meta())
         .set_stats_interval(Some(Duration::from_secs(1)))
@@ -1411,7 +1431,7 @@ fn receive_rtp_video(
     let codec = rtp_video::video_codec_from_str0m(md.params.spec().codec);
     let (frame, pli) = match (meta, codec) {
         (Some(meta), Some(codec)) => {
-            gate.on_media_data(md.mid, codec, md.contiguous, meta, md.data.to_vec(), now)
+            gate.on_media_data(md.mid, codec, md.contiguous, meta, Bytes::from_owner(md.data), now)
         }
         _ => (None, gate.on_media_without_meta(md.mid, now)),
     };
@@ -1457,9 +1477,14 @@ fn rtp_video_budget(
             windows.push(w);
         }
     }
-    let mut budget = rtp.budget(windows.len());
+    let focused = dc.focused_window_id.is_some_and(|id| id != 0 && windows.contains(&id));
+    let mut budget = rtp.split_budget(windows.len(), focused);
     if has_dc_video {
-        let dc_budget = dc.budget(now);
+        let mut dc_budget = dc.budget(now);
+        if let Some(limit) = dc.limit_kbps() {
+            dc_budget.max_bitrate_kbps = crate::transport::window_share(limit, windows.len(), focused)
+                .max(bwe_budget::PER_WINDOW_MIN_KBPS);
+        }
         if dc_budget.max_bitrate_kbps > 0 {
             if budget.max_bitrate_kbps == 0 {
                 return dc_budget;
@@ -1482,12 +1507,14 @@ fn request_keyframe_envelope(window_id: u32) -> pb::ControlEnvelope {
 
 /// Write one control envelope on `openuu-ctrl` from inside the event loop.
 fn write_ctrl_envelope(
-    rtc: &mut Rtc,
+    pending: &mut VecDeque<Bytes>,
     ctrl_chan_id: Option<ChannelId>,
     next_ctrl_msg_id: &mut u32,
     env: &pb::ControlEnvelope,
 ) {
-    let (Some(cid), Ok(framed)) = (ctrl_chan_id, encode_control(env)) else {
+    // Pongs and recovery hints must not accumulate without bound behind a blocked peer.
+    if pending.len() >= 2048 { return; }
+    let (Some(_), Ok(framed)) = (ctrl_chan_id, encode_control(env)) else {
         return;
     };
     if framed.len() <= 4 {
@@ -1495,11 +1522,7 @@ fn write_ctrl_envelope(
     }
     let chunks = chunk_dc_message(DC_KIND_CONTROL, *next_ctrl_msg_id, &framed[4..]);
     *next_ctrl_msg_id = next_ctrl_msg_id.wrapping_add(1);
-    if let Some(mut ch) = rtc.channel(cid) {
-        for c in chunks {
-            let _ = ch.write(true, &c);
-        }
-    }
+    pending.extend(chunks);
 }
 
 /// Accepts a Browser SDP Offer, gathers Host ICE candidates (LAN IPv4 + Global IPv6 + Loopback + STUN),
@@ -1577,14 +1600,15 @@ pub async fn accept_browser_webrtc_offer(
         .await
         .map_err(|_| OpenUUError::Wan("WebRTC signaling closed before SDP answer".into()))?;
 
-    let (handle, state, cmd_rx, blob_rx) = new_bridge(host_ctrl_out_tx.clone());
+    let (handle, state, ctrl_cmd_rx, media_cmd_rx, blob_rx) = new_bridge(host_ctrl_out_tx.clone());
     let punch = start_punch(&sockets, wan_native);
     let cancel_handle = handle.clone();
     tokio::spawn(run_webrtc_loop(
         rtc,
         sockets,
         trickle,
-        cmd_rx,
+        ctrl_cmd_rx,
+        media_cmd_rx,
         blob_rx,
         cancel_handle,
         iroh_ctrl_in_tx,
@@ -1592,6 +1616,7 @@ pub async fn accept_browser_webrtc_offer(
         None,
         punch,
         rtp_video_allowed,
+        Vec::new(),
         state,
     ));
 
@@ -1636,7 +1661,8 @@ async fn run_webrtc_loop(
     mut rtc: Rtc,
     sockets: Vec<BoundCandidateSocket>,
     trickle: Option<(Arc<UdpSocket>, String, u32)>,
-    mut cmd_rx: mpsc::Receiver<BridgeCommand>,
+    mut ctrl_cmd_rx: mpsc::Receiver<BridgeCommand>,
+    mut media_cmd_rx: mpsc::Receiver<BridgeCommand>,
     mut blob_rx: mpsc::Receiver<Bytes>,
     cancel_handle: WebRtcBridgeHandle,
     iroh_ctrl_in_tx: mpsc::Sender<Bytes>,
@@ -1644,6 +1670,7 @@ async fn run_webrtc_loop(
     media_sink: Option<MediaSinks>,
     mut punch: PunchGather,
     rtp_video_allowed: bool,
+    receive_mids: Vec<str0m::media::Mid>,
     state: BridgeState,
 ) {
     let BridgeState {
@@ -1716,6 +1743,17 @@ async fn run_webrtc_loop(
     let mut incoming_blobs: HashMap<u32, mpsc::Sender<Bytes>> = HashMap::new();
     let mut ctrl_reassembler = ChunkReassembler::default();
     let mut next_ctrl_msg_id: u32 = 1;
+    let mut pending_ctrl = VecDeque::<Bytes>::new();
+    let mut pending_idr: Option<(u32, Instant, VecDeque<Bytes>)> = None;
+    let mut deferred_cmd = None;
+    // str0m emits MediaAdded on the answerer only. Watch the offerer's first IDR too.
+    let mut completed: HashMap<_, _> = receive_mids.into_iter().map(|mid| (mid, (None, None))).collect();
+    let mut quality = None;
+    let mut last_housekeeping = None;
+    let mut udp_errors = 0u64;
+    let mut batch_left: usize = 0;
+    let sleep = tokio::time::sleep(Duration::ZERO);
+    tokio::pin!(sleep);
     let mut next_media_msg_id: u32 = 1;
     let mut announced_ready = false;
     let mut address_known = false;
@@ -1754,7 +1792,10 @@ async fn run_webrtc_loop(
                     let sock = sock_map.get(&tx.source)
                         .or_else(|| fallback.or_else(|| sockets.first()).map(|s| &s.socket));
                     if let Some(sock) = sock {
-                        if sock.try_send_to(&tx.contents, tx.destination).is_ok() && !deferred.is_empty()
+                        if let Err(e) = sock.try_send_to(&tx.contents, tx.destination) {
+                            udp_errors += 1;
+                            if udp_errors.is_power_of_two() { warn!(udp_errors, "WebRTC UDP send failed: {e}"); }
+                        } else if !deferred.is_empty()
                             && !is_lan_or_private_ip(tx.destination.ip()) && !is_unusable_direct_ip(tx.destination.ip())
                         {
                             // Start the guard only after this actual socket has sent a check.
@@ -1798,6 +1839,8 @@ async fn run_webrtc_loop(
                     Event::MediaData(md) => {
                         if let Some(sinks) = &media_sink {
                             let now = Instant::now();
+                            let mid = md.mid;
+                            completed.insert(mid, (Some(md.time), None));
                             let (frame, _) =
                                 receive_rtp_video(&mut rtc, &mut rtp_receiver, md, now);
                             if let Some(frame) = frame {
@@ -1809,7 +1852,15 @@ async fn run_webrtc_loop(
                                         true,
                                     );
                                 }
-                                let _ = sinks.video.try_send(frame);
+                                if sinks.gate.lock().unwrap().accept(&frame, true) {
+                                    if let Err(mpsc::error::TrySendError::Full(dropped)) = sinks.video.try_send(frame) {
+                                        if rtp_receiver.dropped(dropped.window_id, now) {
+                                            if let Some(mut writer) = rtc.writer(mid) {
+                                                let _ = writer.request_keyframe(None, KeyframeRequestKind::Pli);
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1968,7 +2019,7 @@ async fn run_webrtc_loop(
                                         deliver_media(sinks, &mut rtp_receiver, kind, &payload)
                                     {
                                         write_ctrl_envelope(
-                                            &mut rtc,
+                                            &mut pending_ctrl,
                                             ctrl_chan_id,
                                             &mut next_ctrl_msg_id,
                                             &request_keyframe_envelope(win),
@@ -2016,6 +2067,9 @@ async fn run_webrtc_loop(
                             {
                                 match decode_control_payload(&payload) {
                                     Ok(env) => {
+                                        if let Some(pb::control_envelope::Payload::FocusWindow(f)) = &env.payload {
+                                            video_rate.focused_window_id = crate::transport::desktop_focus(f);
+                                        }
                                         if let Some(pb::control_envelope::Payload::Ping(p)) =
                                             &env.payload
                                         {
@@ -2027,7 +2081,7 @@ async fn run_webrtc_loop(
                                                 if let Ok(mut f) = filter.lock() {
                                                     f.observe_ping(
                                                         env.client_sent_us,
-                                                        Instant::now(),
+                                                        Instant::now(), "webrtc",
                                                     );
                                                 }
                                             }
@@ -2043,25 +2097,14 @@ async fn run_webrtc_loop(
                                                     },
                                                 )),
                                             };
-                                            if let Ok(framed) = encode_control(&pong) {
-                                                if framed.len() > 4 {
-                                                    let chunks = chunk_dc_message(
-                                                        DC_KIND_CONTROL,
-                                                        next_ctrl_msg_id,
-                                                        &framed[4..],
-                                                    );
-                                                    next_ctrl_msg_id =
-                                                        next_ctrl_msg_id.wrapping_add(1);
-                                                    if let Some(mut ch) = rtc.channel(cd.id) {
-                                                        for c in chunks {
-                                                            let _ = ch.write(true, &c);
-                                                        }
-                                                    }
-                                                }
-                                            }
+                                            write_ctrl_envelope(&mut pending_ctrl, ctrl_chan_id, &mut next_ctrl_msg_id, &pong);
                                         } else if let Some(pb::control_envelope::Payload::Pong(p)) =
                                             &env.payload
                                         {
+                                            let elapsed = crate::transport::latency::now_epoch_us().saturating_sub(p.timestamp_us);
+                                            if (1..=10_000_000).contains(&elapsed) {
+                                                rtt_ms.store(elapsed.div_ceil(1_000) as u32, Ordering::Relaxed);
+                                            }
                                             if let Some(lat) =
                                                 media_sink.as_ref().and_then(|s| s.latency.as_ref())
                                             {
@@ -2112,7 +2155,8 @@ async fn run_webrtc_loop(
                                 false
                             };
                             if route_changed && rtp_video_enabled.load(Ordering::Acquire) {
-                                rtc.bwe().reset(Bitrate::bps(rtp_rate.last_estimate_bps()));
+                                rtc.bwe().reset(Bitrate::bps(rtp_rate.reset_route(Instant::now())));
+                                rtc.bwe().set_bitrate(Bitrate::ZERO, Bitrate::bps(rtp_rate.desired_bwe_bps()));
                             }
                             if let Some(rtt) = pair.current_round_trip_time.or(stats.rtt) {
                                 rtt_ms.store(
@@ -2151,15 +2195,19 @@ async fn run_webrtc_loop(
         // Fast-path str0m immediate deadlines (pacer 1µs packet gate / packetize): drain without
         // sleeping 1ms per packet or taking per-sleep housekeeping locks. Periodically service
         // waiting incoming UDP packets so TWCC/NACK/input are never starved during large bursts.
-        let rtc_immediate_due =
+        if consecutive_immediate_timeouts >= UDP_CHECK_EVERY_IMMEDIATE_PACKETS {
+            if deferred_cmd.is_none() && pending_ctrl.is_empty() {
+                deferred_cmd = ctrl_cmd_rx.try_recv().ok();
+            }
+            if consecutive_immediate_timeouts % 64 == 0 { tokio::task::yield_now().await; }
+        }
+        let rtc_immediate_due = deferred_cmd.is_none() &&
             next_timeout.saturating_duration_since(loop_now) <= IMMEDIATE_TIMEOUT_SLOP;
-        if rtc_immediate_due
-            && (emitted_any_output || consecutive_empty_timeouts < MAX_CONSECUTIVE_EMPTY_TIMEOUTS)
+        if batch_left > 0 || (rtc_immediate_due && consecutive_immediate_timeouts > 0
+            && consecutive_immediate_timeouts % UDP_CHECK_EVERY_IMMEDIATE_PACKETS == 0)
         {
-            if consecutive_immediate_timeouts > 0
-                && consecutive_immediate_timeouts % UDP_CHECK_EVERY_IMMEDIATE_PACKETS == 0
-            {
                 if let Ok(pkt) = udp_rx.try_recv() {
+                    batch_left = batch_left.saturating_sub(1);
                     consecutive_immediate_timeouts = 0;
                     consecutive_empty_timeouts = 0;
                     if gathering && pkt.data.starts_with(&[0x01, 0x01]) {
@@ -2182,7 +2230,11 @@ async fn run_webrtc_loop(
                     }
                     continue 'outer;
                 }
-            }
+                batch_left = 0;
+        }
+        if rtc_immediate_due
+            && (emitted_any_output || consecutive_empty_timeouts < MAX_CONSECUTIVE_EMPTY_TIMEOUTS)
+        {
             if !emitted_any_output {
                 consecutive_empty_timeouts += 1;
             }
@@ -2197,8 +2249,44 @@ async fn run_webrtc_loop(
         consecutive_immediate_timeouts = 0;
 
         let current_rtt = Duration::from_millis(rtt_ms.load(Ordering::Relaxed).max(1) as u64);
-        // Periodic openuu-input retransmit (client) and deferred ACK / gap flush (host).
+        input_receiver.set_rtt(current_rtt);
         let mut mutated_rtc = false;
+        if let Some(mut channel) = ctrl_chan_id.and_then(|cid| rtc.channel(cid)) {
+            while let Some(chunk) = pending_ctrl.front() {
+                match channel.write(true, chunk) {
+                    Ok(true) => { pending_ctrl.pop_front(); mutated_rtc = true; }
+                    Ok(false) => break,
+                    Err(e) => { warn!("control write failed: {e}"); break 'outer; }
+                }
+            }
+        }
+        // Keep one large IDR in progress instead of dropping its tail whenever
+        // the encoded frame exceeds the SCTP media allowance.
+        if let Some((id, queued_at, chunks)) = pending_idr.as_mut() {
+            if let Some(mut channel) = media_chan_id.and_then(|cid| rtc.channel(cid)) {
+                let before = media_written;
+                while let Some(chunk) = chunks.front() {
+                    if channel.buffered_amount().saturating_add(chunk.len()) > SCTP_MAX_BUFFERED_BYTES - 64 * 1024 {
+                        break;
+                    }
+                    match channel.write(true, chunk) {
+                        Ok(true) => {
+                            media_written = media_written.saturating_add(chunk.len() as u64);
+                            chunks.pop_front();
+                            mutated_rtc = true;
+                        }
+                        Ok(false) => break,
+                        Err(e) => { warn!("IDR write failed: {e}"); break 'outer; }
+                    }
+                }
+                idr_backlog.record(media_written, (media_written - before) as usize, loop_now);
+                if chunks.is_empty() {
+                    idr_written(&dropped_pframe_windows, *id, *queued_at);
+                    pending_idr = None;
+                }
+            }
+        }
+        // Periodic openuu-input retransmit (client) and deferred ACK / gap flush (host).
         if let Some(cid) = input_chan_id {
             if is_client {
                 if let Some(pkt) = input_sender.poll_retransmit(loop_now, current_rtt) {
@@ -2274,107 +2362,147 @@ async fn run_webrtc_loop(
                 effective_timeout = effective_timeout.min(in_due);
             }
         }
+        if !pending_ctrl.is_empty() || pending_idr.is_some() { effective_timeout = effective_timeout.min(loop_now + Duration::from_millis(5)); }
+        let media_buffered = media_chan_id
+            .and_then(|cid| rtc.channel(cid))
+            .map(|mut ch| ch.buffered_amount())
+            .unwrap_or(0);
+        if last_housekeeping.is_none_or(|last| loop_now.saturating_duration_since(last) >= Duration::from_millis(16)) {
+            last_housekeeping = Some(loop_now);
+            if is_client {
+                let stall = (current_rtt * 5 / 2).max(Duration::from_millis(120));
+                for (&mid, (completed_time, stalled_since)) in &mut completed {
+                    if let Some(rx) = rtc.direct_api().stream_rx_by_mid(mid, None) {
+                        if rx.last_time().is_some_and(|last| completed_time.is_none_or(|time| last > time)) {
+                            let since = *stalled_since.get_or_insert(loop_now);
+                            if loop_now.saturating_duration_since(since) >= stall
+                                && rtp_receiver.on_media_without_meta(mid, loop_now) {
+                                rx.request_keyframe(KeyframeRequestKind::Pli);
+                                *stalled_since = Some(loop_now);
+                            }
+                        } else {
+                            *stalled_since = None;
+                        }
+                    }
+                }
+            } else {
+                if let Some(filter) = ingress_filter.lock().ok().and_then(|v| v.clone()) {
+                    if let Ok(f) = filter.lock() {
+                        video_rate.focused_window_id = f.focus;
+                        if quality != f.quality {
+                            quality = f.quality.clone();
+                            if let Some(q) = &quality {
+                                let cap = match q.quality_mode { 2 => 8_000, 3 => 4_000, 4 => 2_000, _ => bwe_budget::DEFAULT_QUALITY_CAP_KBPS };
+                                let cap = if q.max_bitrate_kbps > 0 { q.max_bitrate_kbps.min(cap) } else { cap };
+                                video_rate.quality_cap_kbps = Some(cap);
+                                rtp_rate.set_quality_cap_kbps(cap);
+                                rtc.bwe().set_bitrate(Bitrate::ZERO, Bitrate::bps(rtp_rate.desired_bwe_bps()));
+                            }
+                        }
+                    }
+                }
+                let blob_active = last_blob_sent_at
+                    .is_some_and(|t| loop_now.saturating_duration_since(t) <= BLOB_VIDEO_THRESHOLD_GRACE);
+                let current_drop_threshold = effective_media_drop_threshold(
+                    media_bitrate.drop_threshold_bytes(),
+                    last_blob_sent_at,
+                    loop_now,
+                );
+                media_buffered_bytes.store(media_buffered, Ordering::Relaxed);
+                media_drop_threshold.store(current_drop_threshold, Ordering::Relaxed);
+                media_idr_backlog_bytes.store(
+                    idr_backlog.in_flight_bytes(media_written, media_buffered, loop_now),
+                    Ordering::Relaxed,
+                );
+                // 上一轮的写入都发生在回到这里之前，中间没有让出执行权，
+                // 统一在这里记一次偏移即可覆盖视频、音频和文件传输的所有写入点。
+                // WebRtcRate keeps watching DataChannel queueing even with RTP enabled: overflow
+                // windows (5th+, or waiting for an IDR) still send video over SCTP.
+                if media_chan_id.is_some() {
+                    if blob_active { video_rate.pause_floor_rotation(loop_now); }
+                    video_rate.on_write(loop_now, media_written);
+                    video_rate.observe(loop_now, media_written.saturating_sub(media_buffered as u64));
+                    if let Some(change) = video_rate.update(loop_now, blob_active) {
+                        let kbps = video_rate.limit_kbps().unwrap_or(0);
+                        let delivered = video_rate.delivered_kbps();
+                        let queue_ms = video_rate.queue_delay_ms();
+                        match change {
+                            rate::RateChange::Cut => info!(
+                                limit_kbps = kbps, delivered_kbps = delivered, queue_ms,
+                                "WebRTC direct link queueing, lowering video bitrate"
+                            ),
+                            rate::RateChange::Raise => debug!(
+                                limit_kbps = kbps, delivered_kbps = delivered, queue_ms,
+                                "WebRTC direct link clear, raising video bitrate"
+                            ),
+                            rate::RateChange::Release => info!(
+                                delivered_kbps = delivered,
+                                "WebRTC direct link recovered, video bitrate no longer limited"
+                            ),
+                        }
+                    }
+                }
+                if let Ok(mut slot) = video_budget.lock() {
+                    *slot = if rtp_video_enabled.load(Ordering::Acquire) {
+                        rtp_video_budget(&rtp_rate, &slot_table, &video_rate, loop_now)
+                    } else {
+                        video_rate.budget(loop_now)
+                    };
+                }
+                // Entries hold the last time the window produced a (shed) frame. A window waiting for
+                // its IDR must never be released by age alone (that would let a broken chain through);
+                // only stop the periodic retry once it has been silent for 5 s. Closed windows are
+                // removed by the topology snapshot; the map is also bounded.
+                let stalled_windows: Vec<u32> = dropped_pframe_windows
+                    .lock()
+                    .map(|mut map| {
+                        if map.len() > 256 {
+                            let mut by_age: Vec<(u32, Instant)> =
+                                map.iter().map(|(w, loss)| (*w, loss.at)).collect();
+                            by_age.sort_by_key(|(_, t)| *t);
+                            for (w, _) in by_age.into_iter().take(map.len() - 256) {
+                                map.remove(&w);
+                            }
+                        }
+                        map.iter()
+                            .filter(|(_, loss)| {
+                                !loss.idr_queued && loop_now.saturating_duration_since(loss.at) <= DROPPED_WINDOW_MAX_AGE
+                            })
+                            .map(|(w, _)| *w)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for win_id in stalled_windows {
+                    if rtp_active && slot_table.has_window(win_id) {
+                        forward_host_keyframe_request(
+                            &host_ctrl_out_tx,
+                            &last_kf_request,
+                            win_id,
+                            loop_now,
+                        );
+                    } else {
+                        trigger_host_keyframe_recovery(
+                            &host_ctrl_out_tx,
+                            &last_kf_request,
+                            media_buffered,
+                            current_drop_threshold,
+                            win_id,
+                        );
+                    }
+                }
+            }
+        }
         let raw_wait = effective_timeout.saturating_duration_since(loop_now);
         let wait_dur = if raw_wait.is_zero() {
             // Only reached if the spin guard fired after consecutive empty immediate timeouts.
             Duration::from_millis(1)
         } else {
-            raw_wait.min(Duration::from_millis(500))
+            raw_wait.min(Duration::from_millis(if completed.values().any(|(_, since)| since.is_some()) { 20 } else { 500 }))
         };
-        let media_buffered = media_chan_id
-            .and_then(|cid| rtc.channel(cid))
-            .map(|mut ch| ch.buffered_amount())
-            .unwrap_or(0);
-        let blob_active = last_blob_sent_at
-            .is_some_and(|t| loop_now.saturating_duration_since(t) <= BLOB_VIDEO_THRESHOLD_GRACE);
-        let current_drop_threshold = effective_media_drop_threshold(
-            media_bitrate.drop_threshold_bytes(),
-            last_blob_sent_at,
-            loop_now,
-        );
-        media_buffered_bytes.store(media_buffered, Ordering::Relaxed);
-        media_drop_threshold.store(current_drop_threshold, Ordering::Relaxed);
-        media_idr_backlog_bytes.store(
-            idr_backlog.in_flight_bytes(media_written, media_buffered, loop_now),
-            Ordering::Relaxed,
-        );
-        // 上一轮的写入都发生在回到这里之前，中间没有让出执行权，
-        // 统一在这里记一次偏移即可覆盖视频、音频和文件传输的所有写入点。
-        // WebRtcRate keeps watching DataChannel queueing even with RTP enabled: overflow
-        // windows (5th+, or waiting for an IDR) still send video over SCTP.
-        if media_chan_id.is_some() {
-            video_rate.on_write(loop_now, media_written);
-            video_rate.observe(loop_now, media_written.saturating_sub(media_buffered as u64));
-            if let Some(change) = video_rate.update(loop_now, blob_active) {
-                let kbps = video_rate.limit_kbps().unwrap_or(0);
-                let delivered = video_rate.delivered_kbps();
-                let queue_ms = video_rate.queue_delay_ms();
-                match change {
-                    rate::RateChange::Cut => info!(
-                        limit_kbps = kbps, delivered_kbps = delivered, queue_ms,
-                        "WebRTC direct link queueing, lowering video bitrate"
-                    ),
-                    rate::RateChange::Raise => debug!(
-                        limit_kbps = kbps, delivered_kbps = delivered, queue_ms,
-                        "WebRTC direct link clear, raising video bitrate"
-                    ),
-                    rate::RateChange::Release => info!(
-                        delivered_kbps = delivered,
-                        "WebRTC direct link recovered, video bitrate no longer limited"
-                    ),
-                }
-            }
-        }
-        if let Ok(mut slot) = video_budget.lock() {
-            *slot = if rtp_video_enabled.load(Ordering::Acquire) {
-                rtp_video_budget(&rtp_rate, &slot_table, &video_rate, loop_now)
-            } else {
-                video_rate.budget(loop_now)
-            };
-        }
-        // Entries hold the last time the window produced a (shed) frame. A window waiting for
-        // its IDR must never be released by age alone (that would let a broken chain through);
-        // only stop the periodic retry once it has been silent for 5 s. Closed windows are
-        // removed by the topology snapshot; the map is also bounded.
-        let stalled_windows: Vec<u32> = dropped_pframe_windows
-            .lock()
-            .map(|mut map| {
-                if map.len() > 256 {
-                    let mut by_age: Vec<(u32, Instant)> =
-                        map.iter().map(|(w, t)| (*w, *t)).collect();
-                    by_age.sort_by_key(|(_, t)| *t);
-                    for (w, _) in by_age.into_iter().take(map.len() - 256) {
-                        map.remove(&w);
-                    }
-                }
-                map.iter()
-                    .filter(|(_, seen)| {
-                        loop_now.saturating_duration_since(**seen) <= DROPPED_WINDOW_MAX_AGE
-                    })
-                    .map(|(w, _)| *w)
-                    .collect()
-            })
-            .unwrap_or_default();
-        for win_id in stalled_windows {
-            if rtp_active && slot_table.has_window(win_id) {
-                forward_host_keyframe_request(
-                    &host_ctrl_out_tx,
-                    &last_kf_request,
-                    win_id,
-                    loop_now,
-                );
-            } else {
-                trigger_host_keyframe_recovery(
-                    &host_ctrl_out_tx,
-                    &last_kf_request,
-                    media_buffered,
-                    current_drop_threshold,
-                    win_id,
-                );
-            }
-        }
-        let can_send_blob = media_chan_id.is_some() && media_buffered < BLOB_MAX_IN_FLIGHT;
+        let can_send_blob = pending_idr.is_none() && media_chan_id.is_some() && media_buffered < BLOB_MAX_IN_FLIGHT;
         let announce_at = to_announce.first().map(|(at, _)| *at);
+        let deadline = tokio::time::Instant::from_std(loop_now + wait_dur);
+        sleep.as_mut().reset(announce_at.map_or(deadline, |t| t.min(deadline)));
 
         tokio::select! {
             _ = reader_tasks.join_next(), if !reader_tasks.is_empty() => {
@@ -2428,6 +2556,7 @@ async fn run_webrtc_loop(
             pkt = udp_rx.recv() => {
                 consecutive_empty_timeouts = 0;
                 let Some(pkt) = pkt else { break 'outer; };
+                batch_left = 31;
                 // Copy only Binding Success packets during the short STUN probe.
                 // They may also answer an ICE check, so always pass them to str0m.
                 if gathering && pkt.data.starts_with(&[0x01, 0x01]) {
@@ -2447,9 +2576,25 @@ async fn run_webrtc_loop(
                     }
                 }
             }
-            cmd = cmd_rx.recv() => {
+            cmd = async {
+                if let Some(cmd) = deferred_cmd.take() { return Some(cmd); }
+                tokio::select! {
+                    biased;
+                    cmd = ctrl_cmd_rx.recv(), if pending_ctrl.is_empty() => cmd,
+                    cmd = media_cmd_rx.recv(), if pending_idr.is_none() => cmd,
+                    else => std::future::pending().await,
+                }
+            } => {
                 consecutive_empty_timeouts = 0;
-                let Some(cmd) = cmd else { break 'outer; };
+                let Some(mut cmd) = cmd else { break 'outer; };
+                if matches!(cmd, BridgeCommand::SendInput { discrete: false, .. }) {
+                    for _ in 0..32 {
+                        match ctrl_cmd_rx.try_recv() {
+                            Ok(next @ BridgeCommand::SendInput { discrete: false, .. }) => cmd = next,
+                            other => { deferred_cmd = other.ok(); break; }
+                        }
+                    }
+                }
                 // A handler may hand the command on (RTP fallback -> DataChannel media path).
                 // `continue` inside an arm ends processing of the current command.
                 let mut next_cmd = Some(cmd);
@@ -2474,15 +2619,8 @@ async fn run_webrtc_loop(
                         }
                     }
                     BridgeCommand::SendControl(pb_bytes) => {
-                        if let Some(cid) = ctrl_chan_id {
-                            let chunks = chunk_dc_message(DC_KIND_CONTROL, next_ctrl_msg_id, &pb_bytes);
-                            next_ctrl_msg_id = next_ctrl_msg_id.wrapping_add(1);
-                            if let Some(mut ch) = rtc.channel(cid) {
-                                for c in chunks {
-                                    let _ = ch.write(true, &c);
-                                }
-                            }
-                        }
+                        pending_ctrl.extend(chunk_dc_message(DC_KIND_CONTROL, next_ctrl_msg_id, &pb_bytes));
+                        next_ctrl_msg_id = next_ctrl_msg_id.wrapping_add(1);
                     }
                     BridgeCommand::SendInput { payload, discrete } => {
                         if let Some(cid) = input_chan_id {
@@ -2490,15 +2628,9 @@ async fn run_webrtc_loop(
                             if let Some(mut ch) = rtc.channel(cid) {
                                 let _ = ch.write(true, &pkt);
                             }
-                        } else if let Some(cid) = ctrl_chan_id {
-                            let chunks =
-                                chunk_dc_message(DC_KIND_CONTROL, next_ctrl_msg_id, &payload);
+                        } else {
+                            pending_ctrl.extend(chunk_dc_message(DC_KIND_CONTROL, next_ctrl_msg_id, &payload));
                             next_ctrl_msg_id = next_ctrl_msg_id.wrapping_add(1);
-                            if let Some(mut ch) = rtc.channel(cid) {
-                                for c in chunks {
-                                    let _ = ch.write(true, &c);
-                                }
-                            }
                         }
                     }
                     BridgeCommand::ReleaseVideoWindow(win_id) => {
@@ -2518,10 +2650,15 @@ async fn run_webrtc_loop(
                             debug!(win = gone, "released RTP video slot for closed window");
                         }
                     }
-                    BridgeCommand::SendRtpVideo { frame, raw } => {
+                    BridgeCommand::SendRtpVideo { frame, raw, queued_at } => {
                         let now = Instant::now();
                         match send_rtp_video(&mut rtc, &mut slot_table, &frame, now) {
-                            RtpSendOutcome::Sent => continue,
+                            RtpSendOutcome::Sent => {
+                                if frame.is_keyframe() {
+                                    idr_written(&dropped_pframe_windows, frame.window_id, queued_at);
+                                }
+                                continue;
+                            }
                             RtpSendOutcome::NoSlot => {
                                 // A streaming window arriving after QUIC->WebRTC upgrade (or a
                                 // 5th window after another window closed) has only P-frames until
@@ -2536,19 +2673,19 @@ async fn run_webrtc_loop(
                                     );
                                 }
                                 next_cmd = Some(BridgeCommand::SendMedia {
-                                    kind: DC_KIND_VIDEO,
+                                    queued_at, kind: DC_KIND_VIDEO,
                                     payload: raw,
                                 });
                             }
                             RtpSendOutcome::Failed => {
                                 next_cmd = Some(BridgeCommand::SendMedia {
-                                    kind: DC_KIND_VIDEO,
+                                    queued_at, kind: DC_KIND_VIDEO,
                                     payload: raw,
                                 });
                             }
                         }
                     }
-                    BridgeCommand::SendMedia { kind, payload } => {
+                    BridgeCommand::SendMedia { kind, payload, queued_at } => {
                         if let Some(cid) = media_chan_id {
                             if let Some(mut ch) = rtc.channel(cid) {
                                 let now = Instant::now();
@@ -2574,11 +2711,7 @@ async fn run_webrtc_loop(
                                     // A window already shedding (also reached via the RTP
                                     // fallback, which skips the handle-side check) must wait
                                     // for its next IDR, or the decoder sees a broken chain.
-                                    let already_shedding = !is_idr
-                                        && dropped_pframe_windows
-                                            .lock()
-                                            .is_ok_and(|map| map.contains_key(&win_id));
-                                    if already_shedding {
+                                    if !is_idr && dropped_pframe_windows.lock().is_ok_and(|m| m.contains_key(&win_id)) {
                                         trigger_host_keyframe_recovery(
                                             &host_ctrl_out_tx,
                                             &last_kf_request,
@@ -2598,7 +2731,7 @@ async fn run_webrtc_loop(
                                     {
                                         let newly_entered = dropped_pframe_windows
                                             .lock()
-                                            .is_ok_and(|mut map| map.insert(win_id, now).is_none());
+                                            .is_ok_and(|mut map| map.insert(win_id, VideoLoss::new(now)).is_none());
                                         if newly_entered {
                                             log_drop_state(
                                                 &last_drop_log,
@@ -2619,22 +2752,6 @@ async fn run_webrtc_loop(
                                         );
                                         continue;
                                     }
-                                    if is_idr {
-                                        let recovered = dropped_pframe_windows
-                                            .lock()
-                                            .is_ok_and(|mut map| map.remove(&win_id).is_some());
-                                        if recovered {
-                                            log_drop_state(
-                                                &last_drop_log,
-                                                win_id,
-                                                false,
-                                                buffered,
-                                                drop_threshold,
-                                                idr_in_flight,
-                                                now,
-                                            );
-                                        }
-                                    }
                                     media_bitrate.record(now, payload.len());
                                     video_rate.on_video(now, win_id);
                                 } else if kind == DC_KIND_AUDIO {
@@ -2648,14 +2765,19 @@ async fn run_webrtc_loop(
                                 }
                                 let chunks = chunk_dc_message(kind, next_media_msg_id, &payload);
                                 next_media_msg_id = next_media_msg_id.wrapping_add(1);
-                                let mut written_this_frame: usize = 0;
+                                if is_video_idr {
+                                    let id = u32::from_be_bytes(payload[3..7].try_into().unwrap());
+                                    pending_idr = Some((id, queued_at, chunks.into()));
+                                    continue;
+                                }
                                 for c in chunks {
-                                    match ch.write(true, &c) {
+                                    let result = if ch.buffered_amount().saturating_add(c.len()) <= SCTP_MAX_BUFFERED_BYTES - 64 * 1024 {
+                                        ch.write(true, &c)
+                                    } else { Ok(false) };
+                                    match result {
                                         Ok(true) => {
                                             media_written =
                                                 media_written.saturating_add(c.len() as u64);
-                                            written_this_frame =
-                                                written_this_frame.saturating_add(c.len());
                                         }
                                         Ok(false) | Err(_) => {
                                             if kind == DC_KIND_VIDEO && payload.len() >= 7 {
@@ -2666,7 +2788,7 @@ async fn run_webrtc_loop(
                                                 let newly_entered = dropped_pframe_windows
                                                     .lock()
                                                     .is_ok_and(|mut map| {
-                                                        map.insert(win_id, now).is_none()
+                                                        map.insert(win_id, VideoLoss::new(now)).is_none()
                                                     });
                                                 if newly_entered {
                                                     log_drop_state(
@@ -2690,9 +2812,6 @@ async fn run_webrtc_loop(
                                             break;
                                         }
                                     }
-                                }
-                                if is_video_idr && written_this_frame > 0 {
-                                    idr_backlog.record(media_written, written_this_frame, now);
                                 }
                                 let post_buffered = ch.buffered_amount();
                                 media_buffered_bytes.store(post_buffered, Ordering::Relaxed);
@@ -2767,7 +2886,7 @@ async fn run_webrtc_loop(
                     }
                 }
             }
-            _ = tokio::time::sleep_until(announce_at.unwrap_or_else(tokio::time::Instant::now)), if announce_at.is_some() => {
+            _ = &mut sleep => {
                 let now = tokio::time::Instant::now();
                 let n = to_announce.partition_point(|(at, _)| *at <= now);
                 for (_, cand) in to_announce.drain(..n) {
@@ -2776,8 +2895,7 @@ async fn run_webrtc_loop(
                         let _ = iroh_ctrl_in_tx.try_send(framed);
                     }
                 }
-            }
-            _ = tokio::time::sleep(wait_dur) => {
+                if now < deadline { continue 'outer; }
                 consecutive_empty_timeouts = 0;
                 if let Err(e) = rtc.handle_input(Input::Timeout(Instant::now())) {
                     debug!("str0m handle_input(timeout) error: {e}");
@@ -2836,11 +2954,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn native_offer_installs_ice_sink_before_signaling() {
+        let (signal, mut rx) = mpsc::channel(1);
+        let (app, _incoming) = mpsc::channel(1);
+        let (_answer, wait) = oneshot::channel();
+        let sinks = MediaSinks {
+            gate: Default::default(),
+            video: mpsc::channel(1).0,
+            audio: mpsc::channel(1).0,
+            latency: None,
+        };
+        let handle = publish_native_webrtc_offer(signal, app, sinks, wait, false, |h| {
+            assert!(matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+            h.add_remote_ice_candidate("candidate:1 1 UDP 1 127.0.0.1 4000 typ host".into());
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert!(rx.try_recv().is_ok());
+        assert_eq!(handle.ctrl_cmd_tx.capacity() + 1, handle.ctrl_cmd_tx.max_capacity());
+    }
+
+    #[tokio::test]
     async fn native_offer_releases_pending_answer_on_disconnect() {
         let (signal, mut rx) = mpsc::channel(2);
         let (app, incoming) = mpsc::channel(2);
         let (mut answer, wait) = oneshot::channel();
-        let sinks = MediaSinks { video: mpsc::channel(1).0, audio: mpsc::channel(1).0, latency: None };
+        let sinks = MediaSinks { gate: Default::default(), video: mpsc::channel(1).0, audio: mpsc::channel(1).0, latency: None };
         let handle = start_native_webrtc_offer(signal, app, sinks, wait, false).await.unwrap();
         assert!(rx.try_recv().is_ok());
         drop(incoming);
@@ -2962,6 +3102,29 @@ mod tests {
     }
 
     #[test]
+    fn full_video_sink_requests_one_idr_and_gates_deltas() {
+        let (video, mut rx) = mpsc::channel(1);
+        let sinks = MediaSinks {
+            video, audio: mpsc::channel(1).0, gate: Default::default(), latency: None,
+        };
+        let mut receiver = rtp_video::RtpVideoReceiver::default();
+        let mut send = |flags, timestamp_us| {
+            let frame = VideoFrame {
+                codec: VideoCodec::H264, flags, window_id: 9, timestamp_us,
+                width: 640, height: 480, payload: Bytes::from_static(&[1, 2, 3]),
+            };
+            deliver_media(&sinks, &mut receiver, DC_KIND_VIDEO, &frame.encode_frame())
+        };
+        assert_eq!(send(VIDEO_FLAG_KEYFRAME, 1), None);
+        assert_eq!(send(0, 2), Some(9));
+        assert_eq!(rx.try_recv().unwrap().timestamp_us, 1);
+        assert_eq!(send(0, 3), None);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(send(VIDEO_FLAG_KEYFRAME, 4), None);
+        assert_eq!(rx.try_recv().unwrap().timestamp_us, 4);
+    }
+
+    #[test]
     fn chunk_and_reassemble_small_and_large_frames() {
         let mut reassembler = ChunkReassembler::default();
 
@@ -3046,7 +3209,7 @@ mod tests {
             timestamp_us: 999_000,
             width: 1920,
             height: 1080,
-            payload: Bytes::from(vec![0xAAu8; 64 * 1024]),
+            payload: Bytes::from(vec![0xAAu8; 540 * 1024]),
         };
         let big_video_wire = big_video.encode_frame();
 
@@ -3168,9 +3331,9 @@ mod tests {
             other => panic!("expected TextCommit, got {other:?}"),
         }
 
-        // Verify Client received full 64 KiB IDR video frame & audio frame over WebRTC `"openuu-media"`
+        // Verify Client received full 540 KiB IDR video frame & audio frame over WebRTC `"openuu-media"`
         let vid_bytes = received_video.expect("client must receive chunked 64 KiB video frame");
-        assert_eq!(vid_bytes.len(), VIDEO_HEADER_LEN + 64 * 1024);
+        assert_eq!(vid_bytes.len(), VIDEO_HEADER_LEN + 540 * 1024);
         assert_eq!(vid_bytes, big_video_wire.as_ref());
 
         let aud_bytes = received_audio.expect("client must receive audio frame");
@@ -3204,7 +3367,8 @@ mod tests {
 
         let handle = WebRtcBridgeHandle {
             link: Arc::new(std::sync::OnceLock::new()),
-            cmd_tx,
+            ctrl_cmd_tx: cmd_tx.clone(),
+            media_cmd_tx: cmd_tx,
             blob_tx,
             host_ctrl_out_tx: host_ctrl_tx,
             media_ready: Arc::new(AtomicBool::new(true)),
@@ -3262,7 +3426,15 @@ mod tests {
         assert!(handle.try_send_media(DC_KIND_VIDEO, make_frame(false, FULL_DESKTOP_ID)));
         assert!(cmd_rx.try_recv().is_err());
         assert!(handle.try_send_media(DC_KIND_VIDEO, make_frame(true, FULL_DESKTOP_ID)));
+        assert!(dropped.lock().unwrap().contains_key(&FULL_DESKTOP_ID));
+        let BridgeCommand::SendMedia { queued_at, .. } = cmd_rx.try_recv().unwrap() else {
+            panic!("expected DC IDR");
+        };
+        assert!(handle.try_send_media(DC_KIND_VIDEO, make_frame(false, FULL_DESKTOP_ID)));
+        assert!(dropped.lock().unwrap().contains_key(&FULL_DESKTOP_ID));
+        idr_written(&dropped, FULL_DESKTOP_ID, queued_at);
         assert!(!dropped.lock().unwrap().contains_key(&FULL_DESKTOP_ID));
+        assert!(matches!(cmd_rx.try_recv().unwrap(), BridgeCommand::SendMedia { .. }));
         drop(cmd_rx);
         assert!(!handle.try_send_media(DC_KIND_VIDEO, make_frame(true, FULL_DESKTOP_ID)));
     }
@@ -3303,6 +3475,7 @@ mod tests {
             client_sig_tx,
             client_ctrl_tx,
             MediaSinks {
+                gate: Default::default(),
                 video: vid_tx,
                 audio: aud_tx,
                 latency: None,
@@ -3404,7 +3577,7 @@ mod tests {
         // 1. Client -> Host
         let blob_id_c2h = format!("dc-c2h-{}", std::process::id());
         let header_c2h = build_blob_header_body(0, &blob_id_c2h, "sample_1mb.bin", payload.len() as u64);
-        let mut f1 = std::fs::File::open(&src_path).unwrap();
+        let mut f1 = tokio::fs::File::open(&src_path).await.unwrap();
         crate::transport::send_file_blob_over_dc(
             &client_handle,
             &blob_id_c2h,
@@ -3447,7 +3620,7 @@ mod tests {
         // 2. Host -> Client
         let blob_id_h2c = format!("dc-h2c-{}", std::process::id());
         let header_h2c = build_blob_header_body(0, &blob_id_h2c, "sample_1mb.bin", payload.len() as u64);
-        let mut f2 = std::fs::File::open(&src_path).unwrap();
+        let mut f2 = tokio::fs::File::open(&src_path).await.unwrap();
         crate::transport::send_file_blob_over_dc(
             &host_handle,
             &blob_id_h2c,
@@ -3579,7 +3752,7 @@ mod tests {
         let send_path = src_path.clone();
         let send_len = payload.len() as u64;
         let sender_task = tokio::spawn(async move {
-            let mut f = std::fs::File::open(&send_path).unwrap();
+            let mut f = tokio::fs::File::open(&send_path).await.unwrap();
             crate::transport::send_file_blob_over_dc(&send_handle, &send_bid, &send_hdr, &mut f, send_len).await
         });
 
@@ -3632,7 +3805,7 @@ mod tests {
         let retry_path = tmp_dir.join("cancel_retry.bin");
         std::fs::write(&retry_path, &retry_payload).unwrap();
         let retry_header = build_blob_header_body(0, &blob_id, "cancel_retry.bin", retry_payload.len() as u64);
-        let mut rf = std::fs::File::open(&retry_path).unwrap();
+        let mut rf = tokio::fs::File::open(&retry_path).await.unwrap();
         crate::transport::send_file_blob_over_dc(
             &client_handle,
             &blob_id,
@@ -3678,7 +3851,8 @@ mod tests {
 
         let handle = WebRtcBridgeHandle {
             link: Arc::new(std::sync::OnceLock::new()),
-            cmd_tx,
+            ctrl_cmd_tx: cmd_tx.clone(),
+            media_cmd_tx: cmd_tx,
             blob_tx,
             host_ctrl_out_tx: host_ctrl_tx,
             media_ready: Arc::clone(&media_ready),
@@ -3900,7 +4074,8 @@ mod tests {
         let (host_ctrl_out_tx, mut host_ctrl_rx) = mpsc::channel::<pb::ControlEnvelope>(8);
         let handle = WebRtcBridgeHandle {
             link: Arc::new(std::sync::OnceLock::new()),
-            cmd_tx,
+            ctrl_cmd_tx: cmd_tx.clone(),
+            media_cmd_tx: cmd_tx,
             blob_tx,
             host_ctrl_out_tx,
             media_ready: Arc::new(AtomicBool::new(true)),
@@ -3935,7 +4110,7 @@ mod tests {
         };
 
         // Fill the 1-slot command queue so the next RTP video frame hits TrySendError::Full.
-        handle.cmd_tx.try_send(BridgeCommand::ReleaseVideoWindow(99)).unwrap();
+        handle.ctrl_cmd_tx.try_send(BridgeCommand::ReleaseVideoWindow(99)).unwrap();
 
         assert!(handle.try_send_media(DC_KIND_VIDEO, make_frame(false, 1000)));
         assert!(handle.dropped_pframe_windows.lock().unwrap().contains_key(&9));
@@ -3957,16 +4132,26 @@ mod tests {
             "P-frame must not be enqueued while awaiting IDR"
         );
 
-        // An IDR clears the awaiting-IDR state and is enqueued as SendRtpVideo.
+        // A delta lost during an in-flight IDR requires another recovery frame.
         assert!(handle.try_send_media(DC_KIND_VIDEO, make_frame(true, 3000)));
-        assert!(!handle.dropped_pframe_windows.lock().unwrap().contains_key(&9));
-        assert!(matches!(
-            cmd_rx.try_recv().unwrap(),
-            BridgeCommand::SendRtpVideo { .. }
-        ));
+        assert!(handle.dropped_pframe_windows.lock().unwrap().contains_key(&9));
+        // P1 cannot enter the full queue and must invalidate this IDR.
+        assert!(handle.try_send_media(DC_KIND_VIDEO, make_frame(false, 3200)));
+        let BridgeCommand::SendRtpVideo { queued_at, .. } = cmd_rx.try_recv().unwrap() else {
+            panic!("expected RTP IDR");
+        };
+        idr_written(&handle.dropped_pframe_windows, 9, queued_at);
+        assert!(handle.try_send_media(DC_KIND_VIDEO, make_frame(false, 3400)));
+        assert!(cmd_rx.try_recv().is_err(), "P2 must not reference the shed P1");
 
-        // After recovery, P-frames flow normally again.
+        // A later successful IDR with no intervening loss restores the chain.
+        assert!(handle.try_send_media(DC_KIND_VIDEO, make_frame(true, 3600)));
+        let BridgeCommand::SendRtpVideo { queued_at, .. } = cmd_rx.try_recv().unwrap() else {
+            panic!("expected replacement IDR");
+        };
         assert!(handle.try_send_media(DC_KIND_VIDEO, make_frame(false, 4000)));
+        idr_written(&handle.dropped_pframe_windows, 9, queued_at);
+        assert!(!handle.dropped_pframe_windows.lock().unwrap().contains_key(&9));
         assert!(matches!(
             cmd_rx.try_recv().unwrap(),
             BridgeCommand::SendRtpVideo { .. }
@@ -4066,6 +4251,7 @@ mod tests {
             client_sig_tx,
             client_ctrl_tx,
             MediaSinks {
+                gate: Default::default(),
                 video: vid_tx,
                 audio: aud_tx,
                 latency: None,

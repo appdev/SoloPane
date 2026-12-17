@@ -42,6 +42,8 @@ impl StreamNetworkTier {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientStreamQualityConfig {
+    #[serde(skip)]
+    pub cc: bool,
     pub mode: u32, // 0=Auto, 1=High, 2=Balanced, 3=Smooth, 4=Low, 5=Locked Original
     pub max_long_edge: u32,
     pub max_fps: u32,
@@ -53,6 +55,7 @@ pub struct ClientStreamQualityConfig {
 impl Default for ClientStreamQualityConfig {
     fn default() -> Self {
         Self {
+            cc: false,
             mode: 0,
             max_long_edge: 0,
             max_fps: 0,
@@ -96,6 +99,7 @@ impl RelayBudget {
                 (a, b) => a.min(b),
             }
         }
+        q.cc = self.cc;
         if !self.cc {
             if q.mode != LOCKED_ORIGINAL {
                 q.max_long_edge = cap(q.max_long_edge, self.max_long_edge);
@@ -307,6 +311,13 @@ fn default_scale() -> f32 {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ControlEvent {
+    FocusWindow {
+        window_id: u32,
+        #[serde(default)]
+        occluded_window_ids: Vec<u32>,
+        #[serde(default)]
+        has_visibility_state: bool,
+    },
     ListAppsReq {
         #[serde(default)]
         include_installed: bool,
@@ -467,6 +478,8 @@ pub enum ControlEvent {
     LinkQuality {
         #[serde(default)]
         link_mode: String,
+        #[serde(default)]
+        link_transport: String,
         #[serde(default)]
         rtt_ms: u32,
         #[serde(default)]

@@ -240,7 +240,7 @@ internal sealed class TailscaleProvider : IDisposable
     private async Task<byte[]> DownloadAsync()
     {
         var tag = AppVersion.Display;
-        var asset = $"OpenUU-{tag}-Tailscale-win-x64.exe";
+        var asset = $"SoloPane-{tag}-Tailscale-win-x64.exe";
         foreach (var prefix in new[] { "https://openuu.1kb.ren/v1/r2/", "https://openuu.1kb.ren/v1/download/",
                      "https://github.com/onekb/OpenUU/releases/download/" }) {
             try {

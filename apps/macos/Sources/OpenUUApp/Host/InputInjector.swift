@@ -36,7 +36,8 @@ final class InputInjector: @unchecked Sendable {
     private let clipboardCommitLock = NSLock()
     private let pendingClipboardGroup = DispatchGroup()
     private var pendingClipboardCount: Int = 0
-    private var lastClipboardCommittedAt: CFAbsoluteTime = 0
+    private let orderedInputQueue = DispatchQueue(label: "ren.onekb.openuu.ordered-input", qos: .userInteractive)
+    private var dragCheck: DispatchWorkItem?
     var silentMode: Bool = true
     var hoverCursorSync: Bool = true
     var onDebugLog: ((String) -> Void)?
@@ -80,9 +81,7 @@ final class InputInjector: @unchecked Sendable {
         clipboardFileCondition.unlock()
     }
 
-    private func waitForInFlightClipboardFilesIfNeeded(timeout: TimeInterval = 1.5) {
-        // Give a just-sent pre-paste ClipboardSync or Blob stream header 25ms to arrive & register.
-        usleep(25_000)
+    private func waitForInFlightClipboardFilesIfNeeded(timeout: TimeInterval) {
         clipboardFileCondition.lock()
         defer { clipboardFileCondition.unlock() }
         guard !inFlightClipboardBlobIDs.isEmpty else { return }
@@ -260,7 +259,7 @@ final class InputInjector: @unchecked Sendable {
     }
 
     /// Registers an incoming `clipboard_sync` write before its main-actor task runs so any immediately
-    /// following paste shortcut (`⌘V`) on `injectQueue` waits deterministically for `NSPasteboard` commit.
+    /// following paste shortcut (`⌘V`) on `orderedInputQueue` waits deterministically for `NSPasteboard` commit.
     func beginPendingClipboardCommit() -> ClipboardCommitToken {
         clipboardCommitLock.lock()
         pendingClipboardCount += 1
@@ -270,40 +269,37 @@ final class InputInjector: @unchecked Sendable {
             guard let self else { return }
             self.clipboardCommitLock.lock()
             self.pendingClipboardCount = max(0, self.pendingClipboardCount - 1)
-            self.lastClipboardCommittedAt = CFAbsoluteTimeGetCurrent()
             self.pendingClipboardGroup.leave()
             self.clipboardCommitLock.unlock()
         }
     }
 
-    func awaitPendingClipboardCommits(timeoutMs: Int = 250) {
+    private func waitForPaste() {
+        let deadline = DispatchTime.now() + .milliseconds(250)
+        waitForInFlightClipboardFilesIfNeeded(timeout: 0.25)
         clipboardCommitLock.lock()
-        let hasPending = pendingClipboardCount > 0
+        let pending = pendingClipboardCount > 0
         clipboardCommitLock.unlock()
-
-        if hasPending {
-            _ = pendingClipboardGroup.wait(timeout: .now() + .milliseconds(timeoutMs))
-        }
-
-        clipboardCommitLock.lock()
-        let committedAt = lastClipboardCommittedAt
-        clipboardCommitLock.unlock()
-
-        if committedAt > 0 {
-            let elapsed = CFAbsoluteTimeGetCurrent() - committedAt
-            // Give macOS `pboard` daemon ~8ms after `NSPasteboard` write so target app reads the new generation.
-            if elapsed >= 0 && elapsed < 0.008 {
-                let remainUS = useconds_t(((0.008 - elapsed) * 1_000_000).rounded())
-                if remainUS > 0 {
-                    usleep(remainUS)
-                }
-            }
-        }
+        if pending { _ = pendingClipboardGroup.wait(timeout: deadline) }
     }
 
     func handleControlEvent(_ msg: ControlEventMessage) {
-        injectQueue.async { [weak self] in
-            self?.processControlEvent(msg)
+        // Only unmodified hover can bypass the paste fence. Keep clicks and scrolls
+        // in order with modifier transitions and the paste's original target.
+        if msg.type == "mouse", msg.event_type == 0, (msg.button ?? 0) == 0, (msg.modifiers ?? 0) == 0 {
+            injectQueue.async { [weak self] in self?.processControlEvent(msg) }
+            return
+        }
+        orderedInputQueue.async { [weak self] in
+            guard let self else { return }
+            if msg.type == "key", msg.is_down ?? true {
+                let flags = self.cgFlags(from: msg.modifiers ?? 0)
+                if flags.contains(.maskCommand),
+                   Self.normalizedInjectedKeyCode(CGKeyCode(msg.key_code ?? 0), flags: flags) == 9 {
+                    self.waitForPaste()
+                }
+            }
+            self.injectQueue.async { [weak self] in self?.processControlEvent(msg) }
         }
     }
 
@@ -546,12 +542,6 @@ final class InputInjector: @unchecked Sendable {
                 return
             }
 
-            // Wait deterministically for any in-flight `clipboard_sync` commit and clipboard file transfer before injecting `⌘V`.
-            if isDown && keyCode == 9 /* V */ && flags.contains(.maskCommand) {
-                awaitPendingClipboardCommits(timeoutMs: 1500)
-                waitForInFlightClipboardFilesIfNeeded()
-                awaitPendingClipboardCommits(timeoutMs: 1500)
-            }
             let isSystemGlobalShortcut =
                 (flags.contains(.maskCommand) && (keyCode == 49 /* Space */ || keyCode == 48 /* Tab */)) ||
                 (flags.contains(.maskControl) && (keyCode == 123 || keyCode == 124 || keyCode == 125 || keyCode == 126)) ||
@@ -723,9 +713,6 @@ final class InputInjector: @unchecked Sendable {
             let keyCode = Self.normalizedInjectedKeyCode(CGKeyCode(msg.key_code ?? 0), flags: flags)
             let isDown = msg.is_down ?? true
             let isRepeat = msg.is_repeat ?? false
-            if isDown && keyCode == 9 && flags.contains(.maskCommand) {
-                awaitPendingClipboardCommits()
-            }
             postInjectedKeyEvent(
                 keyCode: keyCode,
                 isDown: isDown,
@@ -1408,20 +1395,16 @@ final class InputInjector: @unchecked Sendable {
 
         // Detect when the remote app (e.g. WeChat) begins dragging file(s) or an image onto macOS's `.drag`
         // pasteboard so we can proactively stream them to the Client for native drag-out to Client Desktop/Finder!
-        if type == 3, !dragOutEmittedForCurrentDrag {
-            checkDragPasteboardForDragOut()
-            // WeChat often populates `.drag` 15-150ms AFTER receiving `leftMouseDragged`; re-check shortly after
-            // so fast drags to the window edge never miss the pasteboard write!
-            injectQueue.asyncAfter(deadline: .now() + .milliseconds(35)) { [weak self] in
+        if type == 3, !dragOutEmittedForCurrentDrag, dragCheck == nil {
+            let item = DispatchWorkItem { [weak self] in
+                self?.dragCheck = nil
                 self?.checkDragPasteboardForDragOut()
             }
-            injectQueue.asyncAfter(deadline: .now() + .milliseconds(90)) { [weak self] in
-                self?.checkDragPasteboardForDragOut()
-            }
-            injectQueue.asyncAfter(deadline: .now() + .milliseconds(180)) { [weak self] in
-                self?.checkDragPasteboardForDragOut()
-            }
+            dragCheck = item
+            injectQueue.asyncAfter(deadline: .now() + .milliseconds(35), execute: item)
         } else if type == 2 {
+            dragCheck?.cancel()
+            dragCheck = nil
             dragOutEmittedForCurrentDrag = false
         }
 
@@ -1451,11 +1434,7 @@ final class InputInjector: @unchecked Sendable {
     }
 
     @MainActor
-    private static func classifySystemCursor() -> String {
-        guard let current = NSCursor.currentSystem,
-              let curData = current.image.tiffRepresentation else {
-            return "arrow"
-        }
+    private static let cursorFingerprints: [Data: String] = {
         let candidates: [(String, NSCursor)] = [
             ("ibeam", .iBeam),
             ("pointing_hand", .pointingHand),
@@ -1470,11 +1449,20 @@ final class InputInjector: @unchecked Sendable {
             ("crosshair", .crosshair),
             ("arrow", .arrow),
         ]
+        var lookup: [Data: String] = [:]
         for (name, cursor) in candidates {
-            if cursor.image.tiffRepresentation == curData {
-                return name
-            }
+            if let data = cursor.image.tiffRepresentation, lookup[data] == nil { lookup[data] = name }
         }
+        return lookup
+    }()
+
+    @MainActor
+    private static func classifySystemCursor() -> String {
+        guard let current = NSCursor.currentSystem,
+              let curData = current.image.tiffRepresentation else {
+            return "arrow"
+        }
+        if let name = cursorFingerprints[curData] { return name }
         // Heuristic fallback for custom app I-beam/hand cursors based on hotspot geometry
         let hs = current.hotSpot
         let sz = current.image.size

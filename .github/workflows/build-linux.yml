@@ -68,11 +68,11 @@ jobs:
       - name: Stage Linux release artifacts
         run: |
           mkdir -p build/release-linux-${{ matrix.deb_arch }}
-          cp -f build/linux/OpenUU-Linux-${{ matrix.deb_arch }}.deb build/release-linux-${{ matrix.deb_arch }}/
-          cp -f build/linux/OpenUU-Linux-${{ matrix.portable_arch }}.tar.gz build/release-linux-${{ matrix.deb_arch }}/
+          cp -f build/linux/SoloPane-Linux-${{ matrix.deb_arch }}.deb build/release-linux-${{ matrix.deb_arch }}/
+          cp -f build/linux/SoloPane-Linux-${{ matrix.portable_arch }}.tar.gz build/release-linux-${{ matrix.deb_arch }}/
           (
             cd build/release-linux-${{ matrix.deb_arch }}
-            sha256sum OpenUU-Linux-* > SHA256SUMS-linux-${{ matrix.deb_arch }}.txt
+            sha256sum SoloPane-Linux-* > SHA256SUMS-linux-${{ matrix.deb_arch }}.txt
             cat SHA256SUMS-linux-${{ matrix.deb_arch }}.txt
           )
 

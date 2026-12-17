@@ -1,4 +1,4 @@
-// Auto-generated OpenUU iOS localization table (es - Español)
+// Auto-generated SoloPane iOS localization table (es - Español)
 import Foundation
 
 let l10nStrings_es: [String: String] = [
@@ -125,7 +125,7 @@ let l10nStrings_es: [String: String] = [
     "settings.selfhost_btn": "Copiar prompt de despliegue IA y abrir GitHub",
     "settings.no_logs": "Sin registros aún",
     "settings.live_logs": "Registros en vivo (%d)",
-    "settings.selfhost_prompt": "Ayúdame a desplegar un servidor privado de señalización (Coord) y conexión/Relay de OpenUU.\nRepositorio: https://github.com/onekb/OpenUU (clona o revisa `deploy/` y `README.md` primero).\n\nRequisitos:\n1. Para un VPS o servidor en la nube, consulta `deploy/docker-compose.yml`, `deploy/Dockerfile.coord` y `deploy/Caddyfile`. Para una configuración sin IP expuesta, consulta `deploy/cloudflare-worker` y `deploy/cloudflare-relay-worker`.\n2. Confirma conmigo primero los datos SSH del servidor y los subdominios Coord/Relay (o IP autofirmado / Cloudflare).\n3. Inicia los servicios, configura HTTPS y los puertos del firewall (TCP 80/443, UDP 443/3478/7842), establece el Bearer Token del Relay y verifica `/health`.\n4. Muestra los 3 campos para Ajustes y registros de OpenUU: Coord URL, Relay URL y Relay Auth Token.",
+    "settings.selfhost_prompt": "Ayúdame a desplegar un servidor privado de señalización (Coord) y conexión/Relay de SoloPane.\nRepositorio: https://github.com/onekb/OpenUU (clona o revisa `deploy/` y `README.md` primero).\n\nRequisitos:\n1. Para un VPS o servidor en la nube, consulta `deploy/docker-compose.yml`, `deploy/Dockerfile.coord` y `deploy/Caddyfile`. Para una configuración sin IP expuesta, consulta `deploy/cloudflare-worker` y `deploy/cloudflare-relay-worker`.\n2. Confirma conmigo primero los datos SSH del servidor y los subdominios Coord/Relay (o IP autofirmado / Cloudflare).\n3. Inicia los servicios, configura HTTPS y los puertos del firewall (TCP 80/443, UDP 443/3478/7842), establece el Bearer Token del Relay y verifica `/health`.\n4. Muestra los 3 campos para Ajustes y registros de SoloPane: Coord URL, Relay URL y Relay Auth Token.",
     "gesture.title": "Guía de gestos táctiles",
     "gesture.sec1": "Gestos con un dedo",
     "gesture.g1_t": "Toque simple",
@@ -260,7 +260,7 @@ let l10nStrings_es: [String: String] = [
     "kbd.redo": "Rehacer",
     "kbd.quit_app": "Salir",
     "vm.disconnected": "Desconectado",
-    "vm.core_ready": "OpenUU Core listo (%@, %@)",
+    "vm.core_ready": "SoloPane Core listo (%@, %@)",
     "vm.upd_prefix": "[Actualización] %@",
     "vm.connecting_to": "Conectando a %@...",
     "vm.handshaking": "Negociando...",

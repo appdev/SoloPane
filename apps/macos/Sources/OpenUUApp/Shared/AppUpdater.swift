@@ -446,7 +446,7 @@ final class AppUpdater: NSObject, ObservableObject {
                     currentVersion: curVer,
                     latestVersion: latestClean,
                     tagName: rawTag.hasPrefix("v") ? rawTag : "v\(rawTag)",
-                    title: (dto.name?.isEmpty == false ? dto.name! : "OpenUU \(rawTag)"),
+                    title: (dto.name?.isEmpty == false ? dto.name! : "SoloPane \(rawTag)"),
                     releaseNotes: (dto.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
                     publishedAt: dto.published_at ?? "",
                     htmlURL: (dto.html_url?.isEmpty == false ? dto.html_url! : Self.githubReleasesPage),
@@ -742,7 +742,7 @@ final class AppUpdater: NSObject, ObservableObject {
         if currentBundle.pathExtension == "app" {
             targetAppURL = currentBundle
         } else {
-            targetAppURL = URL(fileURLWithPath: "/Applications/OpenUU.app")
+            targetAppURL = URL(fileURLWithPath: "/Applications/SoloPane.app")
         }
 
         let parentDir = targetAppURL.deletingLastPathComponent().path

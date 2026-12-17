@@ -1,4 +1,4 @@
-// Auto-generated OpenUU iOS localization table (ru - Русский)
+// Auto-generated SoloPane iOS localization table (ru - Русский)
 import Foundation
 
 let l10nStrings_ru: [String: String] = [
@@ -125,7 +125,7 @@ let l10nStrings_ru: [String: String] = [
     "settings.selfhost_btn": "Копировать AI-промпт и открыть GitHub",
     "settings.no_logs": "Логов пока нет",
     "settings.live_logs": "Логи в реальном времени (%d)",
-    "settings.selfhost_prompt": "Помоги мне развернуть приватный сигнальный сервер (Coord) и ретранслятор (Relay) для OpenUU.\nРепозиторий: https://github.com/onekb/OpenUU (сначала клонируй или изучи `deploy/` и `README.md`).\n\nТребования:\n1. Для VPS/облачного сервера используй `deploy/docker-compose.yml`, `deploy/Dockerfile.coord` и `deploy/Caddyfile`. Для схемы без открытого публичного IP используй `deploy/cloudflare-worker` и `deploy/cloudflare-relay-worker`.\n2. Сначала уточни у меня данные SSH-доступа к серверу и поддомены Coord / Relay (либо самоподписанный IP / Cloudflare).\n3. Запусти сервисы, настрой HTTPS и порты файрвола (TCP 80/443, UDP 443/3478/7842), задай Bearer Token для Relay и проверь `/health`.\n4. Выведи 3 поля для раздела «Настройки и логи» в OpenUU: Coord URL, Relay URL и Relay Auth Token.",
+    "settings.selfhost_prompt": "Помоги мне развернуть приватный сигнальный сервер (Coord) и ретранслятор (Relay) для SoloPane.\nРепозиторий: https://github.com/onekb/OpenUU (сначала клонируй или изучи `deploy/` и `README.md`).\n\nТребования:\n1. Для VPS/облачного сервера используй `deploy/docker-compose.yml`, `deploy/Dockerfile.coord` и `deploy/Caddyfile`. Для схемы без открытого публичного IP используй `deploy/cloudflare-worker` и `deploy/cloudflare-relay-worker`.\n2. Сначала уточни у меня данные SSH-доступа к серверу и поддомены Coord / Relay (либо самоподписанный IP / Cloudflare).\n3. Запусти сервисы, настрой HTTPS и порты файрвола (TCP 80/443, UDP 443/3478/7842), задай Bearer Token для Relay и проверь `/health`.\n4. Выведи 3 поля для раздела «Настройки и логи» в SoloPane: Coord URL, Relay URL и Relay Auth Token.",
     "gesture.title": "Справка по жестам",
     "gesture.sec1": "Жесты одним пальцем",
     "gesture.g1_t": "Одиночное касание",
@@ -260,7 +260,7 @@ let l10nStrings_ru: [String: String] = [
     "kbd.redo": "Повтор",
     "kbd.quit_app": "Выход",
     "vm.disconnected": "Отключено",
-    "vm.core_ready": "OpenUU Core готов (%@, %@)",
+    "vm.core_ready": "SoloPane Core готов (%@, %@)",
     "vm.upd_prefix": "[Обновление] %@",
     "vm.connecting_to": "Подключение к %@...",
     "vm.handshaking": "Рукопожатие...",

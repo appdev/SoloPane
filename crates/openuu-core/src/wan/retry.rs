@@ -10,7 +10,7 @@ use tokio::time::{sleep, timeout};
 // Leave the first few seconds to native discovery. Space out unsuccessful
 // attempts and avoid synchronized bursts after suspension or a slow dial.
 fn delay(round: usize) -> Duration {
-    const GAPS: [u64; 5] = [3, 6, 12, 16, 30];
+    const GAPS: [u64; 9] = [3, 6, 12, 16, 30, 60, 120, 240, 300];
     Duration::from_secs(GAPS[round.min(GAPS.len() - 1)])
 }
 
@@ -40,9 +40,18 @@ pub(crate) async fn maintain(ep: Endpoint, session: Connection) {
         .is_some()
     {
         let retry = async {
+            use iroh::Watcher;
+            let mut changes = ep.watch_addr();
             let mut round = 0;
             loop {
-                sleep(delay(round)).await;
+                tokio::select! {
+                    _ = sleep(delay(round)) => {}
+                    result = changes.updated() => {
+                        if result.is_err() { return; }
+                        round = 0;
+                        continue;
+                    }
+                }
                 if ep.is_closed() || session.close_reason().is_some() {
                     return;
                 }
@@ -81,7 +90,7 @@ mod tests {
         for i in 1..20 {
             assert!(delay(i) >= delay(i - 1));
         }
-        assert_eq!(delay(usize::MAX), Duration::from_secs(30));
+        assert_eq!(delay(usize::MAX), Duration::from_secs(300));
         assert!(delay(0) + delay(1) + delay(2) < Duration::from_secs(40));
     }
 }

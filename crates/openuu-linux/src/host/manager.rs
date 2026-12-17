@@ -15,6 +15,7 @@ use crate::host::auto_unlock::LinuxAutoUnlocker;
 use crate::host::desktop_catalog::{
     is_zoomable_app_identifier, process_comm_name, resolve_icon_png_b64, DesktopAppCatalog,
 };
+use crate::host::activity::{Activity, Desktop};
 use crate::host::mobile_viewport::{MobileViewportCoordinator, MobileViewportSpec};
 use crate::host::platform::{detect_host_environment, HostBackendKind, HostWindowSnapshot};
 use crate::host::wayland_gnome::{GnomeWindowStreamHandle, WaylandGnomeBridge};
@@ -23,7 +24,7 @@ use crate::host::x11_backend::X11HostBackend;
 use crate::i18n::{is_chinese, tr};
 use crate::media::audio_streamer::HostAudioStreamer;
 use crate::media::video_encoder::{
-    compute_stream_params, BgraVideoEncoder, EncodedFrameCallback, PipeWireVideoEncoder,
+    background_bitrate, compute_stream_params, BgraVideoEncoder, EncodedFrameCallback, PipeWireVideoEncoder,
 };
 use crate::models::{
     ClientStreamQualityConfig, ControlEvent, LinuxPrefs, RelayBudget, RemoteAppSummary,
@@ -40,6 +41,7 @@ struct X11StreamSlot {
 }
 
 struct HostActiveSession {
+    desktop: Desktop,
     is_full_desktop: bool,
     shared_app_ids: HashSet<String>,
     shared_pids: HashSet<u32>,
@@ -64,6 +66,7 @@ struct HostActiveSession {
 impl Default for HostActiveSession {
     fn default() -> Self {
         Self {
+            desktop: Desktop::default(),
             is_full_desktop: false,
             shared_app_ids: HashSet::new(),
             shared_pids: HashSet::new(),
@@ -95,6 +98,7 @@ impl HostActiveSession {
     }
 
     fn reset_network(&mut self) {
+        self.desktop = Desktop::default();
         self.relay_budget = RelayBudget::default();
         self.quality = ClientStreamQualityConfig::default();
         self.pending_keyframes.clear();
@@ -138,6 +142,7 @@ impl HostActiveSession {
     }
 
     fn clear_streams(&mut self) {
+        self.desktop = Desktop::default();
         self.is_full_desktop = false;
         self.is_physical_lan = false;
         self.shared_app_ids.clear();
@@ -199,6 +204,7 @@ pub struct HostSessionCoordinator {
     unlocked_by_openuu: AtomicBool,
     pending_start_sessions: Mutex<Vec<(String, u32)>>,
     has_active_client: AtomicBool,
+    capture_thread: std::sync::OnceLock<thread::Thread>,
     closed: AtomicBool,
 }
 
@@ -245,6 +251,7 @@ impl HostSessionCoordinator {
             unlocked_by_openuu: AtomicBool::new(false),
             pending_start_sessions: Mutex::new(Vec::new()),
             has_active_client: AtomicBool::new(false),
+            capture_thread: std::sync::OnceLock::new(),
             closed: AtomicBool::new(false),
         });
 
@@ -395,6 +402,17 @@ impl HostSessionCoordinator {
 
     fn handle_control_event(self: &Arc<Self>, ctrl: ControlEvent) {
         match ctrl {
+            ControlEvent::FocusWindow { window_id, occluded_window_ids, has_visibility_state } => {
+                let mut sess = self.session.lock().expect("session lock");
+                if !sess.desktop.mobile {
+                    sess.desktop.focus = (has_visibility_state || window_id != 0).then_some(window_id);
+                    sess.desktop.hidden.clear();
+                    if has_visibility_state {
+                        sess.desktop.hidden.extend(occluded_window_ids);
+                    }
+                    self.wake_capture();
+                }
+            }
             ControlEvent::ListAppsReq { include_installed } => {
                 let apps = self.build_app_catalog_response(include_installed);
                 let _ = self.bridge.send_app_list(&apps);
@@ -472,6 +490,7 @@ impl HostSessionCoordinator {
             } => {
                 if let Ok(mut sess) = self.session.lock() {
                     sess.quality = ClientStreamQualityConfig {
+                        cc: false,
                         mode: quality_mode,
                         max_long_edge,
                         max_fps,
@@ -882,7 +901,28 @@ impl HostSessionCoordinator {
         }
     }
 
+    fn wake_capture(&self) {
+        if let Some(worker) = self.capture_thread.get() {
+            worker.unpark();
+        }
+    }
+
+    fn notify_input(&self, id: u32, scroll: bool) {
+        let mut sess = self.session.lock().expect("session lock");
+        if id == 0 || sess.last_snapshots.get(&id).is_some_and(|w| w.kind == 2) {
+            return;
+        }
+        let wake = sess.desktop.input(id, scroll, Instant::now());
+        drop(sess);
+        if wake {
+            self.wake_capture();
+        }
+    }
+
     fn handle_mouse(&self, window_id: u32, x: f32, y: f32, event_type: i32, button: u32) {
+        if matches!(event_type, 1 | 3) {
+            self.notify_input(window_id, false);
+        }
         if let Some(x11) = self.ensure_x11() {
             let (rx, ry) = if window_id == FULL_DESKTOP_WINDOW_ID || window_id == 0 {
                 (x.round() as i16, y.round() as i16)
@@ -927,6 +967,7 @@ impl HostSessionCoordinator {
     }
 
     fn handle_scroll(&self, window_id: u32, x: f32, y: f32, delta_x: f32, delta_y: f32) {
+        self.notify_input(window_id, true);
         if let Some(x11) = self.ensure_x11() {
             let (rx, ry) = if window_id == FULL_DESKTOP_WINDOW_ID || window_id == 0 {
                 (x.round() as i16, y.round() as i16)
@@ -953,6 +994,7 @@ impl HostSessionCoordinator {
     }
 
     fn handle_key(&self, window_id: u32, key_code: u32, is_down: bool, modifiers: u32) {
+        self.notify_input(window_id, false);
         if let Some(x11) = self.ensure_x11() {
             if is_down && window_id != 0 && window_id != FULL_DESKTOP_WINDOW_ID {
                 x11.focus_and_unminimize_window(window_id);
@@ -978,6 +1020,7 @@ impl HostSessionCoordinator {
     }
 
     fn handle_text_commit(&self, window_id: u32, text: &str) {
+        self.notify_input(window_id, false);
         if text.is_empty() {
             return;
         }
@@ -1015,6 +1058,10 @@ impl HostSessionCoordinator {
     }
 
     fn handle_mobile_viewport(&self, spec: MobileViewportSpec) {
+        let mut sess = self.session.lock().expect("session lock");
+        sess.desktop = Desktop::default();
+        sess.desktop.mobile = spec.enabled || spec.target_window_id != 0;
+        drop(sess);
         let win_snap = if spec.target_window_id > 0 {
             self.enumerate_current_windows(&HashSet::new())
                 .into_iter()
@@ -1156,7 +1203,7 @@ impl HostSessionCoordinator {
     fn make_video_sender_cb(&self) -> EncodedFrameCallback {
         let br = self.bridge.clone();
         Arc::new(move |codec, flags, wid, ts, rw, rh, data| {
-            let _ = br.send_video_frame(codec, flags, wid, ts, rw, rh, data);
+            br.send_video_frame(codec, flags, wid, ts, rw, rh, data) == 0
         })
     }
 
@@ -1164,6 +1211,8 @@ impl HostSessionCoordinator {
     /// - X11 full-screen & multi-window `XComposite` capture + GStreamer `BgraVideoEncoder`
     /// - GNOME Wayland multi-window topology & per-window PipeWire stream management
     fn x11_and_topology_worker_loop(self: Arc<Self>) {
+        let _ = self.capture_thread.set(thread::current());
+        let mut paused = HashSet::new();
         let mut x11_slots: HashMap<u32, X11StreamSlot> = HashMap::new();
         let cb = self.make_video_sender_cb();
 
@@ -1217,6 +1266,7 @@ impl HostSessionCoordinator {
 
             if !is_full && shared_apps.is_empty() && target_wids.is_empty() {
                 x11_slots.clear();
+                paused.clear();
                 thread::sleep(Duration::from_millis(45));
                 continue;
             }
@@ -1327,7 +1377,27 @@ impl HostSessionCoordinator {
                             selected_wins.iter().map(|w| w.window_id).collect();
                         x11_slots.retain(|wid, _| active_ids.contains(wid));
 
+                        paused.retain(|id| active_ids.contains(id));
+                        let normal: HashSet<_> = selected_wins.iter()
+                            .filter(|w| w.kind != 2 && x11_slots.contains_key(&w.window_id))
+                            .map(|w| w.window_id).collect();
+                        let activities: HashMap<_, _> = {
+                            let mut sess = self.session.lock().expect("session lock");
+                            sess.desktop.update(&normal, Instant::now());
+                            normal.iter().map(|&id| (id, sess.desktop.state(id))).collect()
+                        };
                         for win in &selected_wins {
+                            let activity = activities.get(&win.window_id).copied().unwrap_or_default();
+                            if activity == Activity::Paused {
+                                paused.insert(win.window_id);
+                                continue;
+                            }
+                            if let Some(slot) = x11_slots.get_mut(&win.window_id) {
+                                slot.force_kf |= paused.remove(&win.window_id);
+                                if !slot.encoder.ready_for_capture(activity == Activity::Background, slot.force_kf) {
+                                    continue;
+                                }
+                            }
                             if win.is_minimized {
                                 x11.focus_and_unminimize_window(win.window_id);
                             }
@@ -1432,9 +1502,14 @@ impl HostSessionCoordinator {
                             let portal_grant =
                                 sess.wayland_portal.as_ref().map(|p| p.grant().clone());
 
+                            paused.retain(|id| active_ids.contains(id));
+                            let normal = selected_wins.iter()
+                                .filter(|w| w.kind != 2 && sess.gnome_streams.contains_key(&w.window_id))
+                                .map(|w| w.window_id).collect();
+                            sess.desktop.update(&normal, Instant::now());
                             let mut updates = Vec::new();
                             for win in &selected_wins {
-                                let params = compute_stream_params(
+                                let mut params = compute_stream_params(
                                     win.width as f32,
                                     win.height as f32,
                                     win.width,
@@ -1448,7 +1523,12 @@ impl HostSessionCoordinator {
                                     quality,
                                 );
                                 if let Some(existing) = sess.gnome_streams.get(&win.window_id) {
-                                    updates.push((Arc::clone(existing), win, params));
+                                    let activity = sess.desktop.state(win.window_id);
+                                    if activity == Activity::Background {
+                                        params.fps = params.fps.min(5);
+                                        params.bitrate_kbps = background_bitrate(params.bitrate_kbps);
+                                    }
+                                    updates.push((Arc::clone(existing), win, params, activity));
                                     continue;
                                 }
                                 let mid = mutter_ids
@@ -1485,14 +1565,24 @@ impl HostSessionCoordinator {
                                 }
                             }
                             drop(sess);
-                            for (stream, win, params) in updates {
+                            for (stream, win, params, activity) in updates {
+                                if activity == Activity::Paused {
+                                    if paused.insert(win.window_id) {
+                                        stream.set_paused(true);
+                                    }
+                                    continue;
+                                }
                                 stream.update_crop(mon.stage_width, mon.stage_height, win);
                                 stream.apply_params(params);
+                                if paused.remove(&win.window_id) {
+                                    stream.set_paused(false);
+                                    stream.request_keyframe();
+                                }
                             }
                             self.publish_topology_if_changed(topo, snap_map);
                         }
                     }
-                    thread::sleep(Duration::from_millis(120));
+                    thread::park_timeout(Duration::from_millis(120));
                     continue;
                 }
                 _ => {
@@ -1507,7 +1597,7 @@ impl HostSessionCoordinator {
                             w as f32, h as f32, w, h, fps, false, dyn_res, tier, rtt, cong, quality,
                         ));
                     }
-                    thread::sleep(Duration::from_millis(120));
+                    thread::park_timeout(Duration::from_millis(120));
                     continue;
                 }
             }
@@ -1525,7 +1615,7 @@ impl HostSessionCoordinator {
             let frame_budget = Duration::from_micros(1_000_000 / u64::from(effective_fps));
             let elapsed = tick_start.elapsed();
             if elapsed < frame_budget {
-                thread::sleep(frame_budget - elapsed);
+                thread::park_timeout(frame_budget - elapsed);
             }
         }
     }
@@ -2048,7 +2138,7 @@ mod tests {
             360,
             params,
             Arc::new(move |_, flags, _, _, _, _, _| {
-                let _ = tx.send(flags & crate::models::VIDEO_FLAG_KEYFRAME != 0);
+                tx.send(flags & crate::models::VIDEO_FLAG_KEYFRAME != 0).is_ok()
             }),
         )
         .unwrap();

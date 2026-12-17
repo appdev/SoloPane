@@ -1,7 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=OpenUU
-Name[zh_CN]=OpenUU
+Name=SoloPane
+Name[zh_CN]=串门
+Name[zh_TW]=串門
 GenericName=Single-Window & Full-Screen Remote Control
 GenericName[zh_CN]=单应用窗口与整屏远程控制
 Comment=Low-latency P2P single-window and full-desktop remote control for X11 and Wayland
@@ -10,6 +11,6 @@ Exec=/usr/bin/openuu
 Icon=openuu
 Terminal=false
 Categories=Network;RemoteAccess;GTK;
-Keywords=remote;desktop;quic;wayland;x11;openuu;远控;远程桌面;
+Keywords=remote;desktop;quic;wayland;x11;solopane;openuu;串门;chuanmen;远控;远程桌面;
 StartupNotify=true
 StartupWMClass=ren.onekb.openuu

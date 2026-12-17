@@ -1010,6 +1010,13 @@ final class AppState: ObservableObject {
                         self.captureManager.setRelayBudget(budget)
                     }
                 }
+            case "focus_window":
+                DispatchQueue.main.async {
+                    guard generation.current == session else { return }
+                    self.captureManager.handleDesktopFocusUpdate(
+                        focusedWindowID: evt.window_id ?? 0, occludedWindowIDs: Set(evt.occluded_window_ids ?? []),
+                        hasVisibilityState: evt.has_visibility_state ?? false)
+                }
             case "stream_quality":
                 let qMode = StreamQualityMode(rawValue: evt.quality_mode ?? 0) ?? .auto
                 let hevcUnsupported = evt.hevc_unsupported ?? false
@@ -1193,7 +1200,7 @@ final class AppState: ObservableObject {
                 let commitToken = self.inputInjector.beginPendingClipboardCommit()
                 Task { @MainActor in
                     defer { commitToken.complete() }
-                    self.handleIncomingClipboardSync(
+                    await self.handleIncomingClipboardSync(
                         from: self.hostBridge,
                         hash: evt.content_hash ?? "",
                         clipKind: evt.clip_kind ?? 0,
@@ -1245,6 +1252,13 @@ final class AppState: ObservableObject {
                     }
                 }
             default:
+                if let id = evt.window_id, evt.type == "scroll" || evt.type == "key" || evt.type == "text_commit" ||
+                    (evt.type == "mouse" && (evt.event_type == 1 || evt.event_type == 3)) {
+                    DispatchQueue.main.async {
+                        guard generation.current == session else { return }
+                        self.captureManager.notifyInputActivity(windowID: id, isScrollOnly: evt.type == "scroll")
+                    }
+                }
                 self.inputInjector.handleControlEvent(evt)
             }
         }
@@ -1746,7 +1760,7 @@ final class AppState: ObservableObject {
             self.objectWillChange.send()
         }
         sess.onRemoteClipboard = { [weak self] srcSess, hash, kind, text, blobID, mime, imgB64 in
-            self?.handleIncomingClipboardSync(
+            Task { @MainActor in await self?.handleIncomingClipboardSync(
                 from: srcSess.bridge,
                 session: srcSess,
                 hash: hash,
@@ -1755,7 +1769,7 @@ final class AppState: ObservableObject {
                 blobID: blobID,
                 mimeType: mime,
                 imageBase64: imgB64
-            )
+            ) }
         }
         sess.onRemoteClipboardFileProgress = { [weak self] blobID, filename, received, total, state in
             self?.clipboardSync.handleRemoteFileTransferProgress(
@@ -1776,7 +1790,7 @@ final class AppState: ObservableObject {
         }
         sess.onBeforePasteShortcut = { [weak self, weak sess] in
             guard let self, let sess, sess.phase.isConnected else { return }
-            self.clipboardSync.syncNowIfChanged(target: sess.bridge)
+            await self.clipboardSync.syncNowIfChanged(target: sess.bridge)
         }
         sess.onPresentNotification = { [weak self] srcSess, bid, appTitle, title, subtitle, body, icon in
             guard let self else { return }
@@ -2841,7 +2855,7 @@ final class AppState: ObservableObject {
         blobID: String?,
         mimeType: String?,
         imageBase64: String?
-    ) {
+    ) async {
         if clipKind == 2 {
             let mime = (mimeType ?? "").lowercased()
             if mime == ClipboardSyncManager.fileOfferMimeType {
@@ -2913,7 +2927,7 @@ final class AppState: ObservableObject {
             return
         }
 
-        clipboardSync.applyRemoteClipboard(
+        await clipboardSync.applyRemoteClipboard(
             hash: hash,
             clipKind: clipKind,
             text: text,
@@ -2950,9 +2964,9 @@ final class AppState: ObservableObject {
 
         // Apply immediately so Cmd+V never waits on a debounce timer; subsequent files arriving
         // within the 400ms batch window are appended and re-applied as the full multi-file selection.
-        self.clipboardSync.applyRemoteClipboardFiles(batch, isBatchUpdate: isBatchUpdate, sourceBridge: sourceBridge)
-        if let blobID {
-            self.inputInjector.noteClipboardFileTransferFinished(blobID: blobID)
+        Task { @MainActor in
+            await self.clipboardSync.applyRemoteClipboardFiles(batch, isBatchUpdate: isBatchUpdate, sourceBridge: sourceBridge)
+            if let blobID { self.inputInjector.noteClipboardFileTransferFinished(blobID: blobID) }
         }
 
         pendingDropTasks[key]?.cancel()
@@ -3189,7 +3203,7 @@ final class MainPanelCoordinator {
             defer: false
         )
         win.identifier = Self.mainPanelWindowIdentifier
-        win.title = "OpenUU"
+        win.title = L10n.t("brand.name")
         win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
         win.isReleasedWhenClosed = false
@@ -3563,13 +3577,14 @@ final class OpenUUAppDelegate: NSObject, NSApplicationDelegate {
     private func rebuildMainMenu() {
         let mainMenu = NSMenu()
 
-        // 1. Application Menu ("OpenUU")
+        // 1. Application Menu ("SoloPane" / "串门")
+        let brandName = L10n.t("brand.name")
         let appMenuItem = NSMenuItem()
         mainMenu.addItem(appMenuItem)
-        let appMenu = NSMenu(title: "OpenUU")
+        let appMenu = NSMenu(title: brandName)
 
         let aboutItem = NSMenuItem(
-            title: "About OpenUU",
+            title: L10n.t("menu.about_app"),
             action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
             keyEquivalent: ""
         )
@@ -3588,7 +3603,7 @@ final class OpenUUAppDelegate: NSObject, NSApplicationDelegate {
         appMenu.addItem(.separator())
 
         let hideItem = NSMenuItem(
-            title: L10n.f("menu.hide_app", "OpenUU"),
+            title: L10n.f("menu.hide_app", brandName),
             action: #selector(NSApplication.hide(_:)),
             keyEquivalent: "h"
         )

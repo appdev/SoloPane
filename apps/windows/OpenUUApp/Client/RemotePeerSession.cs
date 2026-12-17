@@ -109,7 +109,24 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
     public int OpenWindowCount
     {
         get => _openWindowCount;
-        private set => SetField(ref _openWindowCount, value);
+        private set
+        {
+            SetField(ref _openWindowCount, value);
+            if (value < 2) _coverageTimer?.Stop();
+            else
+            {
+                if (_coverageTimer == null)
+                {
+                    _coverageTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
+                    _coverageTimer.Tick += (_, _) =>
+                    {
+                        foreach (var win in _proxyWindows.Values)
+                            if (!win.IsActive && !win.IsFloatingPopover) win.ReportVisibility();
+                    };
+                }
+                _coverageTimer.Start();
+            }
+        }
     }
 
     private List<RemoteAppWindowBrief> _remoteDisplays = new();
@@ -443,6 +460,32 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
     internal long IconRevision { get; private set; }
 
     private readonly Dictionary<uint, ProxyWindow> _proxyWindows = new();
+    private readonly HashSet<uint> _hidden = new();
+    private uint _focus;
+    private uint? _sentFocus;
+    private uint[] _sentHidden = Array.Empty<uint>();
+    private System.Windows.Threading.DispatcherTimer? _coverageTimer;
+
+    private void UpdateVisibility(uint id, bool focused, bool hidden, bool closed)
+    {
+        if (hidden && !closed) _hidden.Add(id); else _hidden.Remove(id);
+        // A visible remote window keeps its priority when a local app takes focus.
+        if (closed || hidden)
+        {
+            if (_focus == id) _focus = 0;
+        }
+        else if (focused) _focus = id;
+        SendVisibility();
+    }
+
+    private void SendVisibility()
+    {
+        if (_sentFocus == _focus && _hidden.SetEquals(_sentHidden)) return;
+        var ids = _hidden.Order().ToArray();
+        if (!Bridge.SendFocusWindow(_focus, ids, true)) return;
+        _sentFocus = _focus;
+        _sentHidden = ids;
+    }
     private readonly Dictionary<uint, WindowTopologyItem> _knownWindows = new();
     private readonly HashSet<uint> _locallyClosedWindows = new();
     private readonly Dictionary<string, ImageSource> _compositedIcons = new(StringComparer.OrdinalIgnoreCase);
@@ -609,6 +652,11 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
                     {
                         var tier = StreamNetworkTierExtensions.Parse(evt.LinkMode);
                         uint rtt = evt.RttMs ?? 0;
+                        if (_sentFocus.HasValue && (_lastLinkTier != tier || _lastTransport != evt.LinkTransport))
+                        {
+                            _sentFocus = null;
+                            SendVisibility();
+                        }
                         _lastTransport = evt.LinkTransport;
                         _lastLinkTier = tier;
                         _lastLinkRttMs = rtt;
@@ -971,8 +1019,15 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
         ResetAppIcons();
         LinkBadge = "";
         VideoRouter.SetWanJitterMode(false);
+        _focus = 0;
+        _sentFocus = null;
+        _sentHidden = Array.Empty<uint>();
+        _hidden.Clear();
         foreach (var pw in _proxyWindows.Values)
+        {
+            pw.OnVisibilitySnapshot = null;
             pw.CloseProgrammatically();
+        }
         _proxyWindows.Clear();
         OpenWindowCount = 0;
         VideoRouter.Clear();
@@ -1153,6 +1208,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
 
         pw.OnWindowMovedByUser = RefreshFloatingPopoversPlacement;
         pw.OnBeforePasteShortcut = () => OnBeforePasteShortcut?.Invoke();
+        pw.OnVisibilitySnapshot = UpdateVisibility;
         pw.OnWindowClosedByUser = closedId =>
         {
             _locallyClosedWindows.Add(closedId);

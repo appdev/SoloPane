@@ -1,8 +1,8 @@
-// Bilingual (Simplified Chinese / English) i18n dictionary for OpenUU Web Client
+// Bilingual (Simplified Chinese / English) i18n dictionary for SoloPane Web Client
 
 export const DICT = {
   "zh-CN": {
-    title: "OpenUU Web — 浏览器直连远控与独立窗口",
+    title: "串门 Web — 浏览器直连远控与独立窗口",
     expBadge: "v0.13.0",
     installPwa: "安装为桌面应用（无地址栏独立窗）",
     installedPwa: "桌面应用模式已启用",
@@ -92,7 +92,7 @@ export const DICT = {
     pipActiveTag: "置顶小窗中 · 点击聚焦",
     emptyStageDetachedTitle: "所有窗口已拆出至独立/置顶小窗",
     emptyStageDetachedSub: "点击左侧应用可直接前置对应的独立窗口，关闭独立/置顶窗口后会自动收回主标签页。",
-    pwaBannerTip: "推荐：将 OpenUU Web 安装为 Chrome/Edge 应用，拆出的独立窗口将彻底隐藏地址栏！",
+    pwaBannerTip: "推荐：将 串门 Web 安装为 Chrome/Edge 应用，拆出的独立窗口将彻底隐藏地址栏！",
     installNow: "一键安装",
     touchFitOn: "单指滚动：开",
     touchFitOff: "单指滚动：关",
@@ -110,7 +110,7 @@ export const DICT = {
     mobileKeyEnter: "回车",
   },
   en: {
-    title: "OpenUU Web — Browser P2P Remote Desktop & Pop-Out Windows",
+    title: "SoloPane Web — Browser P2P Remote Desktop & Pop-Out Windows",
     expBadge: "v0.13.0",
     installPwa: "Install Desktop App (Clean Pop-Out Windows)",
     installedPwa: "Desktop App Mode Active",
@@ -200,7 +200,7 @@ export const DICT = {
     pipActiveTag: "Pinned PiP · click to focus",
     emptyStageDetachedTitle: "All open windows are detached",
     emptyStageDetachedSub: "Click an app on the left to bring its floating window to the front, or close the window to dock its tab back here.",
-    pwaBannerTip: "Tip: Install OpenUU Web as a Chrome/Edge App to remove address bars on all pop-out windows!",
+    pwaBannerTip: "Tip: Install SoloPane Web as a Chrome/Edge App to remove address bars on all pop-out windows!",
     installNow: "Install App",
     touchFitOn: "Touch Scroll: On",
     touchFitOff: "Touch Scroll: Off",

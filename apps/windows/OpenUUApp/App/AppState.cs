@@ -1026,6 +1026,7 @@ public sealed class AppState : ObservableBase, IDisposable
                 }
                 else if (msg.Contains("disconnected", StringComparison.OrdinalIgnoreCase))
                 {
+                    InputInjector.ReleaseModifiers();
                     bool wasConnected = _hasActiveHostClient;
                     _hasActiveHostClient = false;
                     _clientRequestedAudioEnabled = true;
@@ -1069,6 +1070,11 @@ public sealed class AppState : ObservableBase, IDisposable
                     System.Windows.Application.Current?.Dispatcher.BeginInvoke(() => CaptureManager.RelayBudget = budget);
                     break;
                 }
+                case "focus_window":
+                    InputInjector.ReleaseModifiers(evt.WindowId ?? 0);
+                    System.Windows.Application.Current?.Dispatcher.BeginInvoke(() => CaptureManager.HandleDesktopFocusUpdate(
+                        evt.WindowId ?? 0, evt.OccludedWindowIds ?? Array.Empty<uint>(), evt.HasVisibilityState));
+                    break;
                 case "stream_quality":
                 {
                     bool hevcUnsupported = evt.HevcUnsupported ?? false;
@@ -1224,6 +1230,9 @@ public sealed class AppState : ObservableBase, IDisposable
                     break;
                 }
                 default:
+                    if (evt.WindowId is uint inputId && (evt.Type is "scroll" or "key" or "text_commit" ||
+                        (evt.Type == "mouse" && evt.EventType is 1 or 3)))
+                        System.Windows.Application.Current?.Dispatcher.BeginInvoke(() => CaptureManager.NotifyInputActivity(inputId, evt.Type == "scroll"));
                     InputInjector.HandleControlEvent(evt);
                     break;
             }
@@ -1829,6 +1838,7 @@ public sealed class AppState : ObservableBase, IDisposable
         }
 
         MobileViewport.RestoreAll();
+        InputInjector.ReleaseModifiers();
         CaptureManager.StopAll();
         ActiveStreamCount = 0;
         HostLinkBadge = "";
@@ -1844,6 +1854,7 @@ public sealed class AppState : ObservableBase, IDisposable
 
     public void StopAllHostStreams()
     {
+        InputInjector.ReleaseModifiers();
         CaptureManager.StopAll();
         ActiveStreamCount = 0;
         HostBridge.SendWindowTopology(Array.Empty<WindowTopologyItem>());
@@ -2032,6 +2043,7 @@ public sealed class AppState : ObservableBase, IDisposable
                     if (enteredServiceMode && IsHostRunning)
                     {
                         // Stop any redundant in-process Host so the SYSTEM service exclusively owns Host networking.
+                        InputInjector.ReleaseModifiers();
                         CaptureManager.StopAll();
                         HostBridge.StopHost();
                         SleepPreventer.SetEnabled(false);
@@ -2116,7 +2128,7 @@ public sealed class AppState : ObservableBase, IDisposable
                 {
                     ClientNotifications.TrayIcon?.ShowBalloonTip(
                         6000,
-                        "OpenUU",
+                        L10n.T("brand.name"),
                         L10n.T("unlock.status_circuit_tripped"),
                         System.Windows.Forms.ToolTipIcon.Warning
                     );

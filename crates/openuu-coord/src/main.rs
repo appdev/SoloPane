@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::env;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -792,6 +792,47 @@ async fn punch_poll(
     ))
 }
 
+// Loopback or OPENUU_COORD_TRUSTED_PROXY_IP must append the TCP source to XFF.
+// Enable OPENUU_COORD_TRUST_CF_CONNECTING_IP=1 only if that proxy authenticates
+// Cloudflare traffic and strips client-supplied CF-Connecting-IP headers.
+fn punch_source(
+    peer: IpAddr,
+    headers: &HeaderMap,
+    proxy: Option<IpAddr>,
+    trust_cf: bool,
+) -> Option<IpAddr> {
+    let peer = peer.to_canonical();
+    if !peer.is_loopback() && Some(peer) != proxy.map(|ip| ip.to_canonical()) {
+        return Some(peer);
+    }
+    if trust_cf {
+        let mut values = headers.get_all("cf-connecting-ip").iter();
+        if let Some(value) = values.next() {
+            if values.next().is_some() {
+                return None;
+            }
+            return Some(
+                value
+                    .to_str()
+                    .ok()?
+                    .trim()
+                    .parse::<IpAddr>()
+                    .ok()?
+                    .to_canonical(),
+            );
+        }
+    }
+    // Single trusted hop. Never walk left into client input on a malformed suffix.
+    let last = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .last()?
+        .to_str()
+        .ok()?;
+    let source = last.rsplit(',').next()?.trim().parse::<IpAddr>().ok()?;
+    Some(source.to_canonical())
+}
+
 async fn punch_send(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -799,16 +840,11 @@ async fn punch_send(
     Path(code): Path<String>,
     Json(mut hint): Json<PunchHint>,
 ) -> StatusCode {
-    // A container proxy must be explicitly trusted and sanitize forwarded headers.
     let proxy = env::var("OPENUU_COORD_TRUSTED_PROXY_IP")
         .ok()
         .and_then(|ip| ip.parse().ok());
-    let source = if peer.ip().is_loopback() || Some(peer.ip()) == proxy {
-        client_ip_key(&headers).parse().unwrap_or(peer.ip())
-    } else {
-        peer.ip()
-    };
-    if hint.addr.ip() == source.to_canonical()
+    let trust_cf = env::var("OPENUU_COORD_TRUST_CF_CONNECTING_IP").as_deref() == Ok("1");
+    if Some(hint.addr.ip()) == punch_source(peer.ip(), &headers, proxy, trust_cf)
         && hint.addr.port() >= 1024
         && hint.client.len() == 64
         && hint.signature.len() == 128
@@ -821,7 +857,7 @@ async fn punch_send(
                 if let Some(i) = inbox.tokens.iter().position(|(t, at, _)| {
                     now.abs_diff(*at) <= 5000 && constant_time_eq(t, &hint.token)
                 }) {
-                    hint.pin_verified = inbox.tokens.swap_remove(i).2;
+                    hint.pin_verified = inbox.tokens.remove(i).2;
                     if let Some(tx) = inbox.pending.take() {
                         let _ = tx.send(hint);
                     }
@@ -939,8 +975,7 @@ mod tests {
         hex::encode(h.finalize())
     }
 
-    #[tokio::test]
-    async fn anti_enumeration_identical_response_and_rate_limit() {
+    async fn registered_host() -> (Arc<AppState>, Ed25519KeyPair, CoordRegisterReq) {
         let state = Arc::new(AppState {
             store: RwLock::new(PersistedStore::default()),
             rate_limits: RwLock::new(HashMap::new()),
@@ -961,23 +996,158 @@ mod tests {
         let sig_a = hex::encode(kp_a.sign(&msg).as_ref());
 
         // 1. Valid registration succeeds
-        let (status, Json(resp)) = register_handler(
-            State(Arc::clone(&state)),
-            Json(CoordRegisterReq {
-                device_code: code_a.clone(),
-                device_id: "dev-a".into(),
-                device_name: "Studio-Mac".into(),
-                endpoint_id: ep_a.clone(),
-                pubkey_hex: hex::encode(pub_a),
-                pin_proof_hex: pin_proof.clone(),
-                ticket: ticket_a.into(),
-                timestamp_ms: ts,
-                signature_hex: sig_a,
-            }),
-        )
-        .await;
+        let req = CoordRegisterReq {
+            device_code: code_a,
+            device_id: "dev-a".into(),
+            device_name: "Studio-Mac".into(),
+            endpoint_id: ep_a,
+            pubkey_hex: hex::encode(pub_a),
+            pin_proof_hex: pin_proof,
+            ticket: ticket_a.into(),
+            timestamp_ms: ts,
+            signature_hex: sig_a,
+        };
+        let (status, Json(resp)) = register_handler(State(state.clone()), Json(req.clone())).await;
         assert_eq!(status, StatusCode::OK);
         assert!(resp.ok);
+        (state, kp_a, req)
+    }
+
+    #[test]
+    fn punch_source_trusts_only_the_last_hop_and_opted_in_cf() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let local = ip("::ffff:127.0.0.1");
+        let proxy = Some(ip("::ffff:10.0.0.2"));
+        let real = ip("8.8.4.4");
+        let cf = ip("1.1.1.1");
+        let mut headers = HeaderMap::new();
+        headers.insert("cf-connecting-ip", "1.1.1.1".parse().unwrap());
+        assert_eq!(punch_source(local, &headers, None, false), None);
+        headers.insert(
+            "x-forwarded-for",
+            "8.8.8.8, ::ffff:8.8.4.4".parse().unwrap(),
+        );
+        assert_eq!(punch_source(local, &headers, None, false), Some(real));
+        assert_eq!(
+            punch_source(ip("10.0.0.2"), &headers, proxy, false),
+            Some(real)
+        );
+        assert_eq!(
+            punch_source(ip("10.0.0.2"), &headers, proxy, true),
+            Some(cf)
+        );
+        let direct = ip("9.9.9.9");
+        assert_eq!(
+            punch_source(ip("::ffff:9.9.9.9"), &headers, proxy, true),
+            Some(direct)
+        );
+        headers.append("x-forwarded-for", "9.9.9.9".parse().unwrap());
+        assert_eq!(punch_source(local, &headers, None, false), Some(direct));
+        for invalid in ["8.8.8.8,", "8.8.8.8, invalid"] {
+            headers.insert("x-forwarded-for", invalid.parse().unwrap());
+            assert_eq!(punch_source(local, &headers, None, false), None);
+        }
+        headers.append("cf-connecting-ip", "8.8.8.8".parse().unwrap());
+        assert_eq!(punch_source(local, &headers, None, true), None);
+    }
+
+    fn arm(rec: &StoredDeviceRecord) -> tokio::sync::oneshot::Receiver<PunchHint> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        rec.punch.lock().unwrap().pending = Some(tx);
+        rx
+    }
+
+    async fn submit(state: &Arc<AppState>, code: &str, token: &str) {
+        let hint: PunchHint = serde_json::from_value(serde_json::json!({
+            "addr": "8.8.8.8:55000", "client": "a".repeat(64),
+            "signature": "0".repeat(128), "token": token, "pin_verified": true,
+        }))
+        .unwrap();
+        assert!(!hint.pin_verified);
+        punch_send(
+            State(state.clone()),
+            ConnectInfo("8.8.8.8:443".parse().unwrap()),
+            HeaderMap::new(),
+            Path(code.to_owned()),
+            Json(hint),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn endpoint_lookup_cannot_claim_pin_or_replay_a_token() {
+        let (state, _, req) = registered_host().await;
+        let rec = state.store.read().await.by_code[&req.device_code].clone();
+        let mut rx = arm(&rec);
+        let (_, Json(resp)) = resolve_endpoint_handler(
+            State(state.clone()),
+            HeaderMap::new(),
+            Path(req.endpoint_id),
+        )
+        .await;
+        let token = resp.punch_token.unwrap();
+        submit(&state, &rec.device_code, &token).await;
+        assert!(!rx.try_recv().unwrap().pin_verified);
+        let mut next = arm(&rec);
+        submit(&state, &rec.device_code, &token).await;
+        assert!(matches!(
+            next.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+        let expired = punch_token(&rec, true).unwrap();
+        rec.punch.lock().unwrap().tokens[0].1 = now_epoch_ms() - 5001;
+        submit(&state, &rec.device_code, &expired).await;
+        assert!(matches!(
+            next.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[tokio::test]
+    async fn punch_evicts_oldest_and_pin_rotation_invalidates_remaining_tokens() {
+        let (state, key, mut req) = registered_host().await;
+        let rec = state.store.read().await.by_code[&req.device_code].clone();
+        let _rx = arm(&rec);
+        let issued: Vec<_> = (0..9).map(|_| punch_token(&rec, true).unwrap()).collect();
+        {
+            let inbox = rec.punch.lock().unwrap();
+            assert_eq!(inbox.tokens.len(), 8);
+            assert!(inbox.tokens.iter().map(|t| &t.0).eq(&issued[1..]));
+        }
+        submit(&state, &rec.device_code, &issued[1]).await;
+        let _next = arm(&rec);
+        for _ in 0..2 {
+            punch_token(&rec, true).unwrap();
+        }
+        assert_eq!(rec.punch.lock().unwrap().tokens[0].0, issued[3]);
+        req.pin_proof_hex = test_pin_proof(&req.device_code, "119988");
+        let msg = build_signing_message_v2(
+            &req.device_code,
+            &req.endpoint_id,
+            &req.ticket,
+            req.timestamp_ms,
+            &req.pin_proof_hex,
+        );
+        req.signature_hex = hex::encode(key.sign(&msg).as_ref());
+        let (status, _) = register_handler(State(state.clone()), Json(req)).await;
+        assert_eq!(status, StatusCode::OK);
+        let next = state.store.read().await.by_code[&rec.device_code].clone();
+        let mut rx = arm(&next);
+        submit(&state, &rec.device_code, &issued[8]).await;
+        assert!(matches!(
+            rx.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[tokio::test]
+    async fn anti_enumeration_identical_response_and_rate_limit() {
+        let (state, kp_a, req) = registered_host().await;
+        let code_a = req.device_code;
+        let pin_proof = req.pin_proof_hex;
+        let ticket_a = req.ticket;
+        let ep_a = req.endpoint_id;
+        let ts = req.timestamp_ms;
 
         // 2. Non-existent code AND existing code with wrong PIN MUST return byte-for-byte identical 401 response!
         let mut wrong_pin_headers = HeaderMap::new();
@@ -1045,6 +1215,21 @@ mod tests {
             _ = &mut receive => panic!("poll ended before a hint was submitted"),
             _ = tokio::task::yield_now() => {}
         }
+        for timestamp_ms in [ts, ts - 1] {
+            let signed = kp_a.sign(format!("openuu-poll-v1:{code_a}:{timestamp_ms}").as_bytes());
+            let replay = PunchPoll {
+                code: code_a.clone(),
+                timestamp_ms,
+                signature: hex::encode(signed.as_ref()),
+            };
+            let result = tokio::time::timeout(
+                Duration::from_secs(1),
+                punch_poll(State(state.clone()), Json(replay)),
+            )
+            .await
+            .unwrap();
+            assert_eq!(result.unwrap_err(), StatusCode::UNAUTHORIZED);
+        }
         let (_, Json(resolved)) = resolve_handler(
             State(state.clone()),
             ok_headers.clone(),
@@ -1052,11 +1237,11 @@ mod tests {
         )
         .await;
         let token = resolved.punch_token.unwrap();
-        let send = |source: &str| {
+        let send = |source: &str, headers| {
             punch_send(
                 State(state.clone()),
                 ConnectInfo(source.parse().unwrap()),
-                HeaderMap::new(),
+                headers,
                 Path(code_a.clone()),
                 Json(PunchHint {
                     addr: "8.8.8.8:55000".parse().unwrap(),
@@ -1067,14 +1252,17 @@ mod tests {
                 }),
             )
         };
-        send("8.8.4.4:9999").await;
+        send("8.8.4.4:9999", HeaderMap::new()).await;
+        let mut spoofed = HeaderMap::new();
+        spoofed.insert("x-forwarded-for", "8.8.8.8, 8.8.4.4".parse().unwrap());
+        send("[::ffff:127.0.0.1]:9999", spoofed).await;
         assert!(state.store.read().await.by_code[&code_a]
             .punch
             .lock()
             .unwrap()
             .pending
             .is_some());
-        send("8.8.8.8:9999").await;
+        send("8.8.8.8:9999", HeaderMap::new()).await;
         let hint = tokio::time::timeout(Duration::from_secs(1), receive)
             .await
             .unwrap()

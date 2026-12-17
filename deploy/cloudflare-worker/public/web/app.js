@@ -6,7 +6,7 @@
 // - Always-on-top Document Picture-in-Picture (Chrome/Edge 116+)
 // - Native CJK IME input, cross-OS shortcut translation, clipboard sync, drag-drop file transfer
 
-import { detectLang, setLang, t } from "./i18n.js?v=0.13.0";
+import { detectLang, setLang, t } from "./i18n.js?v=0.13.0-latency2";
 import {
   CODE_TO_MAC_KEYCODE,
   buildModifierMask,
@@ -14,23 +14,24 @@ import {
   isSelectNavigationKey,
   createImeInputController,
   createRemoteKeyboardController,
-} from "./keymap.js?v=0.13.0";
+} from "./keymap.js?v=0.13.0-latency2";
 import {
   probeHevcWebCodecsSupport,
   WindowVideoDecoder,
   RemoteAudioPlayer,
-} from "./media.js?v=0.13.0";
+} from "./media.js?v=0.13.0-latency2";
 import {
+  coalesceMoves, displaySize,
   ENHANCE_STORAGE_KEY,
   normalizeEnhanceLevel,
   paintVideoSource,
-} from "./enhance.js?v=0.13.0";
+} from "./enhance.js?v=0.13.0-latency2";
 import {
   OpenUUHybridClient,
   DEFAULT_COORD_URL,
   DEFAULT_RELAY_URL,
   DEFAULT_RELAY_AUTH_TOKEN,
-} from "./transport.js?v=0.13.0";
+} from "./transport.js?v=0.13.0-latency2";
 
 // Tag the master workbench window so child pop-outs spawned by other pop-outs can resolve it directly.
 window.__openuuMaster = true;
@@ -380,7 +381,7 @@ function renderRecentDevices() {
     meta.className = "recent-meta";
     const name = document.createElement("div");
     name.className = "recent-name";
-    name.textContent = item.name || item.code || "OpenUU Host";
+    name.textContent = item.name || item.code || "SoloPane Host";
     const sub = document.createElement("div");
     sub.className = "recent-sub";
     sub.textContent = item.mode === "ticket" ? "openuu:// ticket" : formatCodeInput(item.code);
@@ -670,6 +671,42 @@ function isWindowDetached(windowId) {
   return isWindowPoppedOut(windowId) || isWindowInPip(windowId);
 }
 
+let lastVisibility = null;
+
+function reportVisibility(force = false) {
+  if (!state.client || IS_MOBILE_TOUCH_DEVICE || (!state.openMainWindows.size && !lastVisibility)) return;
+  let focused = 0;
+  const hidden = [];
+  for (const id of state.openMainWindows) {
+    if (isFloatingOverlay(state.windows.get(id))) continue;
+    if (isWindowPoppedOut(id)) {
+      const popup = state.popups.get(id);
+      if (popup.hidden) hidden.push(id);
+      else if (popup.focused) focused = id;
+    } else if (isWindowInPip(id)) {
+      const doc = state.pipState.pipWin.document;
+      if (doc.hidden) hidden.push(id);
+      else if (doc.hasFocus()) focused = id;
+    } else if (id !== state.activeWindowId || document.hidden) {
+      hidden.push(id);
+    } else if (document.hasFocus()) {
+      focused = id;
+    }
+  }
+  // Local app switches leave the last visible remote window at full rate.
+  const previous = lastVisibility?.focused;
+  if (!focused && previous && state.openMainWindows.has(previous) &&
+      !isFloatingOverlay(state.windows.get(previous)) && !hidden.includes(previous)) {
+    focused = previous;
+  }
+  const key = hidden.sort((a, b) => a - b).join(",");
+  if (!force && lastVisibility?.key === key && lastVisibility.focused === focused) return;
+  state.client.sendControl({
+    type: "focus_window", window_id: focused, occluded_window_ids: hidden, has_visibility_state: true,
+  });
+  lastVisibility = { focused, key };
+}
+
 function getDockedMainWindows() {
   return Array.from(state.openMainWindows).filter((wid) => !isWindowDetached(wid));
 }
@@ -803,14 +840,14 @@ function focusDetachedWindow(windowId) {
       p.win.focus();
       p.win.postMessage({ type: "bring_to_front" }, window.location.origin);
     } catch {}
-    state.client?.sendControl({ type: "focus_window", window_id: windowId });
+    reportVisibility();
     return true;
   }
   if (isWindowInPip(windowId)) {
     try {
       state.pipState.pipWin.focus();
     } catch {}
-    state.client?.sendControl({ type: "focus_window", window_id: windowId });
+    reportVisibility();
     return true;
   }
   return false;
@@ -891,7 +928,7 @@ function handleDecodedVideoFrame(windowId, frame, meta) {
     // Route 1: Document Picture-in-Picture window
     if (state.pipState && state.pipState.windowId === windowId && !state.pipState.pipWin.closed) {
       const { canvas, ctx, pipWin } = state.pipState;
-      const pipRect = canvas.getBoundingClientRect();
+      const pipRect = displaySize(canvas);
       paintVideoSource(canvas, ctx, frame, {
         fw: frame.displayWidth,
         fh: frame.displayHeight,
@@ -978,7 +1015,8 @@ function handleDecodedVideoFrame(windowId, frame, meta) {
             createImageBitmap(frame)
               .then((bitmap) => {
                 if (popup.win && !popup.win.closed) {
-                  popup.win.postMessage(
+                  try {
+                    popup.win.postMessage(
                     {
                       type: "frame",
                       targetWindowId: windowId,
@@ -988,7 +1026,11 @@ function handleDecodedVideoFrame(windowId, frame, meta) {
                     },
                     window.location.origin,
                     [bitmap]
-                  );
+                    );
+                  } catch (err) {
+                    bitmap.close();
+                    throw err;
+                  }
                 } else {
                   bitmap.close();
                   if (windowId === parentId) popup.frameInFlight = false;
@@ -1014,7 +1056,7 @@ function handleDecodedVideoFrame(windowId, frame, meta) {
     if (isOverlay && parentId === state.activeWindowId && !isWindowDetached(parentId)) {
       const subEntry = state.stageSubCanvases.get(windowId);
       if (subEntry) {
-        const subRect = subEntry.canvas.getBoundingClientRect();
+        const subRect = displaySize(subEntry.canvas);
         paintVideoSource(subEntry.canvas, subEntry.ctx, frame, {
           fw: frame.displayWidth,
           fh: frame.displayHeight,
@@ -1049,7 +1091,8 @@ function handleDecodedVideoFrame(windowId, frame, meta) {
       if (geomChanged || src.cssW <= 0 || src.cssH <= 0) {
         fitStageCanvas(false);
       }
-      cacheStageRawFrame(frame, fw, fh);
+      state.stageRawCache?.close();
+      state.stageRawCache = frame.clone?.() ?? null;
       paintVideoSource(el.stageCanvas, stageCtx, frame, {
         fw,
         fh,
@@ -1069,21 +1112,6 @@ function handleDecodedVideoFrame(windowId, frame, meta) {
   }
 }
 
-function cacheStageRawFrame(frame, fw, fh) {
-  if (!(fw > 0 && fh > 0)) return;
-  let cache = state.stageRawCache;
-  if (!cache) {
-    const c = document.createElement("canvas");
-    cache = { canvas: c, ctx: c.getContext("2d", { alpha: false }) };
-    state.stageRawCache = cache;
-  }
-  if (cache.canvas.width !== fw || cache.canvas.height !== fh) {
-    cache.canvas.width = fw;
-    cache.canvas.height = fh;
-  }
-  cache.ctx.drawImage(frame, 0, 0);
-}
-
 function repaintCachedStageFrame() {
   const src = state.stageSourceSize;
   const cache = state.stageRawCache;
@@ -1092,14 +1120,14 @@ function repaintCachedStageFrame() {
     !state.activeWindowId ||
     isWindowDetached(state.activeWindowId) ||
     src.windowId !== state.activeWindowId ||
-    cache.canvas.width <= 0 ||
-    cache.canvas.height <= 0
+    cache.displayWidth <= 0 ||
+    cache.displayHeight <= 0
   ) {
     return;
   }
-  paintVideoSource(el.stageCanvas, stageCtx, cache.canvas, {
-    fw: cache.canvas.width,
-    fh: cache.canvas.height,
+  paintVideoSource(el.stageCanvas, stageCtx, cache, {
+    fw: cache.displayWidth,
+    fh: cache.displayHeight,
     displayCssW: src.cssW,
     displayCssH: src.cssH,
     dpr: window.devicePixelRatio || 1,
@@ -1384,7 +1412,7 @@ async function openDocumentPip(windowId) {
     const isFullDesktop = windowId === FULL_DESKTOP_WINDOW_ID;
     const { width: w, height: h } = computeMatchedWindowSize(info?.width || 640, info?.height || 480, 0);
     const pipWin = await window.documentPictureInPicture.requestWindow({ width: w, height: h });
-    pipWin.document.title = info?.title || "OpenUU PiP";
+    pipWin.document.title = info?.title || "SoloPane PiP";
     const style = pipWin.document.createElement("style");
     style.textContent =
       "html,body{margin:0;width:100%;height:100%;background:#000;overflow:hidden;}canvas{width:100%;height:100%;object-fit:contain;display:block;outline:none;}.ime-proxy{position:fixed;left:50%;top:50%;width:1px;height:1px;padding:0;margin:0;border:0;opacity:0;color:transparent;background:transparent;caret-color:transparent;pointer-events:none;resize:none;overflow:hidden;z-index:-1;}";
@@ -1451,9 +1479,11 @@ async function openDocumentPip(windowId) {
     const onPipKeyUp = (e) => pipKeyboard.handleKeyUp(e);
     const onPipFocus = () => {
       focusPipIme(false);
-      state.client?.sendControl({ type: "focus_window", window_id: windowId });
+      reportVisibility();
     };
-    const onPipBlur = () => pipKeyboard.releaseAll();
+    const onPipBlur = () => { pipKeyboard.releaseAll(); reportVisibility(); };
+    const onPipVisibility = () => reportVisibility();
+    pipWin.document.addEventListener("visibilitychange", onPipVisibility);
     pipWin.addEventListener("keydown", onPipKeyDown);
     pipWin.addEventListener("keyup", onPipKeyUp);
     pipWin.addEventListener("focus", onPipFocus);
@@ -1520,6 +1550,7 @@ async function openDocumentPip(windowId) {
         pipWin.removeEventListener("keyup", onPipKeyUp);
         pipWin.removeEventListener("focus", onPipFocus);
         pipWin.removeEventListener("blur", onPipBlur);
+        pipWin.document.removeEventListener("visibilitychange", onPipVisibility);
       } catch {}
     };
 
@@ -1632,7 +1663,13 @@ window.addEventListener("message", async (ev) => {
   if (!msg || typeof msg !== "object") return;
   const wid = msg.windowId;
 
-  if (msg.type === "popup_ready") {
+  if (msg.type === "popup_visibility") {
+    const popup = state.popups.get(wid);
+    if (!popup || ev.source !== popup.win) return;
+    popup.focused = Boolean(msg.focused);
+    popup.hidden = Boolean(msg.hidden);
+    reportVisibility();
+  } else if (msg.type === "popup_ready") {
     const popup = state.popups.get(wid);
     if (popup) {
       popup.ready = true;
@@ -1954,13 +1991,15 @@ function selectActiveWindow(windowId) {
     el.emptyStage.hidden = true;
     el.canvasHost.hidden = false;
     if (switched) {
+      state.stageRawCache?.close();
+      state.stageRawCache = null;
       state.stageSourceSize = { windowId, fw: 0, fh: 0, logW: 0, logH: 0, cssW: 0, cssH: 0 };
       if (el.stageCanvas.width > 0 && el.stageCanvas.height > 0) {
         stageCtx.fillStyle = "#000";
         stageCtx.fillRect(0, 0, el.stageCanvas.width, el.stageCanvas.height);
       }
     }
-    state.client?.sendControl({ type: "focus_window", window_id: windowId });
+    reportVisibility();
     syncMobileViewportToHost(true);
     state.client?.sendControl({ type: "request_keyframe", window_id: windowId });
     layoutStageSubwindows();
@@ -2012,6 +2051,7 @@ function closeRemoteWindow(windowId) {
 }
 
 function renderWindowTabs() {
+  reportVisibility();
   el.winTabsList.innerHTML = "";
   // Detached windows (popped out or in PiP) are hidden from the main browser tab bar until closed/docked back
   const ids = getDockedMainWindows();
@@ -2235,7 +2275,7 @@ function handleControlEvent(evt) {
     case "notification": {
       const msg = [evt.title, evt.subtitle, evt.body].filter(Boolean).join(" — ");
       if ("Notification" in window && Notification.permission === "granted") {
-        const n = new Notification(evt.title || state.remoteName || "OpenUU", {
+        const n = new Notification(evt.title || state.remoteName || "SoloPane", {
           body: [evt.subtitle, evt.body].filter(Boolean).join("\n"),
           icon: "/assets/logo-192.png",
         });
@@ -2487,7 +2527,7 @@ function bindStagePointerInput(
     armInteractionFrameWatchdog(wid);
   });
 
-  canvasEl.addEventListener("pointermove", (e) => {
+  coalesceMoves(canvasEl, (e) => {
     const wid = getWinId();
     if (!wid || !state.client) return;
 
@@ -2849,7 +2889,8 @@ const stageKeyboard = createRemoteKeyboardController({
 
 window.addEventListener("keydown", (e) => stageKeyboard.handleKeyDown(e));
 window.addEventListener("keyup", (e) => stageKeyboard.handleKeyUp(e));
-window.addEventListener("blur", () => stageKeyboard.releaseAll());
+window.addEventListener("blur", () => { stageKeyboard.releaseAll(); reportVisibility(); });
+window.addEventListener("focus", () => reportVisibility());
 window.addEventListener("focus", () => focusStageIme());
 
 // Mobile floating keyboard input bar (visible text input + Send + quick keys).
@@ -2974,6 +3015,7 @@ if (typeof ResizeObserver === "function" && el.viewportWrap) {
   new ResizeObserver(() => fitStageCanvas()).observe(el.viewportWrap);
 }
 document.addEventListener("visibilitychange", () => {
+  reportVisibility();
   if (document.visibilityState === "visible") {
     if (state.client && state.activeWindowId && !isWindowDetached(state.activeWindowId)) {
       focusStageIme();
@@ -3036,6 +3078,7 @@ async function startConnect(ev) {
       renderTelemetryBadge();
     },
     onTransportUpgraded: () => {
+      if (lastVisibility) reportVisibility(true);
       // Request fresh keyframes on all open windows so WebRTC P2P paints immediately!
       for (const wid of state.openMainWindows) {
         state.client?.sendControl({ type: "request_keyframe", window_id: wid });
@@ -3043,6 +3086,7 @@ async function startConnect(ev) {
       showToast(`⚡ ${formatLinkLabel(state.telemetry)}`);
     },
     onRelayFallback: () => {
+      if (lastVisibility) reportVisibility(true);
       for (const wid of state.openMainWindows) {
         state.client?.sendControl({ type: "request_keyframe", window_id: wid });
       }
@@ -3071,7 +3115,7 @@ async function startConnect(ev) {
 
     state.client = client;
     state.remoteOs = result.helloAck.os || "macos";
-    state.remoteName = result.helloAck.device_name || "OpenUU Host";
+    state.remoteName = result.helloAck.device_name || "SoloPane Host";
     el.hostNameBadge.textContent = `${state.remoteName} (${state.remoteOs})`;
 
     // Save to recent devices
@@ -3111,6 +3155,7 @@ async function startConnect(ev) {
 }
 
 function teardownSessionUI() {
+  lastVisibility = null;
   stageKeyboard?.releaseAll();
   if (state.client) {
     state.client.close(false);
@@ -3121,6 +3166,8 @@ function teardownSessionUI() {
   }
   closePipSilently();
 
+  state.stageRawCache?.close();
+  state.stageRawCache = null;
   for (const dec of state.decoders.values()) dec.close();
   state.decoders.clear();
   state.audioPlayer.setEnabled(false);

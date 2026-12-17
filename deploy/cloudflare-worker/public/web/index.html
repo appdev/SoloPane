@@ -3,15 +3,15 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OpenUU Web — 浏览器直连远控与独立窗口</title>
+  <title>SoloPane Web — 浏览器直连远控与独立窗口</title>
   <meta name="theme-color" content="#0e0e10" />
   <meta name="color-scheme" content="dark" />
-  <meta name="description" content="OpenUU Web Client — zero-install browser remote control with WebRTC P2P direct upgrade, WebCodecs hardware decoding, and independent pop-out windows." />
-  <link rel="manifest" href="./manifest.webmanifest?v=0.13.0" />
+  <meta name="description" content="SoloPane Web Client — zero-install browser remote control with WebRTC P2P direct upgrade, WebCodecs hardware decoding, and independent pop-out windows." />
+  <link rel="manifest" href="./manifest.webmanifest?v=0.13.0-latency2" />
   <link rel="icon" href="/favicon.ico" sizes="48x48" />
   <link rel="icon" type="image/png" sizes="64x64" href="/favicon.png" />
   <link rel="apple-touch-icon" sizes="192x192" href="/assets/logo-192.png" />
-  <link rel="stylesheet" href="./styles.css?v=0.13.0" />
+  <link rel="stylesheet" href="./styles.css?v=0.13.0-latency2" />
 </head>
 <body>
   <!-- ======================================================================
@@ -20,8 +20,8 @@
   <header class="topbar">
     <div class="topbar-left">
       <a href="/web/" class="brand-link">
-        <img src="/assets/logo-192.png" alt="OpenUU" />
-        <span>OpenUU Web</span>
+        <img src="/assets/logo-192.png" alt="SoloPane" />
+        <span>SoloPane Web</span>
       </a>
       <span class="ver-badge-group">
         <span class="ver-num">v0.13.0</span>
@@ -118,7 +118,7 @@
       <div id="pwa-tip-bar" class="pwa-tip-bar" hidden>
         <span class="pwa-tip-text">
           <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="13" rx="2"/><path d="M8.5 20.5h7"/><path d="M12 8v6M9.5 11.5L12 14l2.5-2.5"/></svg>
-          <span data-i18n="pwaBannerTip">推荐：将 OpenUU Web 安装为 Chrome/Edge 应用，拆出的独立窗口将彻底隐藏地址栏！</span>
+          <span data-i18n="pwaBannerTip">推荐：将 SoloPane Web 安装为 Chrome/Edge 应用，拆出的独立窗口将彻底隐藏地址栏！</span>
         </span>
         <button type="button" id="btn-install-pwa-banner" class="btn btn-secondary btn-xs" data-i18n="installNow">一键安装</button>
       </div>
@@ -351,6 +351,6 @@
 
   <div id="toast-container" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=0.13.0"></script>
+  <script type="module" src="./app.js?v=0.13.0-latency2"></script>
 </body>
 </html>

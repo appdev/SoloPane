@@ -179,7 +179,9 @@ message ResizeWindowRequest {
 }
 
 message FocusWindowRequest {
-  uint32 window_id = 1;
+  uint32 window_id = 1; // Zero when no remote window has focus.
+  repeated uint32 occluded_window_ids = 2;
+  bool has_visibility_state = 3; // Full desktop snapshot, including explicit blur.
 }
 
 message RequestKeyframe {

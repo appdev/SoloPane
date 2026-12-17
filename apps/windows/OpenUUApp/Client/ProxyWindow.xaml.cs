@@ -96,6 +96,7 @@ public partial class ProxyWindow : Window
     private long _lastResizeSentMs;
     private long _lastUserResizeMs;
     private long _lastHoverSentMs;
+    private long _lastDragSentTicks;
     private CancellationTokenSource? _settleAspectCts;
     private DispatcherTimer? _hudIdleTimer;
     private VideoStreamTelemetry? _lastTelemetry;
@@ -118,6 +119,44 @@ public partial class ProxyWindow : Window
     public bool MapCtrlToMacCommand { get; set; } = true;
     public System.Windows.Size RemoteLogicalSize { get; private set; } = new(960, 640);
     public VideoStreamTelemetry? LatestTelemetry => _lastTelemetry;
+
+    public Action<uint, bool, bool, bool>? OnVisibilitySnapshot { get; set; }
+
+    // WPF does not raise IsVisibleChanged for an HWND covered by another application.
+    private bool CoveredByWindow()
+    {
+        if (_hwnd == IntPtr.Zero) return false;
+        if (Win32Interop.IsWindowCloaked(_hwnd)) return true;
+        var bounds = Win32Interop.GetVisibleWindowBounds(_hwnd);
+        if (bounds.Width <= 0 || bounds.Height <= 0) return false;
+        bool covered = false;
+        Win32Interop.EnumWindows((hwnd, _) =>
+        {
+            if (hwnd == _hwnd) return false;
+            if (!Win32Interop.IsWindowVisible(hwnd) || Win32Interop.IsIconic(hwnd) ||
+                Win32Interop.IsWindowCloaked(hwnd)) return true;
+            uint style = Win32Interop.GetWindowLong(hwnd, Win32Interop.GWL_EXSTYLE);
+            if ((style & (Win32Interop.WS_EX_TRANSPARENT | Win32Interop.WS_EX_LAYERED)) != 0) return true;
+            var other = Win32Interop.GetVisibleWindowBounds(hwnd);
+            covered = other.Left <= bounds.Left && other.Top <= bounds.Top &&
+                      other.Right >= bounds.Right && other.Bottom >= bounds.Bottom;
+            return !covered;
+        }, IntPtr.Zero);
+        return covered;
+    }
+
+    internal void ReportVisibility()
+    {
+        if (IsFloatingPopover || _currentWindowId == 0) return;
+        bool hidden = !IsVisible || WindowState == WindowState.Minimized || (!IsActive && CoveredByWindow());
+        OnVisibilitySnapshot?.Invoke(_currentWindowId, IsActive && !hidden, hidden, false);
+    }
+
+    private void RemoveVisibility()
+    {
+        if (!IsFloatingPopover && _currentWindowId != 0)
+            OnVisibilitySnapshot?.Invoke(_currentWindowId, false, false, true);
+    }
 
     public Action<uint>? OnWindowClosedByUser { get; set; }
     public Action? OnWindowMovedByUser { get; set; }
@@ -219,9 +258,14 @@ public partial class ProxyWindow : Window
                 RepositionDetachedBar();
             }
         };
-        Deactivated += (_, _) => ReleaseAllTrackedKeys();
+        Activated += (_, _) => ReportVisibility();
+        Deactivated += (_, _) => { ReleaseAllTrackedKeys(); ReportVisibility(); };
+        StateChanged += (_, _) => ReportVisibility();
+        IsVisibleChanged += (_, _) => ReportVisibility();
         Closing += (_, _) =>
         {
+            RemoveVisibility();
+            OnVisibilitySnapshot = null;
             RenderCapability.TierChanged -= _onRenderTierChanged;
             ReleaseAllTrackedKeys();
             if (_hwndSource != null)
@@ -516,7 +560,9 @@ public partial class ProxyWindow : Window
         if (_currentWindowId != windowId)
         {
             ReleaseAllTrackedKeys();
+            RemoveVisibility();
             _currentWindowId = windowId;
+            if (IsVisible) ReportVisibility();
         }
         bool isDesktop = windowId == MultiWindowCaptureManager.FullDesktopWindowId;
         bool showWinKeys = isDesktop && string.Equals(_remoteHostOs, "windows", StringComparison.OrdinalIgnoreCase);
@@ -915,6 +961,9 @@ public partial class ProxyWindow : Window
                 return;
             }
 
+            long dragTicks = Stopwatch.GetTimestamp();
+            if (dragTicks - _lastDragSentTicks < (Stopwatch.Frequency + 119) / 120) return;
+            _lastDragSentTicks = dragTicks;
             uint btn = e.RightButton == MouseButtonState.Pressed ? 1u : (e.MiddleButton == MouseButtonState.Pressed ? 2u : 0u);
             var (rx, ry) = MapRemotePoint(local);
             uint mods = KeyCodeMapper.BuildClientModifiers(Keyboard.Modifiers, MapCtrlToMacCommand);

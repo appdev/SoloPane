@@ -694,15 +694,20 @@ fn sim_burst_loss_isolates_pli_to_affected_window() {
     assert_eq!(sim.pli_sent.get(&2).copied().unwrap_or(0), 0, "win 2 must not trigger PLI");
 }
 
-/// Scenario 5: Large 165KB IDR at ~8Mbps BWE — verifies intact reassembly (reordering_size=1024)
+/// Scenario 5: Large 165KB IDR at ~8Mbps BWE — verifies intact reassembly (reordering_size=8)
 /// and measures the actual single-frame send span when TWCC estimate is genuinely ~8Mbps.
 #[test]
 fn sim_large_165kb_idr_delivers_intact_at_8mbps() {
     let mut sim = SimPair::new(10_000_000, 1_000_000, Duration::from_millis(10), true);
     let mut ts_us = 1_750_000_000_000u64;
     // Stream at 30fps on a 10 Mbps link until TWCC BWE settles near ~8 Mbps.
-    for i in 0..180u64 {
+    // Bounded probes need multiple recovery cycles after the initial overshoot.
+    for i in 0..600u64 {
         let target_kbps = sim.rtp_rate.current_total_kbps().unwrap_or(12_000);
+        if i >= 180 && target_kbps >= 5_000 && sim.bwe_estimates.last()
+            .is_some_and(|(_, bps)| (7_000_000..=9_000_000).contains(bps)) {
+            break;
+        }
         let bytes = ((target_kbps as usize) * 1000 / 8 / 30).max(4_000);
         sim.send_video(make_annexb_frame(VideoCodec::H264, i == 0, 1, ts_us, bytes));
         sim.advance(Duration::from_millis(33));
@@ -726,7 +731,7 @@ fn sim_large_165kb_idr_delivers_intact_at_8mbps() {
         .received_rtp_frames
         .iter()
         .find(|(_, f)| f.timestamp_us == idr_ts)
-        .expect("165KB IDR must reassemble intact (reordering_size=1024)");
+        .expect("165KB IDR must reassemble intact (reordering_size=8)");
     assert!(idr_received.1.payload.len() >= 164_000);
     assert!(sim.pli_sent.is_empty());
 
@@ -1013,7 +1018,7 @@ fn sim_pframe_only_window_promotes_to_rtp_cleanly() {
 /// must NOT cut to `MIN_KBPS` (1000 kbps) and `rtp_video_budget` must follow the BWE tier.
 #[test]
 fn sim_audio_only_sctp_bufferbloat_does_not_collapse_rtp_budget() {
-    let mut sim = SimPair::new(10_000_000, 1_000_000, Duration::from_millis(10), true);
+    let mut sim = SimPair::new(6_000_000, 1_000_000, Duration::from_millis(10), true);
     let mut ts_us = 1_750_000_000_000u64;
     let mut media_written: u64 = 0;
 
@@ -1031,7 +1036,8 @@ fn sim_audio_only_sctp_bufferbloat_does_not_collapse_rtp_budget() {
         } else {
             15_000
         };
-        let bytes = ((target_kbps as usize) * 1000 / 8 / 30).max(2_000);
+        // Exercise queue pressure with an actual IDR burst, independent of ALR padding.
+        let bytes = if i == 0 { 165_000 } else { ((target_kbps as usize) * 1000 / 8 / 30).max(2_000) };
         sim.send_video(make_annexb_frame(VideoCodec::H264, i == 0, 1, ts_us, bytes));
 
         // Send ~100 kbps audio over SCTP openuu-media (no DC video windows!) and feed dc_rate.

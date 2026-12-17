@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::os::unix::io::RawFd;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use gstreamer as gst;
@@ -21,7 +21,7 @@ use crate::host::platform::{
     HostWindowSnapshot, GNOME_BRIDGE_DBUS_IFACE, GNOME_BRIDGE_DBUS_NAME, GNOME_BRIDGE_DBUS_PATH,
 };
 use crate::media::video_encoder::{
-    apply_pipewire_params, is_annexb_keyframe, EncodedFrameCallback, PipeWireVideoEncoder,
+    apply_pipewire_params, is_annexb_keyframe, request_recovery, EncodedFrameCallback, PipeWireVideoEncoder,
     StreamEncodeParams,
 };
 use crate::models::{VIDEO_CODEC_H264, VIDEO_FLAG_KEYFRAME};
@@ -328,6 +328,7 @@ pub enum GnomeWindowStreamHandle {
         pipeline: gst::Pipeline,
         videocrop: gst::Element,
         params: Mutex<StreamEncodeParams>,
+        reported: Arc<AtomicU32>,
         stopped: Arc<AtomicBool>,
     },
 }
@@ -374,11 +375,11 @@ impl GnomeWindowStreamHandle {
 
         let desc = format!(
             "pipewiresrc fd={portal_fd} path={portal_node_id} do-timestamp=true keepalive-time=1000 ! \
-             videorate name=pace drop-only=true max-rate={} ! \
+             valve name=visibility ! videorate name=pace drop-only=true max-rate={} ! \
              videocrop name=crop left={left} right={right} top={top} bottom={bottom} ! \
              videoscale ! videoconvert ! capsfilter name=scaled caps=\"video/x-raw,format=I420,width={},height={}\" ! \
              {enc_elem} ! h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au ! \
-             appsink name=sink sync=false max-buffers=4 drop=true emit-signals=true",
+             appsink name=sink sync=false max-buffers=4 drop=false emit-signals=true",
             params.fps, params.enc_w, params.enc_h
         );
 
@@ -396,8 +397,9 @@ impl GnomeWindowStreamHandle {
 
         let stopped = Arc::new(AtomicBool::new(false));
         let stop_cb = stopped.clone();
-        let rep_w = params.reported_w;
-        let rep_h = params.reported_h;
+        // Publish both dimensions together so a resize cannot tear a frame's metadata.
+        let reported = Arc::new(AtomicU32::new((u32::from(params.reported_w) << 16) | u32::from(params.reported_h)));
+        let size = reported.clone();
 
         appsink.set_callbacks(
             gst_app::AppSinkCallbacks::builder()
@@ -417,7 +419,15 @@ impl GnomeWindowStreamHandle {
                             .duration_since(std::time::UNIX_EPOCH)
                             .map(|d| d.as_micros() as u64)
                             .unwrap_or(0);
-                        on_encoded(VIDEO_CODEC_H264, flags, window_id, ts, rep_w, rep_h, data);
+                        if is_delta && !kf && buffer.flags().contains(gst::BufferFlags::DISCONT) {
+                            request_recovery(sink);
+                            return Ok(gst::FlowSuccess::Ok);
+                        }
+                        let dims = size.load(Ordering::Relaxed);
+                        let (rep_w, rep_h) = ((dims >> 16) as u16, dims as u16);
+                        if !on_encoded(VIDEO_CODEC_H264, flags, window_id, ts, rep_w, rep_h, data) {
+                            request_recovery(sink);
+                        }
                     }
                     Ok(gst::FlowSuccess::Ok)
                 })
@@ -432,6 +442,7 @@ impl GnomeWindowStreamHandle {
             pipeline,
             videocrop,
             params: Mutex::new(params),
+            reported,
             stopped,
         })
     }
@@ -446,12 +457,24 @@ impl GnomeWindowStreamHandle {
         }
     }
 
+    pub fn set_paused(&self, paused: bool) {
+        match self {
+            Self::MutterDirect { encoder, .. } => encoder.set_paused(paused),
+            Self::PortalCropped { pipeline, .. } => {
+                if let Some(valve) = pipeline.by_name("visibility") {
+                    valve.set_property("drop", paused);
+                }
+            }
+        }
+    }
+
     pub fn apply_params(&self, next: StreamEncodeParams) {
         match self {
             Self::MutterDirect { encoder, .. } => encoder.apply_params(next),
             Self::PortalCropped {
-                pipeline, params, ..
+                pipeline, params, reported, ..
             } => {
+                reported.store((u32::from(next.reported_w) << 16) | u32::from(next.reported_h), Ordering::Relaxed);
                 apply_pipewire_params(pipeline, params, next);
             }
         }

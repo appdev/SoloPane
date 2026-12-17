@@ -65,6 +65,8 @@ pub struct SessionWindowController {
     status_banner: gtk4::Label,
     unlock_retry_btn: gtk4::Button,
     proxy_windows: RefCell<HashMap<u32, ActiveProxyWindow>>,
+    last_visibility: RefCell<Option<(u32, Vec<u32>)>>,
+    visibility_path: RefCell<(String, String)>,
     cached_apps: RefCell<Vec<RemoteAppSummary>>,
     link_badge_text: RefCell<String>,
 }
@@ -77,7 +79,7 @@ impl SessionWindowController {
     ) -> Rc<Self> {
         let library_win = gtk4::Window::builder()
             .application(app)
-            .title(format!("OpenUU — {}", session.target()))
+            .title(format!("SoloPane — {}", session.target()))
             .default_width(680)
             .default_height(560)
             .build();
@@ -152,6 +154,8 @@ impl SessionWindowController {
             status_banner,
             unlock_retry_btn,
             proxy_windows: RefCell::new(HashMap::new()),
+            last_visibility: RefCell::new(None),
+            visibility_path: RefCell::default(),
             cached_apps: RefCell::new(Vec::new()),
             link_badge_text: RefCell::new("LAN".to_string()),
         });
@@ -165,6 +169,10 @@ impl SessionWindowController {
         {
             let c = ctrl.clone();
             full_desktop_btn.connect_clicked(move |_| {
+                if let Some(existing) = c.proxy_windows.borrow().get(&FULL_DESKTOP_WINDOW_ID) {
+                    existing.gtk_win.present();
+                    return;
+                }
                 c.session.start_full_desktop();
                 c.ensure_proxy_window(
                     FULL_DESKTOP_WINDOW_ID,
@@ -243,6 +251,7 @@ impl SessionWindowController {
             }
             SessionUiEvent::TopologyUpdated(items) => {
                 self.reconcile_topology(&items);
+                self.queue_visibility();
             }
             SessionUiEvent::VideoWindowDiscovered(wid) => {
                 if !self.proxy_windows.borrow().contains_key(&wid) {
@@ -264,10 +273,18 @@ impl SessionWindowController {
             }
             SessionUiEvent::LinkQuality {
                 link_mode,
+                link_transport,
                 rtt_ms,
                 physical_lan,
                 ..
             } => {
+                let path = (link_mode.clone(), link_transport);
+                if *self.visibility_path.borrow() != path {
+                    *self.visibility_path.borrow_mut() = path;
+                    if self.last_visibility.borrow().is_some() {
+                        self.report_visibility(true);
+                    }
+                }
                 let tag = if physical_lan {
                     "LAN"
                 } else {
@@ -517,7 +534,7 @@ impl SessionWindowController {
                 self.ensure_proxy_window(
                     item.window_id,
                     if item.title.is_empty() {
-                        "OpenUU Remote Window"
+                        "SoloPane Remote Window"
                     } else {
                         &item.title
                     },
@@ -526,7 +543,7 @@ impl SessionWindowController {
                 );
                 if let Some(pw) = self.proxy_windows.borrow().get(&item.window_id) {
                     if !item.title.is_empty() {
-                        pw.gtk_win.set_title(Some(&format!("{} — OpenUU", item.title)));
+                        pw.gtk_win.set_title(Some(&format!("{} — SoloPane", item.title)));
                     }
                     if item.width >= 64.0 && item.height >= 48.0 {
                         let prev = pw.logical_size.get();
@@ -618,15 +635,77 @@ impl SessionWindowController {
         }
     }
 
+    fn queue_visibility(self: &Rc<Self>) {
+        // Signals can fire synchronously during present/close while proxy_windows is borrowed.
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            if let Some(c) = weak.upgrade() {
+                c.report_visibility(false);
+            }
+        });
+    }
+
+    fn report_visibility(&self, force: bool) {
+        if !self.session.is_connected() {
+            return;
+        }
+        if self.proxy_windows.borrow().is_empty() && self.last_visibility.borrow().is_none() {
+            return;
+        }
+        let previous = self
+            .last_visibility
+            .borrow()
+            .as_ref()
+            .map_or(0, |last| last.0);
+        let mut focus = 0;
+        let mut hidden = Vec::new();
+        let topology = self.session.topology();
+        for (&id, pw) in self.proxy_windows.borrow().iter() {
+            if topology
+                .iter()
+                .any(|item| item.window_id == id && item.kind == 2)
+            {
+                continue;
+            }
+            let suspended = pw
+                .gtk_win
+                .surface()
+                .and_then(|s| s.dynamic_cast::<gdk::Toplevel>().ok())
+                .is_some_and(|t| {
+                    t.state()
+                        .intersects(gdk::ToplevelState::MINIMIZED | gdk::ToplevelState::SUSPENDED)
+                });
+            if !pw.gtk_win.is_visible() || suspended {
+                hidden.push(id);
+            } else if pw.gtk_win.is_active() || (focus == 0 && id == previous) {
+                // An active remote window always wins over the last visible one.
+                focus = id;
+            }
+        }
+        hidden.sort_unstable();
+        let snapshot = (focus, hidden);
+        if !force && self.last_visibility.borrow().as_ref() == Some(&snapshot) {
+            return;
+        }
+        if self
+            .session
+            .bridge()
+            .send_focus_window(focus, &snapshot.1, true)
+            == 0
+        {
+            *self.last_visibility.borrow_mut() = Some(snapshot);
+        }
+    }
+
     fn ensure_proxy_window(self: &Rc<Self>, window_id: u32, title: &str, init_w: f32, init_h: f32) {
-        if let Some(existing) = self.proxy_windows.borrow().get(&window_id) {
-            existing.gtk_win.present();
+        if self.proxy_windows.borrow().contains_key(&window_id) {
+            // Topology refreshes must not raise or unminimize an existing window.
             return;
         }
 
         let gtk_win = gtk4::Window::builder()
             .application(&self.app)
-            .title(format!("{title} — OpenUU"))
+            .title(format!("{title} — SoloPane"))
             .default_width(init_w.round().clamp(360.0, 1920.0) as i32)
             .default_height(init_h.round().clamp(260.0, 1200.0) as i32)
             .build();
@@ -890,6 +969,7 @@ impl SessionWindowController {
                     removed.im_ctx.focus_out();
                     removed.im_ctx.set_client_widget(None::<&gtk4::Widget>);
                 }
+                c.queue_visibility();
                 c.session.stop_window(window_id);
                 glib::Propagation::Proceed
             });
@@ -916,7 +996,25 @@ impl SessionWindowController {
             },
         );
 
+        let weak = Rc::downgrade(self);
+        let changed = move |_: &gtk4::Window| {
+            if let Some(c) = weak.upgrade() {
+                c.queue_visibility();
+            }
+        };
+        gtk_win.connect_is_active_notify(changed.clone());
+        gtk_win.connect_show(changed.clone());
+        gtk_win.connect_hide(changed);
         gtk_win.present();
+        if let Some(top) = gtk_win.surface().and_then(|s| s.dynamic_cast::<gdk::Toplevel>().ok()) {
+            let weak = Rc::downgrade(self);
+            top.connect_state_notify(move |_| {
+                if let Some(c) = weak.upgrade() {
+                    c.queue_visibility();
+                }
+            });
+        }
+        self.queue_visibility();
         overlay.grab_focus();
     }
 
@@ -1298,6 +1396,7 @@ impl SessionWindowController {
     }
 
     fn shutdown_proxy_windows(&self, flush_held_keys: bool) {
+        self.last_visibility.borrow_mut().take();
         let drained: Vec<ActiveProxyWindow> = self
             .proxy_windows
             .borrow_mut()

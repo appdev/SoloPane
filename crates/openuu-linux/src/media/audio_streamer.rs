@@ -272,7 +272,7 @@ fn capture_audio_loop(
     };
     let Ok(pulse) = PulseSimple::new(
         None,
-        "OpenUU Host",
+        "SoloPane Host",
         PulseDirection::Record,
         monitor_source.as_deref(),
         "System Audio Loopback",

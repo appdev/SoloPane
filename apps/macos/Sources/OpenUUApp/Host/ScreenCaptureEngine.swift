@@ -5,6 +5,8 @@ import Foundation
 @preconcurrency import ScreenCaptureKit
 import VideoToolbox
 
+enum WindowStreamActivityState: Sendable { case active, background, paused }
+
 extension StreamNetworkTier {
     var prefersHEVC: Bool {
         self != .lan
@@ -130,7 +132,7 @@ struct RelayResizePolicy {
         }
         pending = budget
         return RelayStreamBudget(maxLongEdge: previous.maxLongEdge,
-                                 maxFPS: budget.maxFPS, maxBitrateKbps: budget.maxBitrateKbps)
+                                 maxFPS: budget.maxFPS, maxBitrateKbps: budget.maxBitrateKbps, cc: budget.cc)
     }
 
     mutating func finish() -> RelayStreamBudget? {
@@ -318,7 +320,9 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     private var currentFPS: Int = 60
     private var lastTrackedSize: CGSize = .zero
     private(set) var isFloatingPopover: Bool = false
-    private var streamPaused: Bool = false
+    private var mobilePaused = false
+    private var desktopActivityState: WindowStreamActivityState = .active
+    private var streamPaused: Bool { mobilePaused || desktopActivityState == .paused }
     private var isNativeMenuPopover: Bool = false
     private var hasDetectedAlphaTrim: Bool = false
     var captureScaleFactor: CGFloat = 2.0
@@ -400,7 +404,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         )
     }
     private var pixelCropRect: (x: Int, y: Int, w: Int, h: Int)?
-    private var croppedPixelBuffer: CVPixelBuffer?
+    private var cropPool: CVPixelBufferPool?
+    private var cropSize = CGSize.zero
     private var lastEncodedPixelBuffer: CVPixelBuffer?
     private var lastEncodedPTS: CMTime = .invalid
     private var encodedFrameCount: UInt64 = 0
@@ -532,8 +537,9 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 targetMaxPx = max(targetMaxPx, networkTier == .lan ? 3200.0 : 2560.0)
             case .locked:
                 // Fix the scale for this source across path, RTT and budget changes.
-                // The client can still impose a smaller decoder limit.
-                targetMaxPx = 2560
+                // Allow up to 4K native pixels (3840) so Retina windows encode 1:1 without
+                // fractional downscale + upscale blur. The client can still impose a smaller decoder limit.
+                targetMaxPx = 3840
             case .balanced:
                 targetMaxPx = min(targetMaxPx, 1920.0)
             case .smooth:
@@ -588,6 +594,11 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     }
 
     func effectiveTargetFPS(baseFPS: Int, encodedPixels: Int) -> Int {
+        let normal = normalTargetFPS(baseFPS: baseFPS, encodedPixels: encodedPixels)
+        return desktopActivityState == .background ? min(normal, 5) : normal
+    }
+
+    private func normalTargetFPS(baseFPS: Int, encodedPixels: Int) -> Int {
         var tierCap: Int
         switch networkTier {
         case .lan:
@@ -618,15 +629,21 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         if clientQuality.mode == .locked {
             if clientQuality.maxFPS > 0 { tierCap = min(tierCap, clientQuality.maxFPS) }
             if let budget = activeTransportBudget, !budget.cc { tierCap = min(tierCap, budget.maxFPS) }
-            // A cc=true congestion-control budget never trades away FPS; keep smooth cadence and
-            // let the encoder adapt quantization instead of locking to 8-12 fps.
-            let allowFPSDrop = activeTransportBudget?.cc != true
-            if allowFPSDrop && !isFloatingPopover && networkTier != .lan && encodedPixels > 0 {
+            if !isFloatingPopover && networkTier != .lan && encodedPixels > 0 {
                 // Estimate the cadence from the available bits per frame, never
                 // feeding the reduced cadence back into the bitrate calculation.
-                let bps = targetBitrate(pixels: encodedPixels, fps: tierCap)
-                let detailFPS = Int(Double(bps) / (Double(encodedPixels) * 0.08))
-                tierCap = min(tierCap, detailFPS)
+                if let budget = activeTransportBudget, budget.cc {
+                    // Under cc=true direct budgets, allow locked quality to trade down FPS to preserve
+                    // native-resolution detail, but keep a 20 fps floor to avoid 8-12 fps stalls.
+                    let clientCap = clientQuality.maxBitrateKbps > 0 ? clientQuality.maxBitrateKbps * 1_000 : Int.max
+                    let availBps = min(budget.maxBitrateKbps * 1_000, clientCap)
+                    let detailFPS = Int(Double(availBps) / (Double(encodedPixels) * 0.08))
+                    tierCap = min(tierCap, max(20, detailFPS))
+                } else {
+                    let bps = targetBitrate(pixels: encodedPixels, fps: tierCap)
+                    let detailFPS = Int(Double(bps) / (Double(encodedPixels) * 0.08))
+                    tierCap = min(tierCap, detailFPS)
+                }
             }
             return max(1, tierCap)
         }
@@ -683,7 +700,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     }
 
     func idleRefinementDelay(frameInterval: TimeInterval) -> TimeInterval? {
-        guard !isFloatingPopover else { return nil }
+        guard congestionLevel == 0 else { return nil }
+        guard desktopActivityState == .active, !mobilePaused, !isFloatingPopover else { return nil }
         if clientQuality.mode == .high, let bps = originalRelayBitrate, bps >= 1_100_000 {
             // At 6 fps the next capture is already 167 ms away. Allow for
             // scheduling jitter so a moving desktop does not get duplicate frames.
@@ -716,7 +734,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         self.isNativeMenuPopover = self.isFloatingPopover && (window.windowLayer >= 100)
         self.hasDetectedAlphaTrim = isNativeMenuPopover
         self.pixelCropRect = nil
-        self.croppedPixelBuffer = nil
+        self.cropPool = nil
         self.lastEncodedPixelBuffer = nil
         self.lastEncodedPTS = .invalid
         self.encodedFrameCount = 0
@@ -750,7 +768,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             : kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
         Self.applyCanonicalSRGBStreamConfig(config, isBGRA: useBGRA)
         config.showsCursor = false
-        config.queueDepth = 6
+        config.queueDepth = 3
         config.scalesToFit = true
         if #available(macOS 14.0, *) {
             // Always force `.best` so ScreenCaptureKit samples from the crisp 2x Retina backing store instead of
@@ -873,7 +891,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         self.isNativeMenuPopover = false
         self.hasDetectedAlphaTrim = false
         self.pixelCropRect = nil
-        self.croppedPixelBuffer = nil
+        self.cropPool = nil
         self.lastEncodedPixelBuffer = nil
         self.lastEncodedPTS = .invalid
         self.encodedFrameCount = 0
@@ -902,7 +920,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
         Self.applyCanonicalSRGBStreamConfig(config, isBGRA: false)
         config.showsCursor = false
-        config.queueDepth = 6
+        config.queueDepth = 3
         config.scalesToFit = true
         if #available(macOS 14.0, *) {
             config.captureResolution = .best
@@ -1021,7 +1039,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         }
         if isFloatingPopover {
             self.pixelCropRect = nil
-            self.croppedPixelBuffer = nil
+            self.cropPool = nil
             self.hasDetectedAlphaTrim = isNativeMenuPopover
         }
         self.expectedCaptureWidth = encW
@@ -1327,6 +1345,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         let targetBitrate = computeTargetBitrate(width: width, height: height, fps: fps)
         let burstMultiplier: Double = if networkTier == .wanRelay {
             1.15
+        } else if networkTier == .wanDirect && activeTransportBudget?.cc == true {
+            1.3
         } else {
             1.6
         }
@@ -1371,7 +1391,10 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     }
 
     func computeTargetBitrate(width: Int32, height: Int32, fps: Int) -> Int {
-        targetBitrate(pixels: Int(width) * Int(height), fps: fps)
+        let pixels = Int(width) * Int(height)
+        guard desktopActivityState == .background else { return targetBitrate(pixels: pixels, fps: fps) }
+        let normal = targetBitrate(pixels: pixels, fps: normalTargetFPS(baseFPS: currentFPS, encodedPixels: pixels))
+        return min(normal, max(activeTransportBudget == nil ? 200_000 : 1, normal * 3 / 10))
     }
 
     private func targetBitrate(pixels: Int, fps: Int) -> Int {
@@ -1407,13 +1430,21 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 bps = min(bps, 1_800_000)
             }
         case .high, .locked:
-            let hiTarget = Int(Double(pixels) * (networkTier == .lan ? 4.2 : 2.3) * fpsFactor)
-            let hiCap = switch networkTier {
-            case .lan: 16_000_000
-            case .wanDirect: 10_000_000
-            case .wanRelay: usesOriginalRelayRamp ? 4_900_000 : 9_500_000
+            if networkTier == .wanDirect && activeTransportBudget?.cc == true {
+                // On cc=true direct links, treat the transport budget as a ceiling rather than a target.
+                // A ~1.0 bit/pixel motion target keeps per-frame sizes compact and pacing smooth, while
+                // post-motion idle refinement converges static text to crisp native quality.
+                let ccTarget = max(1_000_000, Int(Double(pixels) * 1.0 * fpsFactor))
+                bps = min(10_000_000, ccTarget)
+            } else {
+                let hiTarget = Int(Double(pixels) * (networkTier == .lan ? 4.2 : 2.3) * fpsFactor)
+                let hiCap = switch networkTier {
+                case .lan: 16_000_000
+                case .wanDirect: 10_000_000
+                case .wanRelay: usesOriginalRelayRamp ? 4_900_000 : 9_500_000
+                }
+                bps = min(hiCap, max(bps, hiTarget))
             }
-            bps = min(hiCap, max(bps, hiTarget))
         case .balanced:
             let bal = max(1_200_000, Int(Double(pixels) * 1.85 * fpsFactor))
             bps = min(bps, min(3_600_000, bal))
@@ -1512,15 +1543,40 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         captureQueue.async { [weak self] in
             guard let self else { return }
             let wasPaused = self.streamPaused
-            self.streamPaused = paused
-            if paused {
-                self.idleRefineWorkItem?.cancel()
-                self.idleRefineWorkItem = nil
-                self.idleRefinement.reset()
-            } else if wasPaused {
-                self.requestKeyframeOnQueue()
-            }
+            self.mobilePaused = paused
+            self.updatePauseState(wasPaused)
         }
+    }
+
+    func setDesktopActivity(_ activity: WindowStreamActivityState) {
+        captureQueue.async { [weak self] in self?.applyDesktopActivity(activity) }
+    }
+
+    // Capture queue only. Change pacing in place, even during a pending resolution upgrade.
+    func applyDesktopActivity(_ activity: WindowStreamActivityState) {
+        guard !isFloatingPopover, desktopActivityState != activity else { return }
+        let wasPaused = streamPaused
+        desktopActivityState = activity
+        // A static window may change while paused. Resume from a fresh sample or on-demand screenshot.
+        if activity == .paused { lastEncodedPixelBuffer = nil }
+        if activity != .paused, let cfg = currentConfig, let stream {
+            let fps = effectiveTargetFPS(baseFPS: currentFPS, encodedPixels: expectedCaptureWidth * expectedCaptureHeight)
+            cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
+            if let session = compressionSession, activeEncoderWidth > 0, activeEncoderHeight > 0 {
+                applyDynamicBitrateProperties(session: session, width: activeEncoderWidth, height: activeEncoderHeight, fps: fps)
+            }
+            applyStreamConfiguration(stream, cfg)
+        }
+        updatePauseState(wasPaused, urgent: true)
+    }
+
+    private func updatePauseState(_ wasPaused: Bool, urgent: Bool = false) {
+        if streamPaused || desktopActivityState == .background {
+            idleRefineWorkItem?.cancel()
+            idleRefineWorkItem = nil
+            idleRefinement.reset()
+        }
+        if wasPaused && !streamPaused { requestKeyframeOnQueue(urgent: urgent) }
     }
 
     func requestKeyframe() {
@@ -1555,9 +1611,10 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             self.forceNextKeyframe = false
             let baseSec = (self.lastEncodedPTS.isValid && self.lastEncodedPTS.timescale > 0)
                 ? self.lastEncodedPTS.seconds
-                : CFAbsoluteTimeGetCurrent()
+                : CMClockGetTime(CMClockGetHostTimeClock()).seconds
             let nextPTS = CMTime(seconds: baseSec + 0.002, preferredTimescale: 1_000_000)
             self.lastEncodedPTS = nextPTS
+            recordCaptureTimestamp(for: nextPTS, epochUS: nextMonotonicEpochUS())
             let props = [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary
             self.encodeFrame(
                 session: session,
@@ -1608,7 +1665,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             self.idleRefineWorkItem = nil
             self.idleRefinement.reset()
             self.lastEncodedPixelBuffer = nil
-            self.croppedPixelBuffer = nil
+            self.cropPool = nil
             self.invalidateAllEncoders()
             return cur
         }
@@ -2004,24 +2061,20 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         let srcH = CVPixelBufferGetHeight(src)
         guard crop.x + crop.w <= srcW, crop.y + crop.h <= srcH else { return nil }
 
-        if croppedPixelBuffer == nil ||
-            CVPixelBufferGetWidth(croppedPixelBuffer!) != crop.w ||
-            CVPixelBufferGetHeight(croppedPixelBuffer!) != crop.h {
-            var newBuf: CVPixelBuffer?
+        let size = CGSize(width: crop.w, height: crop.h)
+        if cropPool == nil || cropSize != size {
             let attrs: [CFString: Any] = [
+                kCVPixelBufferWidthKey: crop.w, kCVPixelBufferHeightKey: crop.h,
+                kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
                 kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary
             ]
-            CVPixelBufferCreate(
-                kCFAllocatorDefault,
-                crop.w,
-                crop.h,
-                kCVPixelFormatType_32BGRA,
-                attrs as CFDictionary,
-                &newBuf
-            )
-            croppedPixelBuffer = newBuf
+            guard CVPixelBufferPoolCreate(nil, nil, attrs as CFDictionary, &cropPool) == kCVReturnSuccess else { return nil }
+            cropSize = size
         }
-        guard let dst = croppedPixelBuffer else { return nil }
+        var buffer: CVPixelBuffer?
+        guard let cropPool,
+              CVPixelBufferPoolCreatePixelBuffer(nil, cropPool, &buffer) == kCVReturnSuccess,
+              let dst = buffer else { return nil }
 
         CVPixelBufferLockBaseAddress(src, .readOnly)
         CVPixelBufferLockBaseAddress(dst, [])
@@ -2082,7 +2135,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     }
 
     private func handleEncodedSampleBuffer(_ sampleBuffer: CMSampleBuffer, refinementSequence: UInt64? = nil) {
-        guard let dataBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
+        guard !streamPaused, let dataBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
 
         var isKeyframe = false
         if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[CFString: Any]],

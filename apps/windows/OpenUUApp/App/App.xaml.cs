@@ -91,8 +91,8 @@ public partial class OpenUUApplication : System.Windows.Application
                 try
                 {
                     System.Windows.MessageBox.Show(
-                        $"OpenUU 启动失败：{ex.Message}\n\n日志文件：{OpenUULogger.Shared.LogFilePath}",
-                        "OpenUU",
+                        $"串门 启动失败：{ex.Message}\n\n日志文件：{OpenUULogger.Shared.LogFilePath}",
+                        L10n.T("brand.name"),
                         System.Windows.MessageBoxButton.OK,
                         System.Windows.MessageBoxImage.Error
                     );

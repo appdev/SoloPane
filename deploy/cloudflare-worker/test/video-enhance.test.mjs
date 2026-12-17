@@ -3,11 +3,41 @@ import assert from "node:assert/strict";
 import {
   CAS_PEAK,
   ENHANCE_LEVELS,
+  coalesceMoves,
+  displaySize,
   computeRenderPlan,
   fitDeviceSize,
   normalizeEnhanceLevel,
   paintVideoSource,
 } from "../public/web/enhance.js";
+
+test("pointer edges flush only the latest pending move", () => {
+  const element = new EventTarget();
+  element.isConnected = true;
+  const seen = [];
+  coalesceMoves(element, (event) => seen.push(event));
+  const latest = new Event("pointermove");
+  element.dispatchEvent(new Event("pointermove"));
+  element.dispatchEvent(latest);
+  element.dispatchEvent(new Event("pointerdown"));
+  element.dispatchEvent(new Event("pointerup"));
+  assert.deepEqual(seen, [latest]);
+});
+
+test("display size is cached and updates after resize", (t) => {
+  let resize;
+  let reads = 0;
+  globalThis.ResizeObserver = class {
+    constructor(callback) { resize = callback; }
+    observe() {}
+  };
+  t.after(() => { delete globalThis.ResizeObserver; });
+  const canvas = { getBoundingClientRect() { reads++; return { width: 100 }; } };
+  assert.equal(displaySize(canvas).width, 100);
+  resize([{ contentRect: { width: 120 } }]);
+  assert.equal(displaySize(canvas).width, 120);
+  assert.equal(reads, 1);
+});
 
 test("normalizeEnhanceLevel accepts valid modes and defaults to medium", () => {
   for (const lvl of ENHANCE_LEVELS) {

@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">OpenUU</string>
-    <string name="accessibility_service_label">Serviço de Toque Remoto OpenUU</string>
-    <string name="accessibility_service_description">Usado pelo OpenUU Android Host para executar toques, gestos e navegação na tela a partir de um controlador remoto autorizado.</string>
+    <string name="app_name">SoloPane</string>
+    <string name="accessibility_service_label">Serviço de Toque Remoto SoloPane</string>
+    <string name="accessibility_service_description">Usado pelo SoloPane Android Host para executar toques, gestos e navegação na tela a partir de um controlador remoto autorizado.</string>
 </resources>

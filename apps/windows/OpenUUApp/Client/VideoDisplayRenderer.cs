@@ -243,7 +243,7 @@ public sealed class VideoDisplayRenderer : IDisposable
 
     public VideoDisplayRenderer()
     {
-        _channel = Channel.CreateBounded<EncodedVideoPacket>(new BoundedChannelOptions(96)
+        _channel = Channel.CreateBounded<EncodedVideoPacket>(new BoundedChannelOptions(16)
         {
             FullMode = BoundedChannelFullMode.Wait,
             SingleReader = true,
@@ -263,11 +263,27 @@ public sealed class VideoDisplayRenderer : IDisposable
 
     public void SetWanJitterMode(bool enabled) => _isWanMode = enabled;
 
+    private readonly object _enqueueLock = new();
+    private bool _awaitingKeyframe;
+    private long _lastBacklogRequestMs = -600;
+
     public void Enqueue(EncodedVideoPacket packet)
     {
         if (_disposed) return;
         packet.ArrivalUnixUs = (DateTime.UtcNow.Ticks - DateTime.UnixEpoch.Ticks) / 10;
-        _channel.Writer.TryWrite(packet);
+        lock (_enqueueLock)
+        {
+            bool key = (packet.Flags & 1) != 0;
+            if (key || !_awaitingKeyframe)
+            {
+                _awaitingKeyframe = !_channel.Writer.TryWrite(packet);
+                if (!_awaitingKeyframe && (key || _channel.Reader.Count <= 5)) return;
+            }
+            long now = Environment.TickCount64;
+            if (now - _lastBacklogRequestMs < 600) return;
+            _lastBacklogRequestMs = now;
+        }
+        OnRequestKeyframe?.Invoke(packet.WindowId);
     }
 
     public void Dispose()

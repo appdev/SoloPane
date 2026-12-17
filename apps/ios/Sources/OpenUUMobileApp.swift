@@ -6,7 +6,7 @@ import UIKit
 enum MobileAppVersion {
     static var display: String {
         guard let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String else {
-            return "OpenUU"
+            return "SoloPane"
         }
         return "v\(version)"
     }

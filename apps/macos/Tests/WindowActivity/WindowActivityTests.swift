@@ -1,0 +1,93 @@
+import XCTest
+@testable import OpenUUApp
+
+final class WindowActivityTests: XCTestCase {
+    func testVisibleFocusSurvivesLocalBlurUntilHiddenClosedOrReplaced() {
+        var state = RemoteWindowVisibility()
+        state.update(id: 1, focused: true, hidden: false)
+        let visible = state
+        state.update(id: 1, focused: false, hidden: false)
+        XCTAssertEqual(state, visible)
+        state.update(id: 2, focused: true, hidden: false)
+        state.update(id: 1, focused: false, hidden: false, closed: true)
+        XCTAssertEqual(state.focusedID, 2)
+
+        state.update(id: 2, focused: false, hidden: true)
+        XCTAssertEqual(state.focusedID, 0)
+        XCTAssertEqual(state.occluded, [2])
+        state.update(id: 2, focused: false, hidden: false, closed: true)
+        XCTAssertEqual(state, RemoteWindowVisibility())
+
+        state.update(id: 3, focused: true, hidden: false)
+        state.update(id: 3, focused: false, hidden: false, closed: true)
+        XCTAssertEqual(state.focusedID, 0)
+        state.update(id: 4, focused: true, hidden: false)
+        XCTAssertEqual(state.focusedID, 4)
+    }
+
+    func testGraceAndGate() {
+        var policy = DesktopWindowActivity()
+        func check(_ t: Double, ids: Set<UInt32> = [1, 2], mobile: Bool = false) -> WindowStreamActivityState {
+            var popovers = Dictionary(uniqueKeysWithValues: ids.map { ($0, false) })
+            popovers[3] = true
+            _ = policy.evaluate(popovers: popovers, mobile: mobile, now: t)
+            return policy.states[2] ?? .active
+        }
+        XCTAssertEqual(check(0), .active)
+        policy.focused = 1
+        XCTAssertEqual(check(1, ids: [2]), .active)
+        XCTAssertEqual(check(2), .active)
+        XCTAssertEqual(check(3.49), .active)
+        XCTAssertEqual(check(3.5), .background)
+        XCTAssertNil(policy.states[3])
+        policy.occluded = [2]
+        XCTAssertEqual(check(4), .background)
+        XCTAssertEqual(check(4.5), .paused)
+        policy.occluded = []
+        XCTAssertEqual(check(5), .active)
+        XCTAssertEqual(check(7), .background)
+        policy.focused = 2
+        XCTAssertEqual(check(7), .active)
+        policy.focused = 0
+        policy.occluded = [2]
+        XCTAssertEqual(check(8), .active)
+        XCTAssertEqual(check(9), .paused)
+        XCTAssertEqual(check(9, ids: [2]), .active)
+        XCTAssertEqual(check(10), .active)
+        XCTAssertEqual(check(11), .paused)
+        XCTAssertEqual(check(11, mobile: true), .active)
+    }
+
+    func testInputAndScroll() {
+        var policy = DesktopWindowActivity()
+        policy.focused = 1
+        policy.occluded = [2]
+        func check(_ t: Double) -> WindowStreamActivityState {
+            _ = policy.evaluate(popovers: [1: false, 2: false], mobile: false, now: t)
+            return policy.states[2] ?? .active
+        }
+        XCTAssertEqual(check(0), .active)
+        XCTAssertEqual(check(1), .paused)
+        policy.input(2, scroll: true, now: 1)
+        XCTAssertEqual(check(1), .active)
+        XCTAssertEqual(check(2.99), .active)
+        XCTAssertEqual(check(3), .paused)
+        policy.input(2, scroll: false, now: 3)
+        XCTAssertEqual(check(3), .active)
+        XCTAssertEqual(check(8), .active)
+    }
+
+    func testBackgroundKeepsDimensions() {
+        let engine = ScreenCaptureEngine()
+        let size = CGSize(width: 1280, height: 720)
+        let dims = engine.effectiveEncodeDimensions(for: size)
+        let normal = engine.computeTargetBitrate(width: 1280, height: 720, fps: 60)
+        engine.applyDesktopActivity(.background)
+        XCTAssertEqual(engine.effectiveTargetFPS(baseFPS: 60, encodedPixels: 1280 * 720), 5)
+        XCTAssertEqual(engine.computeTargetBitrate(width: 1280, height: 720, fps: 5), normal * 3 / 10)
+        XCTAssertTrue(dims == engine.effectiveEncodeDimensions(for: size))
+        XCTAssertNil(engine.idleRefinementDelay(frameInterval: 0.2))
+        engine.applyDesktopActivity(.active)
+        XCTAssertEqual(engine.effectiveTargetFPS(baseFPS: 60, encodedPixels: 1280 * 720), 60)
+    }
+}

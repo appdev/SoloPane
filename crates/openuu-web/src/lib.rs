@@ -44,6 +44,7 @@ const MAX_CONTROL_FRAME_LEN: usize = 16 * 1024 * 1024;
 const MAX_VIDEO_FRAME_LEN: usize = 16 * 1024 * 1024;
 const MAX_AUDIO_FRAME_LEN: usize = 65_535;
 const VIDEO_HEADER_LEN: usize = 23;
+const VIDEO_FLAG_KEYFRAME: u8 = 0x01;
 const AUDIO_HEADER_LEN: usize = 18;
 
 const STREAM_VIDEO: u8 = 0x01;
@@ -164,6 +165,10 @@ enum OutgoingControlCmd {
     },
     FocusWindow {
         window_id: u32,
+        #[serde(default)]
+        occluded_window_ids: Vec<u32>,
+        #[serde(default)]
+        has_visibility_state: bool,
     },
     RequestKeyframe {
         window_id: u32,
@@ -335,8 +340,10 @@ fn cmd_json_to_envelope(cmd_json: &str) -> Result<pb::ControlEnvelope, String> {
             width,
             height,
         }),
-        OutgoingControlCmd::FocusWindow { window_id } => {
-            pb::control_envelope::Payload::FocusWindow(pb::FocusWindowRequest { window_id })
+        OutgoingControlCmd::FocusWindow { window_id, occluded_window_ids, has_visibility_state } => {
+            pb::control_envelope::Payload::FocusWindow(pb::FocusWindowRequest {
+                window_id, occluded_window_ids, has_visibility_state,
+            })
         }
         OutgoingControlCmd::RequestKeyframe { window_id } => {
             pb::control_envelope::Payload::RequestKeyframe(pb::RequestKeyframe { window_id })
@@ -904,19 +911,21 @@ fn encode_framed_control(env: &pb::ControlEnvelope) -> Result<Vec<u8>, String> {
 extern "C" {
     #[wasm_bindgen(js_namespace = performance, js_name = now)]
     fn performance_now_ms() -> f64;
+    #[wasm_bindgen(js_name = setTimeout)]
+    fn set_timeout(callback: &JsValue, delay_ms: u32);
 }
 
-fn report_relay_delivery(tx: &mpsc::WeakUnboundedSender<Vec<u8>>, estimated_kbps: u32) {
+fn report_relay_delivery(tx: &mpsc::WeakSender<Vec<u8>>, estimated_kbps: u32, window_id: u32, pts: u64, elapsed: u64) {
     let Some(tx) = tx.upgrade() else { return };
     let env = pb::ControlEnvelope {
         seq: 0,
         client_sent_us: None,
         payload: Some(pb::control_envelope::Payload::RelayDelivery(
-            pb::RelayDelivery { estimated_kbps, ..Default::default() },
+            pb::RelayDelivery { estimated_kbps, window_id, received_timestamp_us: Some(pts), receiver_elapsed_us: Some(elapsed) },
         )),
     };
     if let Ok(framed) = encode_framed_control(&env) {
-        let _ = tx.send(framed);
+        let _ = tx.try_send(framed);
     }
 }
 
@@ -991,7 +1000,7 @@ fn emit_status(cb: &Function, state: &str, detail: &str) {
 pub struct OpenUUIrohSession {
     endpoint: Option<Endpoint>,
     conn: Option<iroh::endpoint::Connection>,
-    ctrl_tx: mpsc::UnboundedSender<Vec<u8>>,
+    ctrl_tx: mpsc::Sender<Vec<u8>>,
     hello_ack_json: String,
     local_endpoint_id: String,
 }
@@ -1007,6 +1016,7 @@ impl OpenUUIrohSession {
         on_audio: Function,
         on_status: Function,
     ) -> Result<OpenUUIrohSession, JsValue> {
+        WEB_CURSOR_SLOTS.with(|slots| *slots.borrow_mut() = Default::default());
         let cfg: ConnectConfig = serde_json::from_str(&config_json)
             .map_err(|e| js_err(format!("invalid connect config JSON: {e}")))?;
 
@@ -1040,9 +1050,12 @@ impl OpenUUIrohSession {
         let quic_cfg = QuicTransportConfig::builder()
             .initial_mtu(1200)
             .min_mtu(1200)
-            .stream_receive_window(VarInt::from_u32(2 * 1024 * 1024))
-            .receive_window(VarInt::from_u32(4 * 1024 * 1024))
-            .send_window(2 * 1024 * 1024)
+            .keep_alive_interval(std::time::Duration::from_secs(3))
+            .max_idle_timeout(Some(std::time::Duration::from_secs(12).try_into().unwrap()))
+            .congestion_controller_factory(Arc::new(noq_proto::congestion::Bbr3Config::default()))
+            .stream_receive_window(VarInt::from_u32(512 * 1024))
+            .receive_window(VarInt::from_u32(1536 * 1024))
+            .send_window(1536 * 1024)
             .build();
 
         let builder = if !parsed_relays.is_empty() {
@@ -1095,6 +1108,7 @@ impl OpenUUIrohSession {
             .await
             .map_err(|e| js_err(format!("iroh open_bi failed: {e}")))?;
 
+        let _ = ctrl_send.set_priority(2);
         // Build TLS 1.3 channel-bound Ed25519 proof (identical to `crates/openuu-core/src/transport.rs`)
         let mut ekm = [0u8; 32];
         let public_key_proof = if conn
@@ -1157,7 +1171,7 @@ impl OpenUUIrohSession {
         })
         .unwrap_or_else(|_| "{}".to_string());
 
-        let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<Vec<u8>>(256);
 
         // Background control writer
         spawn_local(async move {
@@ -1228,9 +1242,23 @@ impl OpenUUIrohSession {
                                         let mut payload = vec![0u8; plen];
                                         let clock = || (performance_now_ms() * 1000.0) as u64;
                                         let Ok((start, end, bytes)) = delivery::read_payload(&mut stream, &mut payload, clock).await else { break };
-                                        let rate = meter.borrow_mut().record(start, end, bytes);
-                                        if let Some(kbps) = rate {
-                                            report_relay_delivery(&feedback_tx, kbps);
+                                        let echo = meter.borrow_mut().feedback(win_id, ts_us, flags & VIDEO_FLAG_KEYFRAME != 0, start, end, bytes);
+                                        match echo {
+                                            delivery::Echo::Send { pts, elapsed, kbps } => {
+                                                report_relay_delivery(&feedback_tx, kbps, win_id, pts, elapsed);
+                                            }
+                                            delivery::Echo::Schedule(due) => {
+                                                let meter = Rc::clone(&meter);
+                                                let tx = feedback_tx.clone();
+                                                let flush = wasm_bindgen::closure::Closure::once_into_js(move || {
+                                                    let echo = meter.borrow_mut().flush(win_id, due, clock());
+                                                    if let delivery::Echo::Send { pts, elapsed, kbps } = echo {
+                                                        report_relay_delivery(&tx, kbps, win_id, pts, elapsed);
+                                                    }
+                                                });
+                                                set_timeout(&flush, (due - end).div_ceil(1000) as u32);
+                                            }
+                                            delivery::Echo::Pending => {}
                                         }
                                         let arr = Uint8Array::from(payload.as_slice());
                                         let args = js_sys::Array::new();
@@ -1309,8 +1337,8 @@ impl OpenUUIrohSession {
         let env = cmd_json_to_envelope(cmd_json).map_err(js_err)?;
         let framed = encode_framed_control(&env).map_err(js_err)?;
         self.ctrl_tx
-            .send(framed)
-            .map_err(|_| js_err("iroh control channel closed"))
+            .try_send(framed)
+            .map_err(|_| js_err("iroh control channel full or closed"))
     }
 
     /// Streams a dropped browser file over a dedicated QUIC Blob Stream (`0x03`) directly to the Host.
@@ -1366,6 +1394,7 @@ impl OpenUUIrohSession {
     }
 
     pub fn close(&mut self) {
+        WEB_CURSOR_SLOTS.with(|slots| *slots.borrow_mut() = Default::default());
         if let Some(conn) = self.conn.take() {
             conn.close(0u32.into(), b"web client closed");
         }
@@ -1384,9 +1413,9 @@ mod interop_tests {
 
     #[test]
     fn relay_delivery_uses_framed_control_without_keeping_the_writer_alive() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = mpsc::channel(1);
         let weak = tx.downgrade();
-        report_relay_delivery(&weak, 3200);
+        report_relay_delivery(&weak, 3200, 7, 42, 123);
         let packet = rx.try_recv().unwrap();
         let (prefix, payload) = packet.split_at(4);
         assert_eq!(
@@ -1399,12 +1428,12 @@ mod interop_tests {
             env.payload,
             Some(pb::control_envelope::Payload::RelayDelivery(
                 pb::RelayDelivery {
-                    estimated_kbps: 3200, ..
+                    estimated_kbps: 3200, window_id: 7, received_timestamp_us: Some(42), receiver_elapsed_us: Some(123)
                 }
             ))
         ));
         drop(tx);
-        report_relay_delivery(&weak, 800);
+        report_relay_delivery(&weak, 800, 7, 42, 123);
         assert!(rx.is_closed());
     }
 

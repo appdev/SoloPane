@@ -1300,7 +1300,7 @@ async function runWithVersionSchema(db, fn) {
 function parseClientVersionUA(ua) {
   const s = String(ua || "").trim();
   if (!s) return null;
-  let m = s.match(/^OpenUU-([A-Za-z0-9_-]{1,20})\/v?([0-9][0-9A-Za-z._-]{0,31})/);
+  let m = s.match(/^(?:SoloPane|OpenUU)-([A-Za-z0-9_-]{1,20})\/v?([0-9][0-9A-Za-z._-]{0,31})/);
   if (m) {
     const rawPlat = m[1].toLowerCase();
     const platMap = {

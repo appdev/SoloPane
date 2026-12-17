@@ -53,7 +53,7 @@ struct SessionLink: Sendable {
         case .wanRelay:
             switch transport {
             case "tailscale": return L10n.f("tier.relay_fmt", "Tailscale")
-            case "iroh": return L10n.f("tier.relay_fmt", "OpenUU")
+            case "iroh": return L10n.f("tier.relay_fmt", L10n.t("brand.name"))
             default: return L10n.t("tier.wan_relay")
             }
         }

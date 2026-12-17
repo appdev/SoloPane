@@ -197,6 +197,12 @@ internal static unsafe class OpenUUNativeMethods
     );
 
     [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int openuu_send_focus_window(
+        IntPtr rt, uint windowId, [In] uint[] occludedIds, nuint occludedLen,
+        [MarshalAs(UnmanagedType.I1)] bool hasVisibilityState
+    );
+
+    [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int openuu_send_stream_quality(
         IntPtr rt,
         uint qualityMode,
@@ -445,7 +451,8 @@ internal static unsafe class OpenUUNativeMethods
         ulong timestampUs,
         byte* outBuf,
         int outBufCapacity,
-        out byte outIsKeyframe
+        out byte outIsKeyframe,
+        out int gotNewFrame
     );
 
     [DllImport(MediaDll, CallingConvention = CallingConvention.Cdecl)]

@@ -2241,7 +2241,7 @@ struct Index {
         this.CardTitle({
           icon: $r('sys.symbol.checkmark_shield'),
           title: this.t('settings.about'),
-          subtitle: `OpenUU for HarmonyOS · v0.12.1 (Core v${this.coreVersion})`,
+          subtitle: `${this.t('brand.name')} for HarmonyOS · v0.12.1 (Core v${this.coreVersion})`,
           tone: 'green'
         })
 
@@ -2331,7 +2331,7 @@ struct Index {
             .shadow({ radius: 6, color: 'rgba(15, 23, 42, 0.16)', offsetY: 1 })
           Column({ space: 1 }) {
             Row({ space: 6 }) {
-              Text('OpenUU')
+              Text(this.t('brand.name'))
                 .fontSize(15)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(C_TEXT_PRI)
@@ -2660,7 +2660,7 @@ struct Index {
           .borderRadius(8)
           .shadow({ radius: 4, color: 'rgba(15, 23, 42, 0.14)', offsetY: 1 })
         Column({ space: 0 }) {
-          Text('OpenUU')
+          Text(this.t('brand.name'))
             .fontSize(17)
             .fontWeight(FontWeight.Bold)
             .fontColor(C_TEXT_PRI)
@@ -2894,7 +2894,7 @@ struct Index {
           .height(6)
           .borderRadius(3)
           .backgroundColor('#34D399')
-        Text(this.activeSelectedWin() !== null ? this.activeSelectedWin()!.title : 'OpenUU')
+        Text(this.activeSelectedWin() !== null ? this.activeSelectedWin()!.title : this.t('brand.name'))
           .fontSize(11.5)
           .fontWeight(FontWeight.Medium)
           .fontColor(D_TEXT)
@@ -3348,7 +3348,7 @@ struct Index {
               (this.communityFeed !== null && this.communityFeed.group_chat &&
                 this.communityFeed.group_chat.modal_title && this.communityFeed.group_chat.modal_title.length > 0)
                 ? this.communityFeed.group_chat.modal_title
-                : '加入 OpenUU 交流群'
+                : '加入 串门 交流群'
             )
               .fontSize(16)
               .fontWeight(FontWeight.Bold)

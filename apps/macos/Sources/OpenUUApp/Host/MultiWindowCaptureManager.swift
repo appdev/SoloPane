@@ -57,6 +57,54 @@ private let displayReconfigCallback: CGDisplayReconfigurationCallBack = { _, fla
     }
 }
 
+struct DesktopWindowActivity {
+    var focused: UInt32?
+    var occluded = Set<UInt32>()
+    private var boosts = [UInt32: TimeInterval]()
+    private var pending = [UInt32: (state: WindowStreamActivityState, deadline: TimeInterval)]()
+    private(set) var states = [UInt32: WindowStreamActivityState]()
+
+    mutating func input(_ id: UInt32, scroll: Bool, now: TimeInterval) {
+        guard focused != nil else { return }
+        if scroll {
+            boosts[id] = now + 2
+        } else {
+            focused = id
+            occluded.remove(id)
+        }
+    }
+
+    mutating func evaluate(popovers: [UInt32: Bool], mobile: Bool, now: TimeInterval) -> TimeInterval? {
+        let normal = Set(popovers.compactMap { $0.value ? nil : $0.key })
+        guard !mobile, normal.count >= 2, let focused else {
+            pending.removeAll()
+            states.removeAll()
+            boosts.removeAll()
+            return nil
+        }
+        states = states.filter { normal.contains($0.key) }
+        pending = pending.filter { normal.contains($0.key) }
+        boosts = boosts.filter { normal.contains($0.key) && $0.value > now }
+        for id in normal {
+            let target: WindowStreamActivityState = id == focused ? .active : occluded.contains(id) ? .paused : .background
+            if target == .active {
+                pending[id] = nil
+                states[id] = .active
+                continue
+            }
+            if pending[id]?.state != target {
+                pending[id] = (target, now + (target == .paused ? 0.5 : 1.5))
+            }
+            if boosts[id] != nil || (target == .background && states[id] == .paused) {
+                states[id] = .active
+            } else if let due = pending[id]?.deadline, due <= now {
+                states[id] = target
+            }
+        }
+        return (pending.values.map(\.deadline) + boosts.values).filter { $0 > now }.min()
+    }
+}
+
 /// Tracks ALL normal windows and floating popovers across one or more shared apps (e.g., WeChat + Safari + Finder),
 /// plus optional Full Remote Desktop mode (`__openuu_full_desktop__`).
 /// Automatically starts a ScreenCaptureEngine for each newly opened child window and stops it when closed.
@@ -189,7 +237,41 @@ final class MultiWindowCaptureManager {
     private var primaryWindowByBundle: [String: UInt32] = [:]
     private var suppressedWindows: [UInt32: SuppressedWindowState] = [:]
     private var minimizedWindows: [UInt32: MinimizedWindowState] = [:]
-    private var engines: [UInt32: ScreenCaptureEngine] = [:]
+    private var engines: [UInt32: ScreenCaptureEngine] = [:] {
+        didSet { evaluateDesktopActivity() }
+    }
+    private var desktop = DesktopWindowActivity()
+    private var activityTask: Task<Void, Never>?
+
+    func handleDesktopFocusUpdate(focusedWindowID: UInt32, occludedWindowIDs: Set<UInt32>, hasVisibilityState: Bool) {
+        guard mobileActiveWindowID == nil else { return }
+        desktop.focused = hasVisibilityState || focusedWindowID != 0 ? focusedWindowID : nil
+        desktop.occluded = hasVisibilityState ? occludedWindowIDs : []
+        evaluateDesktopActivity()
+    }
+
+    func notifyInputActivity(windowID: UInt32, isScrollOnly: Bool) {
+        guard mobileActiveWindowID == nil, desktop.focused != nil, engines[windowID]?.isFloatingPopover == false else { return }
+        guard desktop.focused != windowID else { return }
+        desktop.input(windowID, scroll: isScrollOnly, now: ProcessInfo.processInfo.systemUptime)
+        evaluateDesktopActivity()
+    }
+
+    private func evaluateDesktopActivity() {
+        activityTask?.cancel()
+        let now = ProcessInfo.processInfo.systemUptime
+        let next = desktop.evaluate(popovers: engines.mapValues(\.isFloatingPopover), mobile: mobileActiveWindowID != nil, now: now)
+        for (id, engine) in engines where !engine.isFloatingPopover {
+            engine.setDesktopActivity(desktop.states[id] ?? .active)
+        }
+        if let next {
+            activityTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(next - now))
+                guard !Task.isCancelled else { return }
+                self?.evaluateDesktopActivity()
+            }
+        }
+    }
     private var mobileActiveWindowID: UInt32? = nil
     private var isSharingFullDesktop = false
     private var isStartingFullDesktop = false
@@ -287,6 +369,8 @@ final class MultiWindowCaptureManager {
         guard mobileActiveWindowID != windowID else { return }
         mobileActiveWindowID = windowID
         applyMobileWindowPauseState()
+        if windowID != nil { desktop = DesktopWindowActivity() }
+        evaluateDesktopActivity()
     }
 
     func onMobileViewportTargetReceived(enabled: Bool, targetWindowID: UInt32) {
@@ -1023,6 +1107,8 @@ final class MultiWindowCaptureManager {
     }
 
     func stopAll() async {
+        activityTask?.cancel()
+        desktop = DesktopWindowActivity()
         pollTask?.cancel()
         pollTask = nil
         interactionSyncTask?.cancel()

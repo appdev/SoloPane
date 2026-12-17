@@ -468,7 +468,7 @@ struct HostsHomeView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 1.5) {
-                    Text("OpenUU")
+                    Text(L10n.t("brand.name"))
                         .font(.system(size: 18, weight: .bold))
                         .tracking(-0.4)
                         .foregroundStyle(OpenUUTheme.textPrimary)

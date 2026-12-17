@@ -173,6 +173,7 @@ struct ProxyToParentControl: Codable, Sendable {
         case requestHostUnlock
         case selectHostDisplay
         case requestKeyframe
+        case windowFocusState
         case windowClosedByUser
         case cancelIncomingBlob
         case reopenRequested
@@ -207,6 +208,8 @@ struct ProxyToParentControl: Codable, Sendable {
     var blobID: String? = nil
     var qualityMode: UInt32? = nil
     var boolValue: Bool? = nil
+    var secondBoolValue: Bool? = nil
+    var windowClosed: Bool? = nil
     var telemetry: VideoStreamTelemetry? = nil
 }
 

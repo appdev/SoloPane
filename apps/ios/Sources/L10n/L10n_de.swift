@@ -1,4 +1,4 @@
-// Auto-generated OpenUU iOS localization table (de - Deutsch)
+// Auto-generated SoloPane iOS localization table (de - Deutsch)
 import Foundation
 
 let l10nStrings_de: [String: String] = [
@@ -125,7 +125,7 @@ let l10nStrings_de: [String: String] = [
     "settings.selfhost_btn": "KI-Deploy-Prompt kopieren & GitHub öffnen",
     "settings.no_logs": "Noch keine Logs",
     "settings.live_logs": "Live-Logs (%d)",
-    "settings.selfhost_prompt": "Bitte hilf mir beim Aufsetzen eines privaten OpenUU-Servers für Signalisierung (Coord) und Traversal/Relay.\nRepository: https://github.com/onekb/OpenUU (bitte zuerst `deploy/` und `README.md` klonen oder prüfen).\n\nAnforderungen:\n1. Für einen VPS/Cloud-Server orientiere dich an `deploy/docker-compose.yml`, `deploy/Dockerfile.coord` und `deploy/Caddyfile`. Für ein Setup ohne offene IP nutze `deploy/cloudflare-worker` und `deploy/cloudflare-relay-worker`.\n2. Bestätige zuerst meine Server-SSH-Daten und die Coord-/Relay-Subdomains (oder selbstsignierte IP / Cloudflare).\n3. Starte die Dienste, richte HTTPS und Firewall-Ports ein (TCP 80/443, UDP 443/3478/7842), setze das Relay-Bearer-Token und prüfe `/health`.\n4. Gib die 3 Felder für OpenUU „Einstellungen & Logs“ aus: Coord URL, Relay URL und Relay-Auth-Token.",
+    "settings.selfhost_prompt": "Bitte hilf mir beim Aufsetzen eines privaten SoloPane-Servers für Signalisierung (Coord) und Traversal/Relay.\nRepository: https://github.com/onekb/OpenUU (bitte zuerst `deploy/` und `README.md` klonen oder prüfen).\n\nAnforderungen:\n1. Für einen VPS/Cloud-Server orientiere dich an `deploy/docker-compose.yml`, `deploy/Dockerfile.coord` und `deploy/Caddyfile`. Für ein Setup ohne offene IP nutze `deploy/cloudflare-worker` und `deploy/cloudflare-relay-worker`.\n2. Bestätige zuerst meine Server-SSH-Daten und die Coord-/Relay-Subdomains (oder selbstsignierte IP / Cloudflare).\n3. Starte die Dienste, richte HTTPS und Firewall-Ports ein (TCP 80/443, UDP 443/3478/7842), setze das Relay-Bearer-Token und prüfe `/health`.\n4. Gib die 3 Felder für SoloPane „Einstellungen & Logs“ aus: Coord URL, Relay URL und Relay-Auth-Token.",
     "gesture.title": "Touch-Gesten-Übersicht",
     "gesture.sec1": "Ein-Finger-Gesten",
     "gesture.g1_t": "Einfaches Tippen",
@@ -260,7 +260,7 @@ let l10nStrings_de: [String: String] = [
     "kbd.redo": "Wiederh.",
     "kbd.quit_app": "Beenden",
     "vm.disconnected": "Getrennt",
-    "vm.core_ready": "OpenUU Core bereit (%@, %@)",
+    "vm.core_ready": "SoloPane Core bereit (%@, %@)",
     "vm.upd_prefix": "[Update] %@",
     "vm.connecting_to": "Verbinde mit %@...",
     "vm.handshaking": "Handshake...",

@@ -395,6 +395,13 @@ public sealed unsafe class OpenUUBridge : IDisposable
         OpenUUNativeMethods.openuu_send_audio_control(_runtime, enabled, muteHost);
     }
 
+    public bool SendFocusWindow(uint windowId, IReadOnlyList<uint> occludedWindowIds, bool hasVisibilityState)
+    {
+        if (_disposed || _runtime == IntPtr.Zero) return false;
+        var ids = occludedWindowIds as uint[] ?? occludedWindowIds.ToArray();
+        return OpenUUNativeMethods.openuu_send_focus_window(_runtime, windowId, ids, (nuint)ids.Length, hasVisibilityState) == 0;
+    }
+
     public void SendStreamQuality(
         uint qualityMode = 0,
         uint maxLongEdge = 0,

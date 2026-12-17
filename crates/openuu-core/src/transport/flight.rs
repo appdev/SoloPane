@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use super::relay_rate::DetailFlight;
 use crate::protocol::VideoFrame;
 
-const HISTORY: usize = 96;
+const HISTORY: usize = 256;
 
 struct Sent {
     window: u32,
@@ -125,7 +125,7 @@ impl Flight {
         });
     }
 
-    pub fn confirm(&mut self, window: u32, pts: u64, now: Instant) -> Option<(Duration, usize)> {
+    pub fn confirm(&mut self, window: u32, pts: u64, now: Instant) -> Option<(Duration, usize, usize)> {
         // Each window uses an ordered QUIC stream. Match by equality, never
         // ordering: a new encoder can restart its timestamps at zero.
         let index = self
@@ -134,18 +134,24 @@ impl Flight {
             .position(|f| f.window == window && f.pts == pts)?;
         let frame = &self.sent[index];
         let delay = now.saturating_duration_since(frame.at);
-        // Only count the matched delta. An IDR or a delayed cumulative
-        // acknowledgement must not look like sustained encoder demand.
-        let bytes = if frame.key { 0 } else { frame.bytes };
+        // Coalesced echoes acknowledge all earlier frames on this window's stream.
+        let mut bytes = 0usize;
+        let mut key_bytes = 0usize;
         self.last_ack = Some(now);
         self.floor = Some(self.floor.map_or(delay, |old| old.min(delay)));
         let mut left = index + 1;
         self.sent.retain(|f| {
             let keep = left == 0 || f.window != window;
+            if !keep {
+                bytes = bytes.saturating_add(f.bytes);
+                if f.key {
+                    key_bytes = key_bytes.saturating_add(f.bytes);
+                }
+            }
             left = left.saturating_sub(1);
             keep
         });
-        Some((delay, bytes))
+        Some((delay, bytes, key_bytes))
     }
 
     pub fn permit(

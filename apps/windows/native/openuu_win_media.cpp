@@ -215,6 +215,38 @@ static float query_primary_sdr_white_scale(const wchar_t *gdiDeviceName) {
     return fallback;
 }
 
+// Each capture thread owns its selected bitmaps until a resize or thread exit.
+struct CaptureBitmap {
+    HDC dc = nullptr;
+    HBITMAP bitmap = nullptr;
+    void *bits = nullptr;
+    int w = 0, h = 0;
+
+    void clear() {
+        if (dc) DeleteDC(dc);
+        if (bitmap) DeleteObject(bitmap);
+        dc = nullptr;
+        bitmap = nullptr;
+        bits = nullptr;
+    }
+    ~CaptureBitmap() { clear(); }
+
+    bool prepare(HDC screen, int width, int height, const BITMAPINFO *info = nullptr) {
+        if (dc && w == width && h == height) return true;
+        clear();
+        dc = CreateCompatibleDC(screen);
+        bitmap = info ? CreateDIBSection(screen, info, DIB_RGB_COLORS, &bits, nullptr, 0)
+                      : CreateCompatibleBitmap(screen, width, height);
+        if (!dc || !bitmap || (info && !bits) || !SelectObject(dc, bitmap)) {
+            clear();
+            return false;
+        }
+        w = width;
+        h = height;
+        return true;
+    }
+};
+
 // Luma-only AMD FidelityFX CAS adaptive sharpening directly on the NV12 Y plane
 // (zero 4:2:0 chroma fringing, cache-friendly single-channel pass).
 static void apply_luma_cas_nv12_y(
@@ -239,7 +271,11 @@ static void apply_luma_cas_nv12_y(
                 srcY + static_cast<size_t>(height - 1) * yStride,
                 static_cast<size_t>(yStride));
 
-    constexpr float kInv255 = 1.0f / 255.0f;
+    static const auto roots = [] {
+        std::vector<float> table(511);
+        for (int i = 1; i <= 510; ++i) table[i] = std::sqrt(static_cast<float>(i));
+        return table;
+    }();
     for (int32_t y = 1; y < height - 1; ++y) {
         const uint8_t *rowUp = srcY + static_cast<size_t>(y - 1) * yStride;
         const uint8_t *rowCur = srcY + static_cast<size_t>(y) * yStride;
@@ -248,25 +284,24 @@ static void apply_luma_cas_nv12_y(
         out[0] = rowCur[0];
         out[width - 1] = rowCur[width - 1];
         for (int32_t x = 1; x < width - 1; ++x) {
-            const float a = rowUp[x - 1] * kInv255;
-            const float b = rowUp[x] * kInv255;
-            const float c = rowUp[x + 1] * kInv255;
-            const float d = rowCur[x - 1] * kInv255;
-            const float e = rowCur[x] * kInv255;
-            const float f = rowCur[x + 1] * kInv255;
-            const float g = rowDn[x - 1] * kInv255;
-            const float h = rowDn[x] * kInv255;
-            const float i = rowDn[x + 1] * kInv255;
+            const int a = rowUp[x - 1];
+            const int b = rowUp[x];
+            const int c = rowUp[x + 1];
+            const int d = rowCur[x - 1];
+            const int e = rowCur[x];
+            const int f = rowCur[x + 1];
+            const int g = rowDn[x - 1];
+            const int h = rowDn[x];
+            const int i = rowDn[x + 1];
 
-            float mn = std::min(std::min(std::min(d, e), std::min(f, b)), h);
+            int mn = std::min(std::min(std::min(d, e), std::min(f, b)), h);
             mn += std::min(mn, std::min(std::min(a, c), std::min(g, i)));
-            float mx = std::max(std::max(std::max(d, e), std::max(f, b)), h);
+            int mx = std::max(std::max(std::max(d, e), std::max(f, b)), h);
             mx += std::max(mx, std::max(std::max(a, c), std::max(g, i)));
 
-            const float ratio = std::clamp(std::min(mn, 2.0f - mx) / std::max(mx, 1e-5f), 0.0f, 1.0f);
-            const float w = std::sqrt(ratio) * peak;
+            const float w = mx ? peak * roots[std::min(mn, 510 - mx)] / roots[mx] : 0.0f;
             const float l = (e + w * (b + d + f + h)) / (1.0f + 4.0f * w);
-            out[x] = static_cast<uint8_t>(std::clamp(static_cast<int>(l * 255.0f + 0.5f), 0, 255));
+            out[x] = static_cast<uint8_t>(std::clamp(static_cast<int>(l + 0.5f), 0, 255));
         }
     }
 }
@@ -847,6 +882,8 @@ struct OpenUUWinEncoder {
     UINT dxgiResetToken = 0;
     ComPtr<ID3D11VideoDevice> videoDevice;
     ComPtr<ID3D11VideoContext> videoContext;
+    ComPtr<ID3D11VideoProcessorInputView> vpInView;
+    ComPtr<ID3D11Texture2D> vpSource;
     ComPtr<ID3D11VideoProcessorEnumerator> vpEnum;
     ComPtr<ID3D11VideoProcessor> videoProcessor;
     ComPtr<ID3D11Texture2D> nv12Tex;
@@ -888,6 +925,7 @@ struct OpenUUWinDecoder {
     bool lastFrameInStagingTex = false;
 
     std::vector<uint8_t> lastNv12;
+    std::vector<uint8_t> casYInput;
     std::vector<uint8_t> casYScratch;
     int32_t enhanceLevel = 0; // 0=off, 1=low, 2=medium, 3=high
     int32_t lastYStride = 0;
@@ -1432,7 +1470,7 @@ bool try_init_encoder_mft(
         if (codecApi) {
             set_variant_bool_or_u32(codecApi.Get(), CODECAPI_AVLowLatencyMode, true);
             set_variant_u32(codecApi.Get(), CODECAPI_AVEncMPVDefaultBPictureCount, 0);
-            set_variant_u32(codecApi.Get(), CODECAPI_AVEncCommonQualityVsSpeed, 72);
+            set_variant_u32(codecApi.Get(), CODECAPI_AVEncCommonQualityVsSpeed, 35);
             // Ultra-long GOP: avoid periodic 60s IDR spikes that waste WAN budget and cause text breathing.
             if (!set_variant_u32(codecApi.Get(), CODECAPI_AVEncMPVGOPSize, 0x7FFFFFFFu)) {
                 set_variant_u32(codecApi.Get(), CODECAPI_AVEncMPVGOPSize, 100000u);
@@ -1554,7 +1592,7 @@ bool try_init_encoder_mft(
         if (codecApi) {
             set_variant_bool_or_u32(codecApi.Get(), CODECAPI_AVLowLatencyMode, true);
             set_variant_u32(codecApi.Get(), CODECAPI_AVEncMPVDefaultBPictureCount, 0);
-            set_variant_u32(codecApi.Get(), CODECAPI_AVEncCommonQualityVsSpeed, 72);
+            set_variant_u32(codecApi.Get(), CODECAPI_AVEncCommonQualityVsSpeed, 35);
             if (!set_variant_u32(codecApi.Get(), CODECAPI_AVEncMPVGOPSize, 0x7FFFFFFFu)) {
                 set_variant_u32(codecApi.Get(), CODECAPI_AVEncMPVGOPSize, 100000u);
             }
@@ -1866,9 +1904,15 @@ int32_t copy_decoded_frame_to_bgra(
             (dec->cropX & ~1);
 
         if (dec->enhanceLevel > 0) {
+            // Read staging memory sequentially once. CAS revisits each pixel up to nine times.
+            dec->casYInput.resize(static_cast<size_t>(dec->frameW) * dec->frameH);
+            for (size_t row = 0; row < static_cast<size_t>(dec->frameH); ++row) {
+                std::memcpy(dec->casYInput.data() + row * dec->frameW,
+                            yPlane + row * mapped.RowPitch, dec->frameW);
+            }
             apply_luma_cas_nv12_y(
-                yPlane,
-                static_cast<int32_t>(mapped.RowPitch),
+                dec->casYInput.data(),
+                dec->frameW,
                 dec->frameW,
                 dec->frameH,
                 dec->enhanceLevel,
@@ -1879,7 +1923,7 @@ int32_t copy_decoded_frame_to_bgra(
 
         convert_nv12_to_bgra_bt709(
             yPlane,
-            static_cast<int>(mapped.RowPitch),
+            dec->enhanceLevel > 0 ? dec->frameW : static_cast<int>(mapped.RowPitch),
             uvPlane,
             static_cast<int>(mapped.RowPitch),
             out_bgra,
@@ -1963,7 +2007,7 @@ OPENUU_MEDIA_API OpenUUWinEncoder *openuu_encoder_create(
     const int32_t evenW = std::max(64, width & ~1);
     const int32_t evenH = std::max(64, height & ~1);
     fps = std::clamp(fps, 15, 60);
-    bitrate_bps = std::max(500000, bitrate_bps);
+    bitrate_bps = std::max(200000, bitrate_bps);
 
     auto *enc = new OpenUUWinEncoder();
     enc->srcWidth = evenW;
@@ -1975,11 +2019,11 @@ OPENUU_MEDIA_API OpenUUWinEncoder *openuu_encoder_create(
 
     auto tryAllCodecs = [&]() -> bool {
         if (preferred_codec == 2) {
-            if (try_init_encoder_mft(enc, 2, false) || try_init_encoder_mft(enc, 2, true)) {
+            if (try_init_encoder_mft(enc, 2, true) || try_init_encoder_mft(enc, 2, false)) {
                 return true;
             }
         }
-        return try_init_encoder_mft(enc, 1, false) || try_init_encoder_mft(enc, 1, true);
+        return try_init_encoder_mft(enc, 1, true) || try_init_encoder_mft(enc, 1, false);
     };
 
     bool initialized = tryAllCodecs();
@@ -2024,7 +2068,7 @@ OPENUU_MEDIA_API void openuu_encoder_force_keyframe(OpenUUWinEncoder *enc) {
 
 OPENUU_MEDIA_API int32_t openuu_encoder_set_bitrate(OpenUUWinEncoder *enc, int32_t bitrate_bps, int32_t fps) {
     if (!enc || !enc->mft) return -1;
-    const int32_t target = std::max(500000, bitrate_bps);
+    const int32_t target = std::max(200000, bitrate_bps);
     if (!set_variant_u32(enc->codecApi.Get(), CODECAPI_AVEncCommonMeanBitRate, static_cast<uint32_t>(target))) {
         return -2; // Unsupported or read-only while streaming. Recreate the MFT at the new target.
     }
@@ -2144,7 +2188,15 @@ static int32_t encode_mf_sample_impl(
                 enc->pendingAsyncOutputs--;
                 hasOutput = true;
             } else {
-                for (int waitIdx = 0; waitIdx < maxWaitMs; ++waitIdx) {
+                // Keep the timeout for MFTs that never signal after a stream change.
+                struct PollTimer {
+                    HANDLE handle = CreateWaitableTimerExW(nullptr, nullptr, 0x2 /* high resolution */,
+                                                           TIMER_MODIFY_STATE | SYNCHRONIZE);
+                    ~PollTimer() { if (handle) CloseHandle(handle); }
+                };
+                static thread_local PollTimer timer;
+                const double deadline = openuu_qpc_ms() + maxWaitMs;
+                while (openuu_qpc_ms() < deadline) {
                     ComPtr<IMFMediaEvent> ev;
                     if (SUCCEEDED(enc->eventGen->GetEvent(MF_EVENT_FLAG_NO_WAIT, &ev)) && ev) {
                         MediaEventType met = MEUnknown;
@@ -2156,7 +2208,12 @@ static int32_t encode_mf_sample_impl(
                     }
                     // Continue waiting even on iter > 0 right after MF_E_TRANSFORM_STREAM_CHANGE so Frame #0's
                     // IDR sample is returned immediately rather than spilling into Frame #1!
-                    Sleep(1);
+                    LARGE_INTEGER due = {};
+                    due.QuadPart = -10000;
+                    if (timer.handle && SetWaitableTimer(timer.handle, &due, 0, nullptr, nullptr, FALSE))
+                        WaitForSingleObject(timer.handle, 2);
+                    else
+                        SwitchToThread();
                 }
             }
             if (!hasOutput) break;
@@ -2321,6 +2378,8 @@ static bool ensure_encoder_video_processor(OpenUUWinEncoder *enc, UINT srcW, UIN
     enc->vpOutView.Reset();
     enc->nv12Tex.Reset();
     enc->videoProcessor.Reset();
+    enc->vpInView.Reset();
+    enc->vpSource.Reset();
     enc->vpEnum.Reset();
 
     if (!enc->videoDevice && FAILED(enc->d3dDevice.As(&enc->videoDevice))) return false;
@@ -2443,6 +2502,8 @@ static void detach_encoder_d3d11(OpenUUWinEncoder *enc) {
     enc->vpOutView.Reset();
     enc->nv12Tex.Reset();
     enc->videoProcessor.Reset();
+    enc->vpInView.Reset();
+    enc->vpSource.Reset();
     enc->vpEnum.Reset();
     enc->videoContext.Reset();
     enc->videoDevice.Reset();
@@ -2458,8 +2519,10 @@ OPENUU_MEDIA_API int32_t openuu_encoder_encode_dxgi(
     uint64_t timestamp_us,
     uint8_t *out_buf,
     int32_t out_buf_capacity,
-    uint8_t *out_is_keyframe
+    uint8_t *out_is_keyframe,
+    int32_t *out_got_new_frame
 ) {
+    if (out_got_new_frame) *out_got_new_frame = 0;
     if (!enc || !enc->mft || !cap || !out_buf || out_buf_capacity < 1024) {
         return -20;
     }
@@ -2476,7 +2539,7 @@ OPENUU_MEDIA_API int32_t openuu_encoder_encode_dxgi(
 
     ComPtr<IDXGIResource> desktopRes;
     DXGI_OUTDUPL_FRAME_INFO frameInfo = {};
-    HRESULT hr = cap->duplication->AcquireNextFrame(16, &frameInfo, &desktopRes);
+    HRESULT hr = cap->duplication->AcquireNextFrame(force_encode_last ? 0 : 16, &frameInfo, &desktopRes);
     bool gotNewFrame = false;
 
     if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
@@ -2547,6 +2610,7 @@ OPENUU_MEDIA_API int32_t openuu_encoder_encode_dxgi(
         return -20;
     }
 
+    if (out_got_new_frame) *out_got_new_frame = gotNewFrame ? 1 : 0;
     D3D11_TEXTURE2D_DESC bgraDesc = {};
     cap->gpuBgraTex->GetDesc(&bgraDesc);
     if (!ensure_encoder_video_processor(enc, bgraDesc.Width, bgraDesc.Height)) {
@@ -2554,19 +2618,21 @@ OPENUU_MEDIA_API int32_t openuu_encoder_encode_dxgi(
         return -20;
     }
 
-    D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC inViewDesc = {};
-    inViewDesc.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
-    inViewDesc.Texture2D.MipSlice = 0;
-    ComPtr<ID3D11VideoProcessorInputView> inView;
-    if (FAILED(enc->videoDevice->CreateVideoProcessorInputView(
-            cap->gpuBgraTex.Get(), enc->vpEnum.Get(), &inViewDesc, &inView)) || !inView) {
-        detach_encoder_d3d11(enc);
-        return -20;
+    if (enc->vpSource.Get() != cap->gpuBgraTex.Get()) {
+        D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC desc = {};
+        desc.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
+        enc->vpInView.Reset();
+        if (FAILED(enc->videoDevice->CreateVideoProcessorInputView(
+                cap->gpuBgraTex.Get(), enc->vpEnum.Get(), &desc, &enc->vpInView)) || !enc->vpInView) {
+            detach_encoder_d3d11(enc);
+            return -20;
+        }
+        enc->vpSource = cap->gpuBgraTex;
     }
 
     D3D11_VIDEO_PROCESSOR_STREAM stream = {};
     stream.Enable = TRUE;
-    stream.pInputSurface = inView.Get();
+    stream.pInputSurface = enc->vpInView.Get();
     if (FAILED(enc->videoContext->VideoProcessorBlt(
             enc->videoProcessor.Get(), enc->vpOutView.Get(), 0, 1, &stream))) {
         detach_encoder_d3d11(enc);
@@ -3192,9 +3258,13 @@ OPENUU_MEDIA_API int32_t openuu_capture_hwnd_bgra(
     HDC screenDC = GetDC(nullptr);
     if (!screenDC) return -1;
 
-    HDC srcDC = CreateCompatibleDC(screenDC);
-    HBITMAP srcBmp = CreateCompatibleBitmap(screenDC, winW, winH);
-    HGDIOBJ oldSrc = SelectObject(srcDC, srcBmp);
+    static thread_local CaptureBitmap source, cropped;
+    if (!source.prepare(screenDC, winW, winH) ||
+        !PatBlt(source.dc, 0, 0, winW, winH, BLACKNESS)) {
+        ReleaseDC(nullptr, screenDC);
+        return -2;
+    }
+    HDC srcDC = source.dc;
 
     // Guard PrintWindow with a 35ms responsiveness probe: PrintWindow sends a synchronous message to hwnd's thread,
     // which would block indefinitely if the target process is hung or sleeping without pumping messages.
@@ -3248,7 +3318,10 @@ OPENUU_MEDIA_API int32_t openuu_capture_hwnd_bgra(
         }
     } else {
         // Non-blocking DWM desktop screen-space fallback for hung/console windows
-        BitBlt(srcDC, cropX, cropY, cropW, cropH, screenDC, visRect.left, visRect.top, SRCCOPY | CAPTUREBLT);
+        if (!BitBlt(srcDC, cropX, cropY, cropW, cropH, screenDC, visRect.left, visRect.top, SRCCOPY | CAPTUREBLT)) {
+            ReleaseDC(nullptr, screenDC);
+            return -2;
+        }
     }
 
     BITMAPINFO bmi = {};
@@ -3259,15 +3332,10 @@ OPENUU_MEDIA_API int32_t openuu_capture_hwnd_bgra(
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
 
-    void *dibBits = nullptr;
-    HDC dstDC = CreateCompatibleDC(screenDC);
-    HBITMAP dstBmp = CreateDIBSection(screenDC, &bmi, DIB_RGB_COLORS, &dibBits, nullptr, 0);
     int32_t rc = -2;
-
-    if (dstBmp && dibBits) {
-        HGDIOBJ oldDst = SelectObject(dstDC, dstBmp);
-        // Copy 1:1 with BitBlt (never StretchBlt HALFTONE, which softens 1px ClearType font strokes even at 1:1!)
-        BitBlt(dstDC, 0, 0, srcCropW, srcCropH, srcDC, srcCropX, srcCropY, SRCCOPY);
+    if (cropped.prepare(screenDC, srcCropW, srcCropH, &bmi) &&
+        BitBlt(cropped.dc, 0, 0, srcCropW, srcCropH, srcDC, srcCropX, srcCropY, SRCCOPY)) {
+        void *dibBits = cropped.bits;
         GdiFlush();
 
         const int targetStride = out_stride >= dst_width * 4 ? out_stride : (dst_width * 4);
@@ -3285,14 +3353,7 @@ OPENUU_MEDIA_API int32_t openuu_capture_hwnd_bgra(
             *out_frame_hash = compute_bgra_fast_hash(out_bgra, dst_width, dst_height, targetStride);
         }
         rc = 1;
-        SelectObject(dstDC, oldDst);
     }
-
-    if (dstBmp) DeleteObject(dstBmp);
-    if (dstDC) DeleteDC(dstDC);
-    SelectObject(srcDC, oldSrc);
-    if (srcBmp) DeleteObject(srcBmp);
-    if (srcDC) DeleteDC(srcDC);
     ReleaseDC(nullptr, screenDC);
     return rc;
 }
@@ -3568,12 +3629,11 @@ OPENUU_MEDIA_API int32_t openuu_dxgi_capturer_grab_bgra(
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
 
-    void *dibBits = nullptr;
-    HDC memDC = CreateCompatibleDC(screenDC);
-    HBITMAP dib = CreateDIBSection(screenDC, &bmi, DIB_RGB_COLORS, &dibBits, nullptr, 0);
+    static thread_local CaptureBitmap desktop;
     int32_t rc = -3;
-    if (dib && dibBits) {
-        HGDIOBJ old = SelectObject(memDC, dib);
+    if (desktop.prepare(screenDC, scrW, scrH, &bmi)) {
+        void *dibBits = desktop.bits;
+        HDC memDC = desktop.dc;
         BOOL bltOk = BitBlt(memDC, 0, 0, scrW, scrH, screenDC, srcX, srcY, SRCCOPY | CAPTUREBLT);
         if (!bltOk) {
             DWORD bltErr = GetLastError();
@@ -3597,10 +3657,7 @@ OPENUU_MEDIA_API int32_t openuu_dxgi_capturer_grab_bgra(
             cap->lastDstH = dst_height;
             rc = 1;
         }
-        SelectObject(memDC, old);
     }
-    if (dib) DeleteObject(dib);
-    if (memDC) DeleteDC(memDC);
     ReleaseDC(nullptr, screenDC);
     return rc;
 }

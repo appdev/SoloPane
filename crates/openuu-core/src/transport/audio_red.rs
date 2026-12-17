@@ -39,7 +39,14 @@ impl AudioRedSender {
     /// Build a RED datagram containing up to 2 previous frames plus `current_wire` (oldest first),
     /// bounded by `max_datagram_size`. Returns `None` if even `current_wire` alone exceeds the MTU
     /// (caller should fall back to the reliable audio stream).
-    pub fn pack(
+    #[cfg(test)]
+    fn pack(&mut self, wire: Bytes, mtu: usize, now: Instant) -> Option<Bytes> {
+        let data = self.prepare(wire.clone(), mtu, now)?;
+        self.sent(wire, now);
+        Some(data)
+    }
+
+    pub fn prepare(
         &mut self,
         current_wire: Bytes,
         max_datagram_size: usize,
@@ -57,7 +64,6 @@ impl AudioRedSender {
         {
             self.history.clear();
         }
-        self.last_sent_at = Some(now);
 
         if current_wire.len() > u16::MAX as usize {
             self.history.clear();
@@ -93,12 +99,15 @@ impl AudioRedSender {
             buf.put_slice(item);
         }
 
+        Some(buf.freeze())
+    }
+
+    pub fn sent(&mut self, current_wire: Bytes, now: Instant) {
+        self.last_sent_at = Some(now);
         if self.history.len() == MAX_RED_HISTORY {
             self.history.pop_front();
         }
         self.history.push_back(current_wire);
-
-        Some(buf.freeze())
     }
 }
 

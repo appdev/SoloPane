@@ -176,7 +176,7 @@
         const match = w.getAttribute("data-win") === key;
         w.classList.toggle("is-focused", match);
         if (match && activeApp) {
-          activeApp.textContent = w.getAttribute("data-label") || "OpenUU";
+          activeApp.textContent = w.getAttribute("data-label") || "SoloPane";
         }
       });
       dockIcons.forEach((d) => {
@@ -1147,7 +1147,9 @@
       ["tailscale-x86_64", "Tailscale-x86_64"],
       ["tailscale-win-x64", "Tailscale-win-x64.exe"],
     ]) {
-      const asset = assets.find((a) => a.name === "OpenUU-" + rel.tag_name + "-" + suffix);
+      const asset =
+        assets.find((a) => a.name === "SoloPane-" + rel.tag_name + "-" + suffix) ||
+        assets.find((a) => a.name === "OpenUU-" + rel.tag_name + "-" + suffix);
       map[key] = asset;
       const link = document.querySelector(`a[data-dl-link="${key}"]`);
       if (link) link.hidden = !pickMirrorUrl(asset);
@@ -1450,7 +1452,7 @@
     bindMirrorBar();
     syncRelease();
 
-    bindCopy("copy-xattr", () => "xattr -cr /Applications/OpenUU.app", "faq.copy_cmd");
+    bindCopy("copy-xattr", () => "xattr -cr /Applications/SoloPane.app", "faq.copy_cmd");
     bindCopy("copy-prompt", () => getSelfHostPrompt(), "faq.copy_prompt");
     bindCopy(
       ["copy-hm-prompt", "copy-hm-prompt-modal"],

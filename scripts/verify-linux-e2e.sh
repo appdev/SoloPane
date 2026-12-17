@@ -87,7 +87,7 @@ echo "==> [4/5] Building release .deb and portable .tar.gz packages..."
 echo "==> [5/5] Validating Freedesktop .desktop file & .deb package contents..."
 desktop-file-validate "$ROOT_DIR/apps/linux/openuu.desktop"
 APP_VER="$(tr -d '[:space:]' < "$ROOT_DIR/VERSION")"
-dpkg-deb --info "$ROOT_DIR"/build/linux/OpenUU-v"${APP_VER}"-Linux-*.deb
-dpkg-deb --contents "$ROOT_DIR"/build/linux/OpenUU-v"${APP_VER}"-Linux-*.deb
+dpkg-deb --info "$ROOT_DIR"/build/linux/SoloPane-v"${APP_VER}"-Linux-*.deb
+dpkg-deb --contents "$ROOT_DIR"/build/linux/SoloPane-v"${APP_VER}"-Linux-*.deb
 
 echo "==> ALL LINUX X11 + WAYLAND + PACKAGING E2E CHECKS PASSED!"

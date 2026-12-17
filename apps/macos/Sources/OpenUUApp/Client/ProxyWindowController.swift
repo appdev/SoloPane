@@ -105,7 +105,7 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
     init(
         bridge: any ProxyInputSink,
         renderer: VideoDisplayRenderer = VideoDisplayRenderer(),
-        title: String = "OpenUU Remote App",
+        title: String = "SoloPane Remote App",
         origin: NSPoint = NSPoint(x: 200, y: 200),
         isFloatingPopover: Bool = false,
         isOverlayPreview: Bool = false,
@@ -370,7 +370,22 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
         window?.close()
     }
 
+    var onFocusAndOcclusionChanged: ((UInt32, Bool, Bool, Bool) -> Void)?
+
+    private func reportVisibility() {
+        guard !isFloatingPopover, currentWindowID != 0, let win = window else { return }
+        let hidden = win.isMiniaturized || !win.occlusionState.contains(.visible)
+        onFocusAndOcclusionChanged?(currentWindowID, win.isKeyWindow && !hidden, hidden, false)
+    }
+
+    private func removeVisibility(for id: UInt32) {
+        guard !isFloatingPopover, id != 0 else { return }
+        onFocusAndOcclusionChanged?(id, false, false, true)
+    }
+
     func windowWillClose(_ notification: Notification) {
+        removeVisibility(for: currentWindowID)
+        onFocusAndOcclusionChanged = nil
         displayReadyWatchdogTask?.cancel()
         displayReadyWatchdogTask = nil
         interactiveView.releaseAllTrackedKeys()
@@ -383,6 +398,7 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        reportVisibility()
         if !isFloatingPopover, let win = window, win.firstResponder !== interactiveView {
             win.makeFirstResponder(interactiveView)
         }
@@ -400,6 +416,7 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowDidResignKey(_ notification: Notification) {
+        reportVisibility()
         lastResignedKeyAt = CFAbsoluteTimeGetCurrent()
         interactiveView.releaseAllTrackedKeys()
         systemShortcutTap?.handleWindowResignedKey()
@@ -419,12 +436,14 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowDidMiniaturize(_ notification: Notification) {
+        reportVisibility()
         wasWindowOccluded = true
         detachedBarPanel?.orderOut(nil)
         onVisibilityChanged?()
     }
 
     func windowDidDeminiaturize(_ notification: Notification) {
+        reportVisibility()
         wasWindowOccluded = false
         ensureDetachedBarAttached()
         if currentWindowID != 0 {
@@ -434,6 +453,7 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowDidChangeOcclusionState(_ notification: Notification) {
+        reportVisibility()
         let isVisibleNow = window?.occlusionState.contains(.visible) == true
         if !isVisibleNow {
             wasWindowOccluded = true
@@ -629,11 +649,14 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func syncRemoteFrameSize(windowID: UInt32, width: UInt16, height: UInt16) {
-        let windowIDChanged = currentWindowID != windowID
+        let previousWindowID = currentWindowID
+        let windowIDChanged = previousWindowID != windowID
         currentWindowID = windowID
         interactiveView.remoteWindowID = windowID
         detachedBarView?.setFullDesktopMode(windowID == MultiWindowCaptureManager.fullDesktopWindowID)
         if windowIDChanged {
+            removeVisibility(for: previousWindowID)
+            reportVisibility()
             syncSystemShortcutTapState()
         }
         lastReceivedPixelSize = (width, height)
@@ -712,6 +735,7 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
                     win.makeFirstResponder(interactiveView)
                 }
             }
+            if wasFirstAutoSize { reportVisibility() }
             if !isFloatingPopover && win.isVisible {
                 ensureDetachedBarAttached()
                 repositionDetachedBar()
@@ -953,6 +977,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     private var lastHoverSentAt: CFAbsoluteTime = 0
     private var pendingDragOutItems: [DragOutItemDescriptor] = []
     private var activeDraggedOutBlobIDs: [String] = []
+    private var lastDragSent: TimeInterval = 0
     private var lastDragEvent: NSEvent?
     private struct TrackedKeyPress {
         let windowID: UInt32
@@ -982,7 +1007,6 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
         self.onDebugLog = onDebugLog
         super.init(frame: .zero)
         wantsLayer = true
-        layerUsesCoreImageFilters = true
         layer?.cornerRadius = 10
         layer?.masksToBounds = true
         renderer.configureOnMainActor()
@@ -1069,6 +1093,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     }
 
     func setEnhanceLevel(_ level: VideoEnhanceLevel) {
+        layerUsesCoreImageFilters = level != .off
         hoverBar.setEnhanceLevel(level)
     }
 
@@ -1510,6 +1535,8 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
             beginNativeLocalDragOut(with: pendingDragOutItems, event: event)
             return
         }
+        guard event.timestamp - lastDragSent >= 1.0 / 120 else { return }
+        lastDragSent = event.timestamp
         let (x, y) = remotePoint(from: event)
         bridge.sendMouse(windowID: remoteWindowID, x: x, y: y, type: 3, button: 0, modifiers: modifierMask(event.modifierFlags))
     }

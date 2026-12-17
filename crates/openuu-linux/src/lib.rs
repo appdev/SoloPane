@@ -55,6 +55,7 @@ mod tests {
                     height: rh,
                     data: data.to_vec(),
                 });
+                true
             }),
         )
         .expect("create BgraVideoEncoder");

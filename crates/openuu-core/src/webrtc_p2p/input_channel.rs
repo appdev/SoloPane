@@ -102,6 +102,27 @@ pub fn decode_ack(data: &[u8]) -> Option<u32> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct InputMeta {
+    pub discrete: bool,
+    edge: Option<((u8, u32, u32), bool)>,
+}
+
+impl InputMeta {
+    pub fn from_envelope(env: &pb::ControlEnvelope) -> Option<Self> {
+        use pb::control_envelope::Payload;
+        use pb::mouse_event::Type;
+        let edge = match env.payload.as_ref()? {
+            Payload::KeyEvent(k) => Some(((0, k.window_id, k.key_code), k.is_down)),
+            Payload::MouseEvent(m) if m.r#type == Type::Down as i32 || m.r#type == Type::Up as i32 =>
+                Some(((1, m.window_id, m.button), m.r#type == Type::Down as i32)),
+            Payload::MouseEvent(_) | Payload::ScrollEvent(_) | Payload::TextCommit(_) => None,
+            _ => return None,
+        };
+        Some(Self { discrete: is_discrete_input(env), edge })
+    }
+}
+
 /// Client-side choice between `openuu-input` and `openuu-ctrl` for each input envelope.
 ///
 /// Both channels feed the same host queue but are not ordered with respect to each other.
@@ -123,9 +144,10 @@ impl InputRouter {
         confirmed: bool,
         now: Instant,
     ) -> bool {
-        if !is_input_envelope(env) {
-            return false;
-        }
+        InputMeta::from_envelope(env).is_some_and(|input| self.route_meta(input, payload_len, confirmed, now))
+    }
+
+    pub(crate) fn route_meta(&mut self, input: InputMeta, payload_len: usize, confirmed: bool, now: Instant) -> bool {
         // Expire stale held keys/buttons (e.g. Cmd+Tab focus loss) so switching to openuu-input
         // can never be permanently blocked.
         self.held
@@ -140,34 +162,19 @@ impl InputRouter {
             self.on_input || self.held.is_empty()
         };
         self.on_input = use_input;
-        self.track_held(env, now);
-        use_input
-    }
-
-    fn track_held(&mut self, env: &pb::ControlEnvelope, now: Instant) {
-        match &env.payload {
-            Some(pb::control_envelope::Payload::KeyEvent(k)) => {
-                let key = (0, k.window_id, k.key_code);
-                if k.is_down {
-                    self.held.insert(key, now);
-                } else {
-                    self.held.remove(&key);
-                }
-            }
-            Some(pb::control_envelope::Payload::MouseEvent(m)) => {
-                let key = (1, m.window_id, m.button);
-                if m.r#type == pb::mouse_event::Type::Down as i32 {
-                    self.held.insert(key, now);
-                } else if m.r#type == pb::mouse_event::Type::Up as i32 {
-                    self.held.remove(&key);
-                }
-            }
-            _ => {}
+        if let Some((key, down)) = input.edge {
+            if down { self.held.insert(key, now); } else { self.held.remove(&key); }
         }
+        use_input
     }
 }
 
+fn seq_after(seq: u32, previous: u32) -> bool {
+    seq != 0 && (seq.wrapping_sub(previous) as i32) > 0
+}
+
 struct PendingDiscrete {
+    last_copy_at: Instant,
     seq: u32,
     payload: Bytes,
     piggyback_left: u8,
@@ -194,6 +201,11 @@ impl Default for InputChannelSender {
     }
 }
 
+fn retry_delay(rtt: Duration, retries: u8) -> Duration {
+    let factor = match retries { 0 => 3, 1 => 5, _ => 8 };
+    (rtt.saturating_mul(factor) / 2).max(MIN_RETRANSMIT_DELAY)
+}
+
 impl InputChannelSender {
     /// Returns `true` once the host has confirmed `"openuu-input"` with at least one ACK.
     pub fn is_confirmed(&self) -> bool {
@@ -203,7 +215,7 @@ impl InputChannelSender {
     /// Processes an incoming ACK packet from the host.
     pub fn on_ack(&mut self, ack_seq: u32) {
         self.confirmed = true;
-        self.pending_discrete.retain(|p| p.seq > ack_seq);
+        self.pending_discrete.retain(|p| seq_after(p.seq, ack_seq));
     }
 
     /// Encodes an input event (raw protobuf `ControlEnvelope` bytes) into an `"openuu-input"`
@@ -216,7 +228,9 @@ impl InputChannelSender {
             if entries.len() >= 3 {
                 break;
             }
-            if p.piggyback_left > 0 && p.payload.len() <= MAX_PIGGYBACK_PAYLOAD {
+            if p.piggyback_left > 0 && p.payload.len() <= MAX_PIGGYBACK_PAYLOAD
+                && now.saturating_duration_since(p.last_copy_at) >= Duration::from_millis(8) {
+                p.last_copy_at = now;
                 p.piggyback_left -= 1;
                 entries.push((ENTRY_DISCRETE, p.seq, p.payload.clone()));
             }
@@ -234,6 +248,7 @@ impl InputChannelSender {
                 payload,
                 piggyback_left: MAX_PIGGYBACK_COUNT,
                 last_sent_at: now,
+                last_copy_at: now,
                 retransmits: 0,
             });
         } else {
@@ -248,25 +263,22 @@ impl InputChannelSender {
     /// Checks for unacked discrete events whose retransmit timer (`max(1.5 * RTT, 20ms)`) has
     /// expired. Returns an optional retransmit packet bundling all due discrete events.
     pub fn poll_retransmit(&mut self, now: Instant, rtt: Duration) -> Option<Bytes> {
-        let rto = rtt
-            .saturating_mul(3)
-            .checked_div(2)
-            .unwrap_or(MIN_RETRANSMIT_DELAY)
-            .max(MIN_RETRANSMIT_DELAY);
+
         let mut due: Vec<(u8, u32, Bytes)> = Vec::new();
         for p in &mut self.pending_discrete {
             if p.retransmits < MAX_RETRANSMITS
-                && now.saturating_duration_since(p.last_sent_at) >= rto
+                && now.saturating_duration_since(p.last_sent_at) >= retry_delay(rtt, p.retransmits)
             {
                 p.retransmits += 1;
                 p.last_sent_at = now;
+                p.last_copy_at = now;
                 due.push((ENTRY_DISCRETE, p.seq, p.payload.clone()));
             }
         }
         // Drop entries that have exhausted all 3 retransmits and aged past one more RTO.
         self.pending_discrete.retain(|p| {
             p.retransmits < MAX_RETRANSMITS
-                || now.saturating_duration_since(p.last_sent_at) < rto
+                || now.saturating_duration_since(p.last_sent_at) < retry_delay(rtt, p.retransmits)
         });
         if due.is_empty() {
             None
@@ -277,15 +289,11 @@ impl InputChannelSender {
 
     /// Next deadline when `poll_retransmit` needs to be called, if any discrete events are pending.
     pub fn next_timeout(&self, rtt: Duration) -> Option<Instant> {
-        let rto = rtt
-            .saturating_mul(3)
-            .checked_div(2)
-            .unwrap_or(MIN_RETRANSMIT_DELAY)
-            .max(MIN_RETRANSMIT_DELAY);
+
         self.pending_discrete
             .iter()
             .filter(|p| p.retransmits < MAX_RETRANSMITS)
-            .map(|p| p.last_sent_at + rto)
+            .map(|p| p.last_sent_at + retry_delay(rtt, p.retransmits))
             .min()
     }
 }
@@ -316,6 +324,7 @@ pub struct InputChannelReceiver {
     highest_contiguous_discrete: u32,
     buffered_discrete: BTreeMap<u32, (Bytes, Instant)>,
     highest_move_seq: u32,
+    gap_timeout: Duration,
     dirty_ack: bool,
     last_ack_at: Option<Instant>,
 }
@@ -326,6 +335,7 @@ impl Default for InputChannelReceiver {
             highest_contiguous_discrete: 0,
             buffered_discrete: BTreeMap::new(),
             highest_move_seq: 0,
+            gap_timeout: HOST_GAP_SKIP_TIMEOUT,
             dirty_ack: false,
             last_ack_at: None,
         }
@@ -333,6 +343,10 @@ impl Default for InputChannelReceiver {
 }
 
 impl InputChannelReceiver {
+    pub(super) fn set_rtt(&mut self, rtt: Duration) {
+        self.gap_timeout = (rtt.saturating_mul(7) / 2).clamp(HOST_GAP_SKIP_TIMEOUT, Duration::from_millis(1500));
+    }
+
     /// Marks that a backup ACK should be flushed after `HOST_ACK_INTERVAL` (20ms) from `now`
     /// (used right after sending the initial `ACK(0)` on channel open so it has temporal diversity
     /// against burst loss rather than firing back-to-back at 0ms).
@@ -356,7 +370,7 @@ impl InputChannelReceiver {
         let gap_due = self
             .buffered_discrete
             .values()
-            .map(|(_, arrived)| *arrived + HOST_GAP_SKIP_TIMEOUT)
+            .map(|(_, arrived)| *arrived + self.gap_timeout)
             .min();
         match (ack_due, gap_due) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -396,13 +410,14 @@ impl InputChannelReceiver {
 
             if kind == ENTRY_DISCRETE {
                 saw_discrete = true;
-                if seq > self.highest_contiguous_discrete
+                if seq_after(seq, self.highest_contiguous_discrete)
+                    && (self.buffered_discrete.len() < 256 || seq == self.highest_contiguous_discrete.wrapping_add(1).max(1))
                     && !self.buffered_discrete.contains_key(&seq)
                 {
                     self.buffered_discrete.insert(seq, (payload, now));
                 }
             } else if kind == ENTRY_MOVE {
-                if seq > self.highest_move_seq {
+                if seq_after(seq, self.highest_move_seq) {
                     self.highest_move_seq = seq;
                     latest_move = Some((seq, payload));
                 }
@@ -419,7 +434,7 @@ impl InputChannelReceiver {
             self.last_ack_at = Some(now);
             Some(encode_ack(self.highest_contiguous_discrete))
         } else {
-            self.dirty_ack = true;
+            self.dirty_ack |= !self.buffered_discrete.is_empty();
             None
         };
         (deliver, ack)
@@ -428,6 +443,7 @@ impl InputChannelReceiver {
     /// Periodic tick (every 20ms) to flush deferred ACKs and skip unrecoverable gaps.
     pub fn poll(&mut self, now: Instant) -> (Vec<Bytes>, Option<Bytes>) {
         let deliver = self.drain_contiguous(now);
+        self.dirty_ack |= !deliver.is_empty();
         let ack = if self.dirty_ack
             && self
                 .last_ack_at
@@ -445,7 +461,7 @@ impl InputChannelReceiver {
     fn drain_contiguous(&mut self, now: Instant) -> Vec<Bytes> {
         let mut out = Vec::new();
         loop {
-            let next = self.highest_contiguous_discrete + 1;
+            let next = self.highest_contiguous_discrete.wrapping_add(1).max(1);
             if let Some((payload, _)) = self.buffered_discrete.remove(&next) {
                 self.highest_contiguous_discrete = next;
                 out.push(payload);
@@ -453,8 +469,8 @@ impl InputChannelReceiver {
             }
             // If a buffered future discrete event has waited past HOST_GAP_SKIP_TIMEOUT,
             // advance past the unrecoverable gap so subsequent clicks/keys are never wedged.
-            if let Some((&first_seq, &(_, arrived_at))) = self.buffered_discrete.iter().next() {
-                if now.saturating_duration_since(arrived_at) >= HOST_GAP_SKIP_TIMEOUT {
+            if let Some((&first_seq, _)) = self.buffered_discrete.range(next..).next().or_else(|| self.buffered_discrete.first_key_value()) {
+                if self.buffered_discrete.values().any(|(_, arrived)| now.saturating_duration_since(*arrived) >= self.gap_timeout) {
                     if let Some((payload, _)) = self.buffered_discrete.remove(&first_seq) {
                         self.highest_contiguous_discrete = first_seq;
                         out.push(payload);
@@ -570,6 +586,15 @@ mod tests {
     }
 
     #[test]
+    fn discrete_wrap_skips_zero_and_preserves_order() {
+        let mut rx = InputChannelReceiver::default();
+        rx.highest_contiguous_discrete = u32::MAX - 1;
+        let data = encode_data_entries(&[(ENTRY_DISCRETE, 1, Bytes::new()), (ENTRY_DISCRETE, u32::MAX, Bytes::new())]);
+        assert_eq!(rx.on_packet(&data, Instant::now()).0.len(), 2);
+        assert_eq!(rx.ack_seq(), 1);
+    }
+
+    #[test]
     fn receiver_next_timeout_covers_deferred_ack_and_gap_skip() {
         let t0 = Instant::now();
         let mut rx = InputChannelReceiver::default();
@@ -583,14 +608,14 @@ mod tests {
         assert_eq!(decode_ack(&ack.unwrap()), Some(0));
         assert_eq!(rx.next_timeout(), None);
 
-        // A pointer-only packet defers the ACK to 20 ms after the previous one.
+        // Pure pointer motion needs no ACK.
         let mut tx = InputChannelSender::default();
         let mv = tx.encode_event(Bytes::from_static(b"mv"), false, t0 + HOST_ACK_INTERVAL);
         let (_, ack) = rx.on_packet(&mv, t0 + HOST_ACK_INTERVAL + Duration::from_millis(5));
         assert!(ack.is_none());
-        assert_eq!(rx.next_timeout(), Some(t0 + HOST_ACK_INTERVAL * 2));
+        assert_eq!(rx.next_timeout(), None);
         let (_, ack) = rx.poll(t0 + HOST_ACK_INTERVAL * 2);
-        assert!(ack.is_some());
+        assert!(ack.is_none());
 
         // A buffered discrete event behind a gap schedules the 200 ms skip.
         let _lost = tx.encode_event(Bytes::from_static(b"k1"), true, t0);
@@ -618,7 +643,7 @@ mod tests {
         // Simulate p2 arriving without piggyback by encoding a separate packet after ACK?
         // Easier: test move ordering + discrete dedup directly.
         let m1 = tx.encode_event(Bytes::from_static(b"m1"), false, t0);
-        let m2 = tx.encode_event(Bytes::from_static(b"m2"), false, t0);
+        let m2 = tx.encode_event(Bytes::from_static(b"m2"), false, t0 + Duration::from_millis(8));
 
         // Deliver m2 first, then stale m1 -> m1 must be dropped, k1 delivered once.
         let (d1, _) = rx.on_packet(&m2, t0);

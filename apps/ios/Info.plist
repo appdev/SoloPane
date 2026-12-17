@@ -18,7 +18,7 @@
 		<string>ru</string>
 	</array>
 	<key>CFBundleDisplayName</key>
-	<string>OpenUU</string>
+	<string>SoloPane</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -47,7 +47,7 @@
 		<string>_openuu._udp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>OpenUU needs local network access to discover and connect to your remote devices.</string>
+	<string>SoloPane needs local network access to discover and connect to your remote devices.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

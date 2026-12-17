@@ -248,6 +248,8 @@ struct RemoteAppSummary: Codable, Identifiable, Hashable, Sendable {
 }
 
 struct ControlEventMessage: Codable, Sendable {
+    let occluded_window_ids: [UInt32]?
+    let has_visibility_state: Bool?
     let type: String
     let window_id: UInt32?
     let bundle_id: String?
@@ -617,6 +619,12 @@ final class OpenUUBridge: @unchecked Sendable {
         _ = openuu_send_audio_control(runtime, enabled, muteHost)
     }
 
+    func sendFocusWindow(windowID: UInt32, occludedWindowIDs: [UInt32], hasVisibilityState: Bool) -> Bool {
+        occludedWindowIDs.withUnsafeBufferPointer {
+            openuu_send_focus_window(runtime, windowID, $0.baseAddress, $0.count, hasVisibilityState) == 0
+        }
+    }
+
     func sendStreamQuality(
         qualityMode: UInt32,
         maxLongEdge: UInt32 = 0,
@@ -629,7 +637,7 @@ final class OpenUUBridge: @unchecked Sendable {
         _ = openuu_send_stream_quality(
             runtime,
             qualityMode,
-            locked && maxLongEdge == 0 ? 2560 : maxLongEdge,
+            locked && maxLongEdge == 0 ? 3840 : maxLongEdge,
             locked && maxFPS == 0 ? 60 : maxFPS,
             locked && maxBitrateKbps == 0 ? 8500 : maxBitrateKbps,
             preferHEVC && !hevcUnsupported,

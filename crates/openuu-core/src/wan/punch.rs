@@ -107,12 +107,33 @@ pub(crate) async fn listen(
     base: String,
     insecure: bool,
 ) {
-    let Ok(http) = build_http_client(insecure) else {
+    // A new listener after a route change must not reuse the old TCP pool.
+    let Ok(http) = build_pooled_http_client(insecure) else {
         return;
     };
+    poll(
+        &http,
+        &identity,
+        &ep,
+        &base,
+        insecure,
+        Duration::from_secs(5),
+    )
+    .await;
+}
+
+async fn poll(
+    http: &reqwest::Client,
+    identity: &Mutex<DeviceIdentity>,
+    ep: &Endpoint,
+    base: &str,
+    insecure: bool,
+    retry: Duration,
+) {
     let url = format!("{}/v1/punch/poll", base.trim_end_matches('/'));
+    let mut ts = 0u64;
     loop {
-        let ts = now_epoch_ms();
+        ts = now_epoch_ms().max(ts.saturating_add(1));
         let req = {
             let Ok(id) = identity.lock() else { return };
             if id.wan_config.coord_url.trim() != base
@@ -133,7 +154,8 @@ pub(crate) async fn listen(
         match response {
             Ok(r) if r.status().is_success() => {
                 let Ok(hint) = r.json::<Option<Hint>>().await else {
-                    return;
+                    tokio::time::sleep(retry).await;
+                    continue;
                 };
                 if let Some(hint) = hint {
                     let peer = identity
@@ -145,14 +167,14 @@ pub(crate) async fn listen(
                         })
                         .and_then(|id| hint.verified(&id));
                     if let Some(peer) = peer {
-                        probe(&ep, peer, hint.addr).await;
+                        probe(ep, peer, hint.addr).await;
                     }
                 }
                 // Bound the rate even if a proxy returns immediate empty replies.
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
-            Ok(r) if r.status().is_client_error() => return,
-            _ => tokio::time::sleep(Duration::from_secs(5)).await,
+            Ok(r) if matches!(r.status().as_u16(), 404 | 405 | 410) => return,
+            _ => tokio::time::sleep(retry).await,
         }
     }
 }
@@ -162,7 +184,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn old_coord_404_ends_optional_listener() {
+    async fn poll_restarts_after_cancellation_and_retries_until_old_coord_404() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         init_crypto();
         let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -176,17 +198,57 @@ mod tests {
             .await
             .unwrap();
         let respond = async {
-            let (mut socket, _) = server.accept().await.unwrap();
-            let mut buf = [0; 1024];
-            socket.read(&mut buf).await.unwrap();
-            socket
-                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
-                .await
-                .unwrap();
+            let mut last = 0;
+            for status in [401, 408, 429, 404] {
+                let (mut socket, _) = server.accept().await.unwrap();
+                let mut buf = Vec::new();
+                let req = loop {
+                    assert!(socket.read_buf(&mut buf).await.unwrap() > 0);
+                    if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        if let Ok(req) = serde_json::from_slice::<serde_json::Value>(&buf[i + 4..])
+                        {
+                            break req;
+                        }
+                    }
+                };
+                let ts = req["timestamp_ms"].as_u64().unwrap();
+                assert!(ts > last);
+                last = ts;
+                let reply = format!(
+                    "HTTP/1.1 {status} Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                );
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            }
         };
-        let poll = listen(Arc::new(Mutex::new(host)), ep.clone(), base, false);
+        // The fixture speaks plain HTTP even on HTTPS-only builds.
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let host = Arc::new(Mutex::new(host));
+        let mut listeners = tokio::task::JoinSet::new();
+        let start = || {
+            let (host, ep, base) = (host.clone(), ep.clone(), base.clone());
+            let http = http.clone();
+            async move {
+                poll(&http, &host, &ep, &base, false, Duration::from_millis(20)).await;
+            }
+        };
         timeout(Duration::from_secs(2), async {
-            tokio::join!(respond, poll)
+            listeners.spawn(start());
+            let (mut stalled, _) = server.accept().await.unwrap();
+            let mut buf = [0; 1024];
+            assert!(stalled.read(&mut buf).await.unwrap() > 0);
+            listeners.shutdown().await;
+            assert!(listeners.is_empty());
+            loop {
+                match stalled.read(&mut buf).await {
+                    Ok(0) => break,
+                    Ok(_) => continue,
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => break,
+                    Err(e) => panic!("unexpected poll shutdown error: {e}"),
+                }
+            }
+            listeners.spawn(start());
+            let (_, ended) = tokio::join!(respond, listeners.join_next());
+            ended.unwrap().unwrap();
         })
         .await
         .unwrap();

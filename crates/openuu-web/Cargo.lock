@@ -2073,6 +2073,7 @@ dependencies = [
  "hex",
  "iroh",
  "js-sys",
+ "noq-proto",
  "prost",
  "prost-build",
  "protoc-bin-vendored",

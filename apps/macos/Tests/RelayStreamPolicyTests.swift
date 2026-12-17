@@ -270,6 +270,8 @@ enum RelayStreamPolicyTests {
         let high = RelayStreamBudget(maxLongEdge: 1600, maxFPS: 25, maxBitrateKbps: 3200)!
         precondition(policy.apply(mid, previous: nil) == mid)
         precondition(policy.apply(low, previous: mid) == low)
+        let cc = RelayStreamBudget(maxLongEdge: 960, maxFPS: 30, maxBitrateKbps: 900, cc: true)
+        precondition(policy.apply(cc, previous: low)?.cc == true)
         let interim = policy.apply(mid, previous: low)
         precondition(interim == RelayStreamBudget(maxLongEdge: 480, maxFPS: 15, maxBitrateKbps: 500))
         precondition(policy.apply(high, previous: interim)?.maxLongEdge == 480)
@@ -585,21 +587,51 @@ enum RelayStreamPolicyTests {
         direct.advance()
         precondition(direct.level == 0 && direct.nextDelayMs == nil)
 
-        // CC=true congestion-control budget applies bitrate across all quality modes
-        // and never drops FPS on directDetail or locked mode, even at low bitrates (1-5 Mbps on 1440p).
+        // CC=true congestion-control budget applies bitrate as a ceiling across all quality modes:
+        // - high/auto keep full WAN direct cadence (45 fps)
+        // - locked trades down FPS to preserve native-resolution detail, with a 20 fps floor
+        // - idle refinement remains enabled when uncongested so static text converges crisply
+        // - locked encodes native Retina pixels up to 3840 when not capped by client maxLongEdge
         let ccEngine = ScreenCaptureEngine()
         ccEngine.networkTier = .wanDirect
         ccEngine.linkRTTMs = 25
-        for mode in [StreamQualityMode.high, StreamQualityMode.locked, StreamQualityMode.auto] {
+        for mode in [StreamQualityMode.high, StreamQualityMode.auto] {
             ccEngine.clientQuality = ClientStreamQualityConfig(mode: mode)
-            for kbps in [5_000, 3_000, 2_000, 1_000] {
+            for kbps in [10_000, 5_000, 3_000, 2_000, 1_000] {
                 ccEngine.relayBudget = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: kbps, cc: true)
+                precondition(ccEngine.idleRefinementDelay(frameInterval: 1.0 / 45.0) == 0.180)
                 let ccFPS = ccEngine.effectiveTargetFPS(baseFPS: 60, encodedPixels: 2560 * 1440)
                 precondition(ccFPS == 45, "mode=\(mode) kbps=\(kbps): cc=true must keep full WAN direct cadence 45, got \(ccFPS)")
                 let ccBps = ccEngine.computeTargetBitrate(width: 2560, height: 1440, fps: ccFPS)
                 precondition(ccBps <= kbps * 1000, "mode=\(mode) kbps=\(kbps): cc=true must cap bitrate, got \(ccBps)")
             }
         }
+        // High mode under cc=true uses ~1.0 bit/pixel target rather than filling a 10 Mbps budget.
+        ccEngine.clientQuality = ClientStreamQualityConfig(mode: .high)
+        ccEngine.relayBudget = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 10_000, cc: true)
+        let highCCBps = ccEngine.computeTargetBitrate(width: 2560, height: 1440, fps: 45)
+        precondition((2_800_000...3_200_000).contains(highCCBps), "expected compact ~3.0 Mbps cc target for 1440p, got \(highCCBps)")
+
+        // Locked mode under cc=true encodes native Retina pixels up to 3840, keeps >= 20 fps floor,
+        // enables idle refinement, and uses compact motion bitrate.
+        ccEngine.clientQuality = ClientStreamQualityConfig(mode: .locked, maxLongEdge: 3840, maxFPS: 60, maxBitrateKbps: 8500)
+        ccEngine.relayBudget = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 10_000, cc: true)
+        precondition(ccEngine.effectiveEncodeDimensions(for: CGSize(width: 1399, height: 747)) == (2798, 1494))
+        precondition(ccEngine.effectiveEncodeDimensions(for: CGSize(width: 1920, height: 1080)) == (3840, 2160))
+        precondition(ccEngine.idleRefinementDelay(frameInterval: 1.0 / 25.0) == 0.180)
+        let locked1440FPS = ccEngine.effectiveTargetFPS(baseFPS: 60, encodedPixels: 2560 * 1440)
+        precondition(locked1440FPS == 28, "expected locked cc detailFPS 28 at 8.5 Mbps / 1440p, got \(locked1440FPS)")
+        let locked1440Bps = ccEngine.computeTargetBitrate(width: 2560, height: 1440, fps: locked1440FPS)
+        precondition((2_800_000...3_200_000).contains(locked1440Bps), "expected compact ~3.0 Mbps locked cc target, got \(locked1440Bps)")
+        for kbps in [5_000, 3_000, 2_000, 1_000] {
+            ccEngine.relayBudget = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: kbps, cc: true)
+            let ccFPS = ccEngine.effectiveTargetFPS(baseFPS: 60, encodedPixels: 2560 * 1440)
+            precondition(ccFPS == 20, "locked kbps=\(kbps): cc=true must enforce 20 fps floor, got \(ccFPS)")
+            precondition(ccEngine.idleRefinementDelay(frameInterval: 1.0 / Double(ccFPS)) == 0.180)
+            let ccBps = ccEngine.computeTargetBitrate(width: 2560, height: 1440, fps: ccFPS)
+            precondition(ccBps <= kbps * 1000, "locked kbps=\(kbps): cc=true must cap bitrate, got \(ccBps)")
+        }
+
         ccEngine.clientQuality = ClientStreamQualityConfig(mode: .high)
         ccEngine.relayBudget = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 5_000, cc: true)
         ccEngine.networkTier = .lan

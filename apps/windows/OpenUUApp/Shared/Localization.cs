@@ -842,13 +842,14 @@ public static class L10n
         ["status.copy_logs"] = ("复制诊断日志", "複製診斷日誌", "Copy Logs"),
 
         // Tray Menu
-        ["tray.open_main"] = ("打开 OpenUU 主面板", "開啟 OpenUU 主面板", "Open OpenUU"),
+        ["brand.name"] = ("串门", "串門", "SoloPane"),
+        ["tray.open_main"] = ("打开 串门 主面板", "開啟 串門 主面板", "Open SoloPane"),
         ["tray.toggle_host"] = ("开启 / 关闭本机被控", "開啟 / 關閉本機被控", "Start / Stop Host"),
         ["tray.relaunch_admin"] = ("以管理员权限重启 (支持操控管理员窗口)", "以系統管理員權限重啟 (支援操控管理員視窗)", "Restart as Administrator (Elevated Windows)"),
         ["tray.disconnect_all"] = ("断开所有远控连接", "中斷所有遠控連線", "Disconnect All Sessions"),
-        ["tray.quit"] = ("退出 OpenUU", "結束 OpenUU", "Quit OpenUU"),
-        ["tray.tooltip"] = ("OpenUU - 免费开源远程控制", "OpenUU - 免費開源遠端控制", "OpenUU - Free Open-Source Remote Control"),
-        ["tray.minimized_log"] = ("OpenUU 已最小化到系统托盘继续运行", "OpenUU 已最小化到系統匣繼續執行", "OpenUU minimized to system tray"),
+        ["tray.quit"] = ("退出 串门", "結束 串門", "Quit SoloPane"),
+        ["tray.tooltip"] = ("串门 - 免费开源远程控制", "串門 - 免費開源遠端控制", "SoloPane - Free Open-Source Remote Control"),
+        ["tray.minimized_log"] = ("串门 已最小化到系统托盘继续运行", "串門 已最小化到系統匣繼續執行", "SoloPane minimized to system tray"),
 
         // Page 1: Remote Control Home
         ["home.allow_host_title"] = ("🖥  允许控制本机", "🖥  允許控制本機", "🖥  Allow Control"),
@@ -942,7 +943,7 @@ public static class L10n
         ["tail.system"] = ("系统客户端", "系統用戶端", "System client"),
         ["tail.plugin"] = ("独立插件", "獨立外掛程式", "Standalone plugin"),
         ["tail.only"] = ("新建远控连接仅用 Tailscale", "新建遠端連線僅用 Tailscale", "Use only Tailscale for new connections"),
-        ["tail.hint"] = ("在同一 Tailscale 网络中，可用 9 位设备码和访问密码连接。必要时通过 OpenUU 寻址服务核对身份。仅用模式不会回退到其他远控线路。", "在同一 Tailscale 網路中，可用 9 位裝置碼與存取密碼連線。必要時透過 OpenUU 尋址服務核對身分。僅用模式不會切換至其他遠端連線。", "Use your 9-digit code and password on the same tailnet. OpenUU may look up device identity. Tailscale-only connections never fall back to other routes."),
+        ["tail.hint"] = ("在同一 Tailscale 网络中，可用 9 位设备码和访问密码连接。必要时通过 串门 寻址服务核对身份。仅用模式不会回退到其他远控线路。", "在同一 Tailscale 網路中，可用 9 位裝置碼與存取密碼連線。必要時透過 串門 尋址服務核對身分。僅用模式不會切換至其他遠端連線。", "Use your 9-digit code and password on the same tailnet. SoloPane may look up device identity. Tailscale-only connections never fall back to other routes."),
         ["tail.service"] = ("Windows 服务接管被控时，独立插件仅用于控制其他设备。无人值守被控请使用系统 Tailscale。", "Windows 服務接管被控時，獨立外掛程式僅用於控制其他裝置。無人值守請使用系統 Tailscale。", "While the Windows service hosts, the standalone plugin is for outgoing sessions only. Use system Tailscale for unattended hosting."),
         ["tail.starting"] = ("正在连接…", "正在連線…", "Connecting…"),
         ["tail.ready"] = ("已连接", "已連線", "Connected"),
@@ -950,7 +951,7 @@ public static class L10n
         ["tail.direct"] = ("Tailscale 直连", "Tailscale 直連", "Tailscale direct"),
         ["tail.relay"] = ("Tailscale 中继", "Tailscale 中繼", "Tailscale relay"),
         ["tail.iroh"] = ("Iroh 直连", "Iroh 直連", "Iroh direct"),
-        ["tail.openuu"] = ("OpenUU 中继", "OpenUU 中繼", "OpenUU relay"),
+        ["tail.openuu"] = ("串门 中继", "串門 中繼", "SoloPane relay"),
         ["tail.login"] = ("等待登录", "等待登入", "Waiting for sign-in"),
         ["tail.approval"] = ("等待网络管理员批准", "等待網路管理員批准", "Waiting for admin approval"),
         ["tail.unavailable"] = ("连接不可用，请检查网络后重试", "連線不可用，請檢查網路後重試", "Unavailable. Check your network and retry."),
@@ -1010,7 +1011,7 @@ public static class L10n
         ["sec.lock_on_disconnect"] = ("断开远程连接后自动锁屏", "斷開遠端連線後自動鎖定螢幕", "Auto-lock screen on disconnect"),
         ["unlock.section_title"] = ("锁屏自动解锁（仅本机存储）", "鎖定螢幕自動解鎖（僅本機儲存）", "Lock-Screen Auto-Unlock (Host-Only)"),
         ["unlock.section_desc"] = ("仅当已信任的老设备打开远程应用且本机处于锁屏时自动解锁。凭据使用 Windows DPAPI 加密保存在本机，永不经网络传输；连续失败 2 次自动停用。", "僅當已信任的舊裝置開啟遠端應用且本機處於鎖屏時自動解鎖。憑證使用 Windows DPAPI 加密儲存在本機，永不經網路傳輸；連續失敗 2 次自動停用。", "Automatically unlocks only when a previously trusted peer starts a remote app while locked. Credentials are DPAPI-encrypted on this host and never leave this machine; auto-disables after 2 consecutive failures."),
-        ["unlock.needs_service"] = ("请先安装并启动 OpenUU Windows 服务，才能在锁屏安全桌面（Winlogon）中执行自动解锁。", "請先安裝並啟動 OpenUU Windows 服務，才能在鎖定螢幕安全桌面（Winlogon）中執行自動解鎖。", "Install and start the OpenUU Windows Service first to enable automatic unlock on the Winlogon secure desktop."),
+        ["unlock.needs_service"] = ("请先安装并启动 串门 Windows 服务，才能在锁屏安全桌面（Winlogon）中执行自动解锁。", "請先安裝並啟動 串門 Windows 服務，才能在鎖定螢幕安全桌面（Winlogon）中執行自動解鎖。", "Install and start the SoloPane Windows Service first to enable automatic unlock on the Winlogon secure desktop."),
         ["unlock.enable"] = ("启用锁屏自动解锁", "啟用鎖定螢幕自動解鎖", "Enable lock-screen auto-unlock"),
         ["unlock.relock_on_disconnect"] = ("由自动解锁打开的会话，断开后重新锁屏", "由自動解鎖開啟的工作階段，斷開後重新鎖屏", "Re-lock screen on disconnect after auto-unlock"),
         ["unlock.kind_password"] = ("登录密码", "登入密碼", "Password"),
@@ -1064,9 +1065,9 @@ public static class L10n
         ["net.allow_insecure"] = ("允许自签 TLS 证书", "允許自簽 TLS 憑證", "Allow self-signed TLS"),
         ["net.direct_interface"] = ("允许 P2P 通过物理网卡直连", "允許 P2P 透過實體網卡直連", "Allow direct P2P over physical adapters"),
         ["net.direct_interface_hint"] = (
-            "默认跟随系统路由。开启后可能绕过本机代理或 VPN，向 STUN 服务器和对端公开真实公网 IP。探测失败会自动回退。保存后请重启 OpenUU 及其后台服务（如已启用）。",
-            "預設跟隨系統路由。開啟後可能繞過本機代理或 VPN，向 STUN 伺服器和對端公開真實公網 IP。探測失敗會自動回退。儲存後請重新啟動 OpenUU 及其背景服務（如已啟用）。",
-            "Uses system routing by default and if probing fails. Enabling this may bypass your proxy or VPN and reveal your public IP to STUN servers and peers. After saving, restart OpenUU and its background service if enabled."),
+            "默认跟随系统路由。开启后可能绕过本机代理或 VPN，向 STUN 服务器和对端公开真实公网 IP。探测失败会自动回退。保存后请重启 串门 及其后台服务（如已启用）。",
+            "預設跟隨系統路由。開啟後可能繞過本機代理或 VPN，向 STUN 伺服器和對端公開真實公網 IP。探測失敗會自動回退。儲存後請重新啟動 串門 及其背景服務（如已啟用）。",
+            "Uses system routing by default and if probing fails. Enabling this may bypass your proxy or VPN and reveal your public IP to STUN servers and peers. After saving, restart SoloPane and its background service if enabled."),
         ["net.cross_subnet_lan"] = ("允许跨子网私网直连探测（多 VLAN / Site-to-Site 组网）", "允許跨子網私網直連探測（多 VLAN / Site-to-Site 組網）", "Allow cross-subnet private IP direct probing (multi-VLAN / Site-to-Site VPN)"),
         ["net.cross_subnet_lan_hint"] = (
             "默认仅探测同 /24 网段内网地址。开启后在设备码建连竞速时会并发探测对端其他 RFC1918 私网地址（需 TLS 证书指纹匹配），适用于企业多 VLAN、大子网或路由器级 ZeroTier / EasyTier / WireGuard 异地组网。",
@@ -1085,34 +1086,34 @@ public static class L10n
         ["net.open_log_dir"] = ("打开日志目录", "開啟日誌目錄", "Open Log Folder"),
         ["net.selfhost_prompt"] = (
             """
-            请帮我部署一套私有的 OpenUU 跨网寻址（Coord）与打洞中继（Relay）服务器。
+            请帮我部署一套私有的 SoloPane 跨网寻址（Coord）与打洞中继（Relay）服务器。
             开源仓库地址：https://github.com/onekb/OpenUU （请先拉取或阅读仓库下的 deploy/ 目录与 README.md）。
 
             部署要求：
             1. 云服务器方案请参考 `deploy/docker-compose.yml`、`deploy/Dockerfile.coord` 与 `deploy/Caddyfile`；零暴露公网 IP 方案请参考 `deploy/cloudflare-worker` 与 `deploy/cloudflare-relay-worker`（Cloudflare Workers + D1 + Tunnel）。
             2. 先向我确认服务器 SSH 信息与解析好的 Coord / Relay 二级域名（或是否采用纯 IP 自签证书 / Cloudflare 方案）。
             3. 自动完成容器构建启动、HTTPS 证书签发、端口放行（TCP 80/443，UDP 443/3478/7842）及中继鉴权 Bearer Token 配置，并验证 `/health` 接口返回正常。
-            4. 部署完成后，直接输出需要填入 OpenUU「网络与日志」页面的三项配置：设备码寻址 (Coord URL)、打洞与中继 (Relay URL)、中继鉴权 Token。
+            4. 部署完成后，直接输出需要填入 SoloPane「网络与日志」页面的三项配置：设备码寻址 (Coord URL)、打洞与中继 (Relay URL)、中继鉴权 Token。
             """,
             """
-            請幫我部署一套私有的 OpenUU 跨網尋址（Coord）與打洞中繼（Relay）伺服器。
+            請幫我部署一套私有的 SoloPane 跨網尋址（Coord）與打洞中繼（Relay）伺服器。
             開源倉庫網址：https://github.com/onekb/OpenUU （請先拉取或閱讀倉庫下的 deploy/ 目錄與 README.md）。
 
             部署需求：
             1. 雲端伺服器方案請參考 `deploy/docker-compose.yml`、`deploy/Dockerfile.coord` 與 `deploy/Caddyfile`；零暴露公網 IP 方案請參考 `deploy/cloudflare-worker` 與 `deploy/cloudflare-relay-worker`（Cloudflare Workers + D1 + Tunnel）。
             2. 先向我確認伺服器 SSH 資訊與解析好的 Coord / Relay 子網域（或是否採用純 IP 自簽憑證 / Cloudflare 方案）。
             3. 自動完成容器建置啟動、HTTPS 憑證簽發、連接埠放行（TCP 80/443，UDP 443/3478/7842）及中繼驗證 Bearer Token 設定，並驗證 `/health` 介面回傳正常。
-            4. 部署完成後，直接輸出需要填入 OpenUU「網路與日誌」頁面的三項設定：裝置碼尋址 (Coord URL)、打洞與中繼 (Relay URL)、中繼驗證 Token。
+            4. 部署完成後，直接輸出需要填入 SoloPane「網路與日誌」頁面的三項設定：裝置碼尋址 (Coord URL)、打洞與中繼 (Relay URL)、中繼驗證 Token。
             """,
             """
-            Please help me deploy a private OpenUU WAN Signaling (Coord) and Traversal Relay server.
+            Please help me deploy a private SoloPane WAN Signaling (Coord) and Traversal Relay server.
             Repository: https://github.com/onekb/OpenUU (please review the deploy/ directory and README.md first).
 
             Requirements:
             1. For VPS deployment, follow `deploy/docker-compose.yml`, `deploy/Dockerfile.coord`, and `deploy/Caddyfile`; for zero-exposed-IP deployment, follow `deploy/cloudflare-worker` and `deploy/cloudflare-relay-worker` (Cloudflare Workers + D1 + Tunnel).
             2. Confirm my server SSH details and DNS records for the Coord / Relay subdomains (or IP self-signed / Cloudflare mode) before making changes.
             3. Build and start the services, issue HTTPS certificates, open required ports (TCP 80/443, UDP 443/3478/7842), configure the relay Bearer Token, and verify `/health` responds normally.
-            4. When done, output the three values to paste into OpenUU's "Network & Logs" tab: Signaling (Coord URL), Traversal (Relay URL), and Relay Auth Token.
+            4. When done, output the three values to paste into SoloPane's "Network & Logs" tab: Signaling (Coord URL), Traversal (Relay URL), and Relay Auth Token.
             """
         ),
 
@@ -1163,7 +1164,7 @@ public static class L10n
         ["upd.btn.view_notes"] = ("查看版本说明", "檢視版本說明", "View Release Notes"),
         ["upd.btn.checking"] = ("正在检查...", "正在檢查...", "Checking..."),
         ["upd.btn.check_now"] = ("立即检查更新", "立即檢查更新", "Check for Updates"),
-        ["upd.dlg.title"] = ("OpenUU 版本更新", "OpenUU 版本更新", "OpenUU Software Update"),
+        ["upd.dlg.title"] = ("串门 版本更新", "串門 版本更新", "SoloPane Software Update"),
         ["upd.dlg.notes_title"] = ("更新内容说明", "更新內容說明", "Release Notes"),
         ["upd.dlg.cancel_dl"] = ("取消下载", "取消下載", "Cancel"),
         ["upd.dlg.skip"] = ("忽略此版本", "忽略此版本", "Skip Version"),
@@ -1214,7 +1215,7 @@ public static class L10n
         // ProxyWindow & DragOut Transfer
         ["proxy.syncing"] = ("正在同步远端应用画面...", "正在同步遠端應用畫面...", "Syncing remote app display..."),
         ["proxy.hevc_missing_title"] = ("系统缺少 HEVC 解码器，正在尝试回退 H.264...", "系統缺少 HEVC 解碼器，正在嘗試回退 H.264...", "HEVC decoder unavailable — falling back to H.264..."),
-        ["proxy.hevc_missing_hint"] = ("已请求远端切换为 H.264 编码。若画面仍未恢复，请将远端 OpenUU 升级至最新版本，或在 Microsoft Store 安装 HEVC 视频扩展。", "已請求遠端切換為 H.264 編碼。若畫面仍未恢復，請將遠端 OpenUU 升級至最新版本，或在 Microsoft Store 安裝 HEVC 視訊延伸模組。", "Requested H.264 from the remote host. If video still does not appear, update OpenUU on the remote host or install HEVC Video Extensions from Microsoft Store."),
+        ["proxy.hevc_missing_hint"] = ("已请求远端切换为 H.264 编码。若画面仍未恢复，请将远端 串门 升级至最新版本，或在 Microsoft Store 安装 HEVC 视频扩展。", "已請求遠端切換為 H.264 編碼。若畫面仍未恢復，請將遠端 串門 升級至最新版本，或在 Microsoft Store 安裝 HEVC 視訊延伸模組。", "Requested H.264 from the remote host. If video still does not appear, update SoloPane on the remote host or install HEVC Video Extensions from Microsoft Store."),
         ["proxy.close_remote"] = ("✕ 关对端窗", "✕ 關對端窗", "✕ Close App"),
         ["proxy.close_remote_tip"] = ("关闭被控端上的这个软件窗口 (⌘W / Alt+F4)", "關閉被控端上的這個軟體視窗 (⌘W / Alt+F4)", "Close this window on the remote computer (⌘W / Alt+F4)"),
         ["proxy.default_title"] = ("远程窗口", "遠端視窗", "Remote Window"),
@@ -1282,7 +1283,7 @@ public static class L10n
         ["state.deleted_device"] = ("已从设备列表删除: {0}", "已從裝置清單刪除: {0}", "Removed device: {0}"),
         ["state.wan_save_failed"] = ("[网络] 保存失败，请重试。", "[網路] 儲存失敗，請重試。", "[Network] Could not save settings. Please try again."),
         ["state.wan_service_unconfirmed"] = ("[网络] 已在本机保存，后台服务未确认。请检查服务版本和运行状态后重新保存。", "[網路] 已在本機儲存，背景服務未確認。請檢查服務版本和執行狀態後重新儲存。", "[Network] Saved locally. Check the background service version and status, then save again to confirm sync."),
-        ["state.direct_interface_saved"] = ("[网络] 已保存直连设置，请重启 OpenUU 及其后台服务（如已启用）。", "[網路] 已儲存直連設定，請重新啟動 OpenUU 及其背景服務（如已啟用）。", "[Network] Saved P2P settings. Restart OpenUU and its background service if enabled."),
+        ["state.direct_interface_saved"] = ("[网络] 已保存直连设置，请重启 串门 及其后台服务（如已启用）。", "[網路] 已儲存直連設定，請重新啟動 串門 及其背景服務（如已啟用）。", "[Network] Saved P2P settings. Restart SoloPane and its background service if enabled."),
         ["state.wan_saved_restart"] = ("[网络] 已保存跨网配置（重启被控服务后将向新服务器注册本机设备码）", "[網路] 已儲存跨網設定（重啟被控服務後將向新伺服器註冊本機裝置碼）", "[Network] WAN config saved (restart Host to re-register device code)"),
         ["state.wan_saved"] = ("[网络] 已保存跨网打洞与中继配置", "[網路] 已儲存跨網打洞與中繼設定", "[Network] WAN signaling & relay config saved"),
         ["state.host_start_fail"] = ("启动本机被控服务失败（请检查端口是否占用）", "啟動本機被控服務失敗（請檢查連接埠是否佔用）", "Failed to start Host service (check if port is in use)"),
@@ -1292,7 +1293,7 @@ public static class L10n
         ["state.host_applist_fail"] = ("[被控端] 获取应用列表失败: {0}", "[被控端] 取得應用清單失敗: {0}", "[Host] Failed to list apps: {0}"),
         ["state.host_pasted_drops"] = ("[被控端] 已接收并粘贴 {0} 个拖入文件", "[被控端] 已接收並貼上 {0} 個拖入檔案", "[Host] Received and pasted {0} dropped file(s)"),
         ["state.copied_code"] = ("已复制本机设备代码: {0}", "已複製本機裝置代碼: {0}", "Copied device code: {0}"),
-        ["state.invite_text"] = ("【OpenUU 远程协助】\n设备代码：{0}\n访问密码：{1}", "【OpenUU 遠端協助】\n裝置代碼：{0}\n存取密碼：{1}", "[OpenUU Remote Support]\nDevice Code: {0}\nAccess PIN: {1}"),
+        ["state.invite_text"] = ("【串门 远程协助】\n设备代码：{0}\n访问密码：{1}", "【串門 遠端協助】\n裝置代碼：{0}\n存取密碼：{1}", "[SoloPane Remote Support]\nDevice Code: {0}\nAccess PIN: {1}"),
         ["state.copied_invite"] = ("已复制本机设备代码与访问密码，可直接发送给伙伴", "已複製本機裝置代碼與存取密碼，可直接傳送給夥伴", "Copied device code and access password"),
         ["state.ticket_need_host"] = ("请先开启「允许控制本机」并等待 2 秒生成跨网连接串", "請先開啟「允許控制本機」並等待 2 秒產生跨網連線串", "Enable \"Allow Remote Control\" first and wait 2 seconds for the direct link"),
         ["state.copied_ticket"] = ("已复制 openuu:// 免寻址跨网连接串", "已複製 openuu:// 免尋址跨網連線串", "Copied openuu:// direct link"),
@@ -1327,7 +1328,7 @@ public static class L10n
 
         // Windows Background Service Mode (SYSTEM / Lock Screen / UAC / Auto-Start)
         ["home.service_badge"] = ("🛡 系统服务", "🛡 系統服務", "🛡 Service"),
-        ["home.service_badge_tip"] = ("OpenUU 正以后台系统服务 (SYSTEM) 运行：支持开机未登录直连、锁屏输入密码解锁与 UAC 安全桌面控制", "OpenUU 正以後台系統服務 (SYSTEM) 執行：支援開機未登入直連、鎖定畫面輸入密碼解鎖與 UAC 安全桌面控制", "OpenUU is running as a SYSTEM background service: supports unattended boot, lock-screen unlock, and UAC prompts."),
+        ["home.service_badge_tip"] = ("串门 正以后台系统服务 (SYSTEM) 运行：支持开机未登录直连、锁屏输入密码解锁与 UAC 安全桌面控制", "串門 正以後台系統服務 (SYSTEM) 執行：支援開機未登入直連、鎖定畫面輸入密碼解鎖與 UAC 安全桌面控制", "SoloPane is running as a SYSTEM background service: supports unattended boot, lock-screen unlock, and UAC prompts."),
         ["sec.env_svc_running"] = ("✅  后台系统服务 (SYSTEM)：已运行（支持开机自启、锁屏界面输入密码解锁与 UAC 弹窗操作）", "✅  後台系統服務 (SYSTEM)：執行中（支援開機自啟、鎖定畫面輸入密碼解鎖與 UAC 彈窗操作）", "✅  Background System Service (SYSTEM): Running (supports boot auto-start, lock-screen unlock & UAC)"),
         ["sec.env_svc_connecting"] = ("⏳  后台系统服务 (SYSTEM)：正在连接会话被控进程，请稍候...", "⏳  後台系統服務 (SYSTEM)：正在連線工作階段被控處理程序，請稍候...", "⏳  Background System Service (SYSTEM): Connecting to session host worker..."),
         ["sec.env_svc_stopped"] = ("⚠  后台系统服务 (SYSTEM)：已安装但未运行（启动后可支持锁屏输入密码解锁与开机自启）", "⚠  後台系統服務 (SYSTEM)：已安裝但未執行（啟動後可支援鎖定畫面解鎖與開機自啟）", "⚠  Background System Service (SYSTEM): Installed but stopped (start to enable lock-screen unlock & boot auto-start)"),
@@ -1337,24 +1338,24 @@ public static class L10n
         ["sec.svc_restart_btn"] = ("重启服务", "重啟服務", "Restart Service"),
         ["sec.svc_uninstall_btn"] = ("卸载服务", "解除安裝服務", "Uninstall Service"),
         ["sec.service_autostart"] = ("开机自动启动被控服务（重启后无需登录桌面即可远程连接与解锁）", "開機自動啟動被控服務（重啟後無需登入桌面即可遠端連線與解鎖）", "Auto-start Host at boot (connect & unlock remotely before Windows login)"),
-        ["sec.launch_at_startup"] = ("开机自动启动 OpenUU（系统服务模式支持未登录自动运行）", "開機自動啟動 OpenUU（系統服務模式支援未登入自動執行）", "Launch OpenUU automatically at startup (pre-login ready in Service Mode)"),
+        ["sec.launch_at_startup"] = ("开机自动启动 串门（系统服务模式支持未登录自动运行）", "開機自動啟動 串門（系統服務模式支援未登入自動執行）", "Launch SoloPane automatically at startup (pre-login ready in Service Mode)"),
         ["sec.auto_start_host"] = ("启动后自动开启被控远程（允许其他设备直接连接本机）", "啟動後自動開啟被控遠端（允許其他裝置直接連線本機）", "Automatically start Host Mode on launch (ready for remote connections)"),
         ["app.log_host_auto_started"] = ("[被控端] 启动后已自动开启被控远程监听", "[被控端] 啟動後已自動開啟被控遠端監聽", "[Host] Automatically started Host Mode on launch"),
         ["svc.log_autostart_on"] = ("[启动] 已开启开机自动启动", "[啟動] 已開啟開機自動啟動", "[Startup] Launch at startup enabled"),
         ["svc.log_autostart_off"] = ("[启动] 已关闭开机自动启动", "[啟動] 已關閉開機自動啟動", "[Startup] Launch at startup disabled"),
         ["svc.log_autostart_fail"] = ("[启动] 设置开机自启失败: {0}", "[啟動] 設定開機自啟失敗: {0}", "[Startup] Failed to update launch at startup: {0}"),
-        ["host.secure_desktop_blocked"] = ("当前处于 Windows 锁屏/UAC 安全桌面，非系统服务模式无法访问；请在「安全与画质」安装后台系统服务", "目前處於 Windows 鎖定畫面/UAC 安全桌面，非系統服務模式無法存取；請在「安全與畫質」安裝後台系統服務", "Windows Secure Desktop (Lock Screen/UAC) blocked access; install OpenUU Background Service in Settings."),
+        ["host.secure_desktop_blocked"] = ("当前处于 Windows 锁屏/UAC 安全桌面，非系统服务模式无法访问；请在「安全与画质」安装后台系统服务", "目前處於 Windows 鎖定畫面/UAC 安全桌面，非系統服務模式無法存取；請在「安全與畫質」安裝後台系統服務", "Windows Secure Desktop (Lock Screen/UAC) blocked access; install SoloPane Background Service in Settings."),
         ["host.input_locked_single_win"] = ("Windows 当前处于锁屏/安全桌面，后台单窗口无法点击，请先切到「整台电脑桌面」解锁", "Windows 目前處於鎖定畫面/安全桌面，後台單視窗無法點擊，請先切到「整台電腦桌面」解鎖", "Windows is locked on Secure Desktop; switch to Full Desktop to unlock before interacting with single windows."),
-        ["svc.log_installing"] = ("[服务] 正在迁移设备配置并安装 OpenUU 后台系统服务...", "[服務] 正在移轉裝置設定並安裝 OpenUU 後台系統服務...", "[Service] Migrating config and installing OpenUU Windows Service..."),
-        ["svc.log_installed"] = ("[服务] 已安装并启动后台系统服务（现已支持锁屏解锁、UAC 与开机自启）", "[服務] 已安裝並啟動後台系統服務（現已支援鎖定畫面解鎖、UAC 與開機自啟）", "[Service] OpenUU Windows Service installed and running (lock screen, UAC & boot auto-start enabled)"),
+        ["svc.log_installing"] = ("[服务] 正在迁移设备配置并安装 串门 后台系统服务...", "[服務] 正在移轉裝置設定並安裝 串門 後台系統服務...", "[Service] Migrating config and installing SoloPane Windows Service..."),
+        ["svc.log_installed"] = ("[服务] 已安装并启动后台系统服务（现已支持锁屏解锁、UAC 与开机自启）", "[服務] 已安裝並啟動後台系統服務（現已支援鎖定畫面解鎖、UAC 與開機自啟）", "[Service] SoloPane Windows Service installed and running (lock screen, UAC & boot auto-start enabled)"),
         ["svc.log_install_fail"] = ("[服务] 安装系统服务失败: {0}", "[服務] 安裝系統服務失敗: {0}", "[Service] Failed to install service: {0}"),
-        ["svc.log_starting"] = ("[服务] 正在启动 OpenUU 后台系统服务...", "[服務] 正在啟動 OpenUU 後台系統服務...", "[Service] Starting OpenUU Windows Service..."),
-        ["svc.log_started"] = ("[服务] 后台系统服务已启动", "[服務] 後台系統服務已啟動", "[Service] OpenUU Windows Service started"),
+        ["svc.log_starting"] = ("[服务] 正在启动 串门 后台系统服务...", "[服務] 正在啟動 串門 後台系統服務...", "[Service] Starting SoloPane Windows Service..."),
+        ["svc.log_started"] = ("[服务] 后台系统服务已启动", "[服務] 後台系統服務已啟動", "[Service] SoloPane Windows Service started"),
         ["svc.log_start_fail"] = ("[服务] 启动系统服务失败: {0}", "[服務] 啟動系統服務失敗: {0}", "[Service] Failed to start service: {0}"),
-        ["svc.log_restarting"] = ("[服务] 正在重启 OpenUU 后台系统服务...", "[服務] 正在重啟 OpenUU 後台系統服務...", "[Service] Restarting OpenUU Windows Service..."),
-        ["svc.log_restarted"] = ("[服务] 后台系统服务已重启", "[服務] 後台系統服務已重啟", "[Service] OpenUU Windows Service restarted"),
-        ["svc.log_uninstalling"] = ("[服务] 正在停止并卸载 OpenUU 后台系统服务...", "[服務] 正在停止並解除安裝 OpenUU 後台系統服務...", "[Service] Stopping and uninstalling OpenUU Windows Service..."),
-        ["svc.log_uninstalled"] = ("[服务] 已卸载后台系统服务（已切回普通模式）", "[服務] 已解除安裝後台系統服務（已切回一般模式）", "[Service] OpenUU Windows Service uninstalled (switched back to standalone mode)"),
+        ["svc.log_restarting"] = ("[服务] 正在重启 串门 后台系统服务...", "[服務] 正在重啟 串門 後台系統服務...", "[Service] Restarting SoloPane Windows Service..."),
+        ["svc.log_restarted"] = ("[服务] 后台系统服务已重启", "[服務] 後台系統服務已重啟", "[Service] SoloPane Windows Service restarted"),
+        ["svc.log_uninstalling"] = ("[服务] 正在停止并卸载 串门 后台系统服务...", "[服務] 正在停止並解除安裝 串門 後台系統服務...", "[Service] Stopping and uninstalling SoloPane Windows Service..."),
+        ["svc.log_uninstalled"] = ("[服务] 已卸载后台系统服务（已切回普通模式）", "[服務] 已解除安裝後台系統服務（已切回一般模式）", "[Service] SoloPane Windows Service uninstalled (switched back to standalone mode)"),
         ["svc.log_uninstall_fail"] = ("[服务] 卸载系统服务失败: {0}", "[服務] 解除安裝系統服務失敗: {0}", "[Service] Failed to uninstall service: {0}"),
 
         // Link Health Diagnostics ("链路检测")
@@ -1416,7 +1417,7 @@ public static class L10n
         ["diag.path_p2p_v6_title"] = ("跨网 IPv6 点对点直连（高速近道）", "跨網 IPv6 點對點直連（高速近道）", "Direct IPv6 Peer-to-Peer"),
         ["diag.path_p2p_v4_title"] = ("跨网点对点打洞直连（未绕中转）", "跨網點對點打洞直連（未繞中轉）", "Direct IPv4 Hole-Punched P2P"),
         ["diag.path_p2p_desc"] = ("两台电脑已成功直接牵线，不经过任何中转服务器，最高网速仅取决于对方宽带的上传速度。", "兩台電腦已成功直接牽線，不經過任何中轉伺服器，最高網速僅取決於對方寬頻的上傳速度。", "Both computers are connected directly peer-to-peer without relay throttling; speed is only bounded by ISP upload bandwidth."),
-        ["diag.path_tun_note"] = ("（提示：本机开启了虚拟网卡 {0}，如遇断流可将 OpenUU 设为直连）", "（提示：本機開啟了虛擬網卡 {0}，如遇斷流可將 OpenUU 設為直連）", "(Note: local VPN/TUN {0} is active; bypass OpenUU if drops occur.)"),
+        ["diag.path_tun_note"] = ("（提示：本机开启了虚拟网卡 {0}，如遇断流可将 串门 设为直连）", "（提示：本機開啟了虛擬網卡 {0}，如遇斷流可將 串門 設為直連）", "(Note: local VPN/TUN {0} is active; bypass SoloPane if drops occur.)"),
         ["diag.path_missed_lan_title"] = ("同在一个局域网，却绕了外网中转！", "同在一個區域網路，卻繞了外網中轉！", "Same LAN Subnet Detected, Yet Routed via WAN Relay!"),
         ["diag.path_missed_lan_desc"] = ("检测到你和对方拥有同网段内网地址，但内网直连未通而被迫绕行外网服务器。常见原因：本机或对方开了 VPN/代理、连了访客 Wi-Fi（AP 隔离），或对方防火墙拦截了 UDP 39481 端口。", "偵測到你和對方擁有同網段內網位址，但內網直連未通而被迫繞行外網伺服器。常見原因：本機或對方開了 VPN/代理、連了訪客 Wi-Fi（AP 隔離），或對方防火牆攔截了 UDP 39481 連接埠。", "Both devices appear to share a local subnet, but direct LAN UDP failed and fell back to WAN relay. Check VPN/TUN proxies, Guest Wi-Fi AP isolation, or firewall rules on UDP port 39481."),
         ["diag.path_relay_tun_title"] = ("走了中转服务器（检测到本机开启了代理/VPN）", "走了中轉伺服器（偵測到本機開啟了代理/VPN）", "Routed via Relay (Local VPN / TUN Proxy Active)"),
@@ -1444,19 +1445,19 @@ public static class L10n
         ["diag.clarity_pred_uhd_title"] = ("带宽充沛，预计可满血跑 2K/原画 60 帧", "頻寬充沛，預計可滿血跑 2K/原畫 60 幀", "Ready for Full 2K/Retina 60 FPS Native Clarity"),
         ["diag.clarity_pred_uhd_desc"] = ("当前网速完全撑得起原画高分屏传输，连接后文字锐利、几乎无压缩痕迹。", "目前網速完全撐得起原畫高解析螢幕傳輸，連線後文字銳利、幾乎無壓縮痕跡。", "Measured bandwidth easily supports native high-DPI streaming with sharp text and smooth motion."),
         ["diag.clarity_pred_relay_ok_title"] = ("中转网速尚可，远控时可能会轻微降分辨率保流畅", "中轉網速尚可，遠控時可能會輕微降解析度保流暢", "Moderate Relay Speed — Adaptive Scaling May Engage"),
-        ["diag.clarity_pred_relay_ok_desc"] = ("由于当前走中转通道，连接后系统默认会适度限制最高分辨率以防卡顿；如果你主要看代码/文字，可在上方提前点「一键锁定原画清晰度」。", "由於目前走中轉通道，連線後系統預設會適度限制最高解析度以防卡頓；如果你主要看程式碼/文字，可在上方提前點「一鍵鎖定原畫清晰度」。", "Over relay, OpenUU moderately caps resolution by default to prevent lag. Pre-select \"Lock High Clarity\" above for sharper text/code."),
+        ["diag.clarity_pred_relay_ok_desc"] = ("由于当前走中转通道，连接后系统默认会适度限制最高分辨率以防卡顿；如果你主要看代码/文字，可在上方提前点「一键锁定原画清晰度」。", "由於目前走中轉通道，連線後系統預設會適度限制最高解析度以防卡頓；如果你主要看程式碼/文字，可在上方提前點「一鍵鎖定原畫清晰度」。", "Over relay, SoloPane moderately caps resolution by default to prevent lag. Pre-select \"Lock High Clarity\" above for sharper text/code."),
         ["diag.clarity_pred_hd_title"] = ("预计可稳定运行 1080P～2K 高清画面", "預計可穩定執行 1080P～2K 高清畫面", "Supports Stable 1080p–2K HD Streaming"),
         ["diag.clarity_pred_hd_desc"] = ("当前带宽足以满足日常办公、写代码与网页浏览的清晰度需求。", "目前頻寬足以滿足日常辦公、寫程式碼與網頁瀏覽的清晰度需求。", "Bandwidth is well suited for crisp everyday office work, coding, and browsing."),
         ["diag.clarity_pred_low_title"] = ("网速偏紧（{0} Mbps），连接后会自动降画质防卡死", "網速偏緊（{0} Mbps），連線後會自動降畫質防卡死", "Tight Bandwidth ({0} Mbps) — Auto Downscaling Expected"),
         ["diag.clarity_pred_low_desc"] = ("当前通道网速较低，远控时画面会自动缩小编码分辨率，文字看起来会偏软发虚；可按需求在上方选择「保清晰」或「保流畅」。", "目前通道網速較低，遠控時畫面會自動縮小編碼解析度，文字看起來會偏軟發虛；可按需求在上方選擇「保清晰」或「保流暢」。", "Due to low throughput, resolution will scale down automatically and text may look softer; choose High Clarity or Smooth mode above based on your task."),
         ["diag.dev_perm_missing_title"] = ("对方电脑缺少屏幕录制或辅助控制权限！", "對方電腦缺少螢幕錄製或輔助控制權限！", "Remote Host Is Missing Screen or Input Permissions!"),
-        ["diag.dev_perm_missing_desc"] = ("对方电脑的系统权限未开齐，会导致连接后黑屏、看不到窗口或鼠标点不动，请先在对方电脑的 OpenUU「安全与画质」页点击授权。", "對方電腦的系統權限未開齊，會導致連線後黑畫面、看不到視窗或滑鼠點不動，請先在對方電腦的 OpenUU「安全與畫質」頁點擊授權。", "Missing macOS Screen Recording or Accessibility permissions on the remote host will cause black screens or unresponsive clicks. Grant them in the host's Settings."),
+        ["diag.dev_perm_missing_desc"] = ("对方电脑的系统权限未开齐，会导致连接后黑屏、看不到窗口或鼠标点不动，请先在对方电脑的 串门「安全与画质」页点击授权。", "對方電腦的系統權限未開齊，會導致連線後黑畫面、看不到視窗或滑鼠點不動，請先在對方電腦的 串門「安全與畫質」頁點擊授權。", "Missing macOS Screen Recording or Accessibility permissions on the remote host will cause black screens or unresponsive clicks. Grant them in the host's Settings."),
         ["diag.dev_slow_decode_title"] = ("本机显卡解码耗时偏高（平均 {0} ms/帧）", "本機顯卡解碼耗時偏高（平均 {0} ms/幀）", "High Local Video Decode Time ({0} ms/frame)"),
         ["diag.dev_slow_decode_desc"] = ("你手上这台电脑解码当前高分辨率画面有些吃力，也会引起掉帧不跟手，建议点上方「抗卡顿流畅模式」降低解码负担。", "你手上這台電腦解碼目前高解析度畫面有些吃力，也會引起掉幀不跟手，建議點上方「抗卡頓流暢模式」降低解碼負擔。", "Your local machine is spending significant time decoding high-res frames; switching to Smooth Anti-Lag Mode lowers resolution and relieves GPU load."),
         ["diag.dev_good_title"] = ("双端权限与硬件编解码正常（被控端上限 {0} 帧）", "雙端權限與硬體編解碼正常（被控端上限 {0} 幀）", "Permissions & Hardware Codecs Healthy (Host Cap {0} FPS)"),
         ["diag.dev_good_desc"] = ("被控端抓屏与控制权限齐全，本机硬件解码耗时健康，电脑性能不是瓶颈。", "被控端抓屏與控制權限齊全，本機硬體解碼耗時健康，電腦效能不是瓶頸。", "Remote capture/input permissions are ready and local hardware decoding is fast — neither computer is bottlenecking the session."),
-        ["diag.dev_legacy_host_title"] = ("本机硬件解码就绪（对方 OpenUU 版本较旧）", "本機硬體解碼就緒（對方 OpenUU 版本較舊）", "Local Hardware Decoder Ready (Remote Host on Older Version)"),
-        ["diag.dev_legacy_host_desc"] = ("对方设备尚未升级至含深度体检探针的版本，暂无法在未连接时读取对方带宽兆数与系统权限；升级对方 OpenUU 后可查看完整实测数据。", "對方裝置尚未升級至含深度體檢探針的版本，暫無法在未連線時讀取對方頻寬兆數與系統權限；升級對方 OpenUU 後可檢視完整實測數據。", "The remote host is running an older OpenUU build without deep probe telemetry; updating OpenUU on the remote host unlocks exact Mbps & permission checks."),
+        ["diag.dev_legacy_host_title"] = ("本机硬件解码就绪（对方 串门 版本较旧）", "本機硬體解碼就緒（對方 串門 版本較舊）", "Local Hardware Decoder Ready (Remote Host on Older Version)"),
+        ["diag.dev_legacy_host_desc"] = ("对方设备尚未升级至含深度体检探针的版本，暂无法在未连接时读取对方带宽兆数与系统权限；升级对方 串门 后可查看完整实测数据。", "對方裝置尚未升級至含深度體檢探針的版本，暫無法在未連線時讀取對方頻寬兆數與系統權限；升級對方 串門 後可檢視完整實測數據。", "The remote host is running an older SoloPane build without deep probe telemetry; updating SoloPane on the remote host unlocks exact Mbps & permission checks."),
         ["diag.hero_perm_title"] = ("查出问题：对方电脑还没开齐系统权限", "查出問題：對方電腦還沒開齊系統權限", "Issue Found: Remote Host Needs OS Permissions"),
         ["diag.hero_missed_lan_title"] = ("查出原因：同处一个局域网却绕了外网中转", "查出原因：同處一個區域網路卻繞了外網中轉", "Root Cause: Same LAN Yet Routed Over WAN Relay"),
         ["diag.hero_jitter_title"] = ("找到卡顿原因：网络存在间歇性抖动或丢包", "找到卡頓原因：網路存在間歇性抖動或掉包", "Lag Cause Found: Network Jitter Spikes / Packet Loss"),
@@ -1494,13 +1495,13 @@ public static class L10n
         ["diag.punch_local_sym_desc"] = ("{0}。本机网络对外端口随机变化（常见于手机热点、公司网络或光猫+路由器双层 NAT），且未能通过 IPv6 直连，因此自动退回中转。", "{0}。本機網路對外連接埠隨機變化（常見於手機熱點、公司網路或光貓+路由器雙層 NAT），且未能透過 IPv6 直連，因此自動退回中轉。", "{0}. Your local network randomizes external UDP ports (common on mobile hotspots, office Wi-Fi, or double NAT) without end-to-end IPv6."),
         ["diag.punch_cgnat_title"] = ("未打通直连：缺少双端 IPv6，且运营商大内网（CGNAT）拦截了穿透", "未打通直連：缺少雙端 IPv6，且電信商大內網（CGNAT）攔截了穿透", "Direct P2P Failed: Missing End-to-End IPv6 & Blocked by ISP CGNAT"),
         ["diag.punch_cgnat_desc"] = ("{0}。双方宽带均处于运营商多层内网后面，路由器未能放行外部 UDP 穿透包，建议参照下方指南开启 IPv6 或 UPnP。", "{0}。雙方寬頻均處於電信商多層內網後面，路由器未能放行外部 UDP 穿透包，建議參照下方指南開啟 IPv6 或 UPnP。", "{0}. Both networks sit behind ISP CGNAT / strict router firewalls that dropped incoming UDP hole-punch packets. Enable IPv6 or UPnP below."),
-        ["diag.proxy_relay_detour_note"] = ("另外检测到本机开着代理软件（{0}）：若未把 OpenUU 域名设为直连（DIRECT），中转流量会绕道海外代理节点导致延迟翻倍！", "另外偵測到本機開著代理軟體（{0}）：若未把 OpenUU 網域設為直連（DIRECT），中轉流量會繞道海外代理節點導致延遲翻倍！", "Also detected an active local proxy ({0}): if OpenUU domains aren't set to DIRECT, relay traffic detours through overseas proxy nodes and inflates latency!"),
+        ["diag.proxy_relay_detour_note"] = ("另外检测到本机开着代理软件（{0}）：若未把 串门 域名设为直连（DIRECT），中转流量会绕道海外代理节点导致延迟翻倍！", "另外偵測到本機開著代理軟體（{0}）：若未把 串門 網域設為直連（DIRECT），中轉流量會繞道海外代理節點導致延遲翻倍！", "Also detected an active local proxy ({0}): if SoloPane domains aren't set to DIRECT, relay traffic detours through overseas proxy nodes and inflates latency!"),
         ["diag.guide_section_title"] = ("直连打洞提速与代理分流指南", "直連打洞提速與代理分流指南", "Direct P2P Router Setup & Proxy Bypass Guide"),
         ["diag.guide_toggle_hint"] = ("查看路由器开启直连（IPv6 / UPnP / NAT1）与代理直连分流教程（含 AI 智能体提示词）", "檢視路由器開啟直連（IPv6 / UPnP / NAT1）與代理直連分流教學（含 AI 智能體提示詞）", "Show Router P2P Guide (IPv6 / UPnP / NAT1) & Proxy Direct Rules (with AI Agent Prompts)"),
         ["diag.router_card_title"] = ("路由器开启直连指南（告别中转绕路）", "路由器開啟直連指南（告別中轉繞路）", "Router Setup for Direct P2P (Bypass Relay Caps)"),
         ["diag.router_card_sub"] = ("只需打通双端 IPv6，或改善任意一端路由器 NAT，就能从几百毫秒降到几毫秒至几十毫秒直连：", "只需打通雙端 IPv6，或改善任意一端路由器 NAT，就能從幾百毫秒降到幾毫秒至幾十毫秒直連：", "Enabling end-to-end IPv6 or relaxing NAT on either router unlocks full-speed direct P2P:"),
         ["diag.router_tip_1"] = ("1. 开启路由器与光猫 IPv6（最推荐、免公网 IPv4）：进入路由器后台打开 IPv6（选 Native / 原生模式）；若双端已有 IPv6 仍走中转，请关闭被控端路由器的「IPv6 防火墙 / SPI 防火墙」或放行 UDP 39481–39482 入站。", "1. 開啟路由器與光貓 IPv6（最推薦、免公網 IPv4）：進入路由器後台打開 IPv6（選 Native / 原生模式）；若雙端已有 IPv6 仍走中轉，請關閉被控端路由器的「IPv6 防火牆 / SPI 防火牆」或放行 UDP 39481–39482 入站。", "1. Enable Native IPv6 (Easiest, no public IPv4 needed): Turn on IPv6 on both routers. If both sides already have IPv6 yet still use Relay, disable the remote router's strict \"IPv6 SPI Firewall\" or allow inbound UDP 39481–39482."),
-        ["diag.router_tip_2"] = ("2. 开启 UPnP 自动映射：在被控端路由器「高级设置 / 端口转发」里打开 UPnP，OpenUU 会自动向路由器申请直连端口。", "2. 開啟 UPnP 自動映射：在被控端路由器「進階設定 / 連接埠轉發」裡打開 UPnP，OpenUU 會自動向路由器申請直連連接埠。", "2. Enable UPnP: Turn on UPnP in the remote router's Advanced / Port Forwarding settings so OpenUU can automatically map its UDP port."),
+        ["diag.router_tip_2"] = ("2. 开启 UPnP 自动映射：在被控端路由器「高级设置 / 端口转发」里打开 UPnP，串门 会自动向路由器申请直连端口。", "2. 開啟 UPnP 自動映射：在被控端路由器「進階設定 / 連接埠轉發」裡打開 UPnP，串門 會自動向路由器申請直連連接埠。", "2. Enable UPnP: Turn on UPnP in the remote router's Advanced / Port Forwarding settings so SoloPane can automatically map its UDP port."),
         ["diag.router_tip_3"] = ("3. 光猫改桥接 + 开启全锥形 NAT（NAT1）：若家里是「光猫拨号 + 路由器」两层路由，双重 NAT 极易打洞失败；把光猫改桥接由路由器拨号，并开启「全锥形 NAT / Full Cone NAT1」成功率最高。", "3. 光貓改橋接 + 開啟全錐形 NAT（NAT1）：若家裡是「光貓撥號 + 路由器」兩層路由，雙重 NAT 極易打洞失敗；把光貓改橋接由路由器撥號，並開啟「全錐形 NAT / Full Cone NAT1」成功率最高。", "3. Bridge ISP Modem & Enable Full Cone NAT (NAT1): Double NAT (ISP modem + Wi-Fi router both routing) breaks hole-punching. Put the ISP modem in Bridge Mode and enable Full Cone NAT / NAT1 on your router."),
         ["diag.router_tip_4"] = ("4. 端口转发或 DMZ（有公网 IPv4 时）：在被控端路由器将外部 UDP 39481 与 UDP 39482 转发到被控电脑内网 IP（比整机开 DMZ 更安全；若图省事也可对该内网 IP 开启 DMZ）。", "4. 連接埠轉發或 DMZ（有公網 IPv4 時）：在被控端路由器將外部 UDP 39481 與 UDP 39482 轉發到被控電腦內網 IP（比整機開 DMZ 更安全；若圖省事也可對該內網 IP 開啟 DMZ）。", "4. Port Forwarding or DMZ (if you have public IPv4): Forward external UDP 39481 & UDP 39482 to the remote computer's LAN IP (safer than full DMZ, though DMZ also works)."),
         ["diag.btn_copy_router_ai"] = ("复制路由器 AI 提示词", "複製路由器 AI 提示詞", "Copy Router AI Agent Prompt"),
@@ -1512,11 +1513,11 @@ public static class L10n
         ["diag.btn_copy_proxy_rules"] = ("复制直连规则片段", "複製直連規則片段", "Copy Direct Rules"),
         ["diag.btn_copy_proxy_ai"] = ("复制代理分流 AI 提示词", "複製代理分流 AI 提示詞", "Copy Proxy AI Agent Prompt"),
         ["diag.proxy_ai_hint"] = ("复制后粘贴给 AI 智能体（如 WorkBuddy、Claude、ChatGPT、豆包等）：本地桌面 Agent 可自动帮你定位并修改代理配置文件，对话式 AI 也会给出傻瓜式步骤与现成规则", "複製後貼給 AI 智能體（如 WorkBuddy、Claude、ChatGPT、豆包等）：本機桌面 Agent 可自動幫你定位並修改代理設定檔，對話式 AI 也會給出步驟與現成規則", "Paste into an AI Agent (WorkBuddy, Claude, ChatGPT, Doubao, etc.): a desktop agent can automatically locate and update your proxy config file, or guide you step by step."),
-        ["diag.router_ai_prompt_tpl"] = ("我正在优化远程桌面软件 OpenUU 的网络连接，希望打通 P2P 直连（不再走中转服务器）。\n当前链路检测结果：\n- 控制端网络：{0}\n- 被控端系统（{1}）网络：{2}\n- 打洞未通原因：{3}\n- OpenUU 直连与打洞所需端口：UDP 39481（直连 QUIC）与 UDP 39482（WAN P2P 打洞）\n\n请协助我完成配置：\n- 如果你是具备本机/浏览器操作能力的 AI Agent（如 WorkBuddy / Claude 等）：请先帮我检查本机网卡公网 IPv6、默认网关地址与 UPnP 状态，或在我打开路由器管理后台后直接协助定位相关设置项。\n- 如果你是对话式 AI（如 ChatGPT / 豆包等）：请结合我接下来提供的光猫/路由器品牌型号（或后台截图），用小白能看懂的步骤一步步教我：\n  1. 如何开启原生 IPv6，并关闭过严的 IPv6 SPI 入站防火墙（或放行 UDP 39481–39482 入站）；\n  2. 如何开启 UPnP，以及路由器里是否有「全锥形 NAT（Full Cone / NAT1）」开关；\n  3. 如何排查「光猫+路由器」双层 NAT（改光猫桥接），或在有公网 IPv4 时配置 UDP 39481–39482 端口映射 / DMZ。", "我正在最佳化遠端桌面軟體 OpenUU 的網路連線，希望打通 P2P 直連（不再走中轉伺服器）。\n目前鏈路檢測結果：\n- 控制端網路：{0}\n- 被控端系統（{1}）網路：{2}\n- 打洞未通原因：{3}\n- OpenUU 直連與打洞所需連接埠：UDP 39481（直連 QUIC）與 UDP 39482（WAN P2P 打洞）\n\n請協助我完成設定：\n- 如果你是具備本機/瀏覽器操作能力的 AI Agent（如 WorkBuddy / Claude 等）：請先幫我檢查本機網卡公網 IPv6、預設閘道位址與 UPnP 狀態，或在我開啟路由器管理後台後直接協助定位相關設定項。\n- 如果你是對話式 AI（如 ChatGPT / 豆包等）：請結合我接下來提供的光貓/路由器品牌型號（或後台截圖），用新手能看懂的步驟一步步教我：\n  1. 如何開啟原生 IPv6，並關閉過嚴的 IPv6 SPI 入站防火牆（或放行 UDP 39481–39482 入站）；\n  2. 如何開啟 UPnP，以及路由器裡是否有「全錐形 NAT（Full Cone / NAT1）」開關；\n  3. 如何排查「光貓+路由器」雙層 NAT（改光貓橋接），或在有公網 IPv4 時設定 UDP 39481–39482 連接埠轉發 / DMZ。", "I want to optimize my OpenUU remote desktop connection to achieve direct P2P instead of falling back to a relay server.\nLink Check Diagnostics:\n- Local client network: {0}\n- Remote host ({1}) network: {2}\n- Hole-punching failure cause: {3}\n- OpenUU ports: UDP 39481 (Direct QUIC) and UDP 39482 (WAN P2P Hole-Punching)\n\nPlease help me configure this:\n- If you are a desktop/browser AI Agent (e.g. WorkBuddy, Claude, Cursor, Antigravity): first inspect my local IPv6 address, default gateway, and UPnP state, or help locate the exact settings once I open my router admin page.\n- If you are a conversational AI assistant (e.g. ChatGPT, Doubao): based on the modem/router model or screenshot I share next, walk me step by step through:\n  1. Enabling native IPv6 and allowing inbound UDP 39481–39482 through the IPv6 SPI firewall;\n  2. Enabling UPnP and Full Cone NAT (NAT1) if available;\n  3. Resolving Double NAT (ISP modem bridge mode) or forwarding UDP 39481–39482 / DMZ on public IPv4."),
-        ["diag.proxy_ai_prompt_tpl"] = ("我在 {0} 电脑上使用远程控制软件 OpenUU，同时开着代理软件（检测状态：{1}），导致 P2P UDP 打洞受阻或中转流量绕道海外代理节点。\n需要将以下 OpenUU 相关流量全部设为「直连（DIRECT）」，且不被 TUN 虚拟网卡或 Fake-IP 劫持：\n- 直连进程名：{2}\n- 直连专属域名：{3}\n- 直连 STUN 打洞域名：{4}\n- 涉及直连 UDP 端口：39481, 39482\n\n请协助我完成分流配置：\n- 如果你是具备本机文件操作能力的桌面 AI Agent（如 WorkBuddy / Claude / Cursor / Antigravity 等）：请先帮我检测本机正在运行的代理客户端（如 Clash Verge、Mihomo Party、Surge、Sing-box、v2rayN 等）及其配置文件路径，先备份原配置，再直接把上述进程与域名加入 DIRECT 直连规则及 TUN Fake-IP 绕过列表，并提示我重载生效。\n- 如果你是对话式 AI（如 ChatGPT / 豆包等）：请根据我接下来告知的代理软件名称或贴出的配置，给出具体的界面点击步骤与可直接复制粘贴的规则代码。", "我在 {0} 電腦上使用遠端控制軟體 OpenUU，同時開著代理軟體（偵測狀態：{1}），導致 P2P UDP 打洞受阻或中轉流量繞道海外代理節點。\n需要將以下 OpenUU 相關流量全部設為「直連（DIRECT）」，且不被 TUN 虛擬網卡或 Fake-IP 劫持：\n- 直連處理程序名稱：{2}\n- 直連專屬網域：{3}\n- 直連 STUN 打洞網域：{4}\n- 涉及直連 UDP 連接埠：39481, 39482\n\n請協助我完成分流設定：\n- 如果你是具備本機檔案操作能力的桌面 AI Agent（如 WorkBuddy / Claude / Cursor / Antigravity 等）：請先幫我偵測本機正在執行的代理用戶端（如 Clash Verge、Mihomo Party、Surge、Sing-box、v2rayN 等）及其設定檔路徑，先備份原設定，再直接把上述處理程序與網域加入 DIRECT 直連規則及 TUN Fake-IP 繞過清單，並提示我重載生效。\n- 如果你是對話式 AI（如 ChatGPT / 豆包等）：請根據我接下來告知的代理軟體名稱或貼出的設定，給出具體的介面點擊步驟與可直接複製貼上的規則程式碼。", "I am running the OpenUU remote desktop app on {0} alongside a proxy/VPN client (detected: {1}), which blocks UDP P2P hole-punching or detours relay traffic through overseas proxy nodes.\nAll OpenUU traffic below should be routed via DIRECT and excluded from TUN Fake-IP interception:\n- Process names for DIRECT: {2}\n- Domains for DIRECT: {3}\n- STUN domains for DIRECT: {4}\n- Direct UDP ports: 39481, 39482\n\nPlease help configure this:\n- If you are a desktop AI Agent with local file access (e.g. WorkBuddy, Claude, Cursor, Antigravity): detect which proxy client (Clash Verge, Mihomo, Surge, Sing-box, v2rayN, etc.) is installed/running, back up the active profile/mixin config, add these DIRECT and Fake-IP bypass rules directly, and help reload the config.\n- If you are a conversational AI assistant (e.g. ChatGPT, Doubao): ask which proxy app I use (or read the config I paste next) and give clear GUI steps plus ready-to-paste rules."),
+        ["diag.router_ai_prompt_tpl"] = ("我正在优化远程桌面软件 串门 的网络连接，希望打通 P2P 直连（不再走中转服务器）。\n当前链路检测结果：\n- 控制端网络：{0}\n- 被控端系统（{1}）网络：{2}\n- 打洞未通原因：{3}\n- 串门 直连与打洞所需端口：UDP 39481（直连 QUIC）与 UDP 39482（WAN P2P 打洞）\n\n请协助我完成配置：\n- 如果你是具备本机/浏览器操作能力的 AI Agent（如 WorkBuddy / Claude 等）：请先帮我检查本机网卡公网 IPv6、默认网关地址与 UPnP 状态，或在我打开路由器管理后台后直接协助定位相关设置项。\n- 如果你是对话式 AI（如 ChatGPT / 豆包等）：请结合我接下来提供的光猫/路由器品牌型号（或后台截图），用小白能看懂的步骤一步步教我：\n  1. 如何开启原生 IPv6，并关闭过严的 IPv6 SPI 入站防火墙（或放行 UDP 39481–39482 入站）；\n  2. 如何开启 UPnP，以及路由器里是否有「全锥形 NAT（Full Cone / NAT1）」开关；\n  3. 如何排查「光猫+路由器」双层 NAT（改光猫桥接），或在有公网 IPv4 时配置 UDP 39481–39482 端口映射 / DMZ。", "我正在最佳化遠端桌面軟體 串門 的網路連線，希望打通 P2P 直連（不再走中轉伺服器）。\n目前鏈路檢測結果：\n- 控制端網路：{0}\n- 被控端系統（{1}）網路：{2}\n- 打洞未通原因：{3}\n- 串門 直連與打洞所需連接埠：UDP 39481（直連 QUIC）與 UDP 39482（WAN P2P 打洞）\n\n請協助我完成設定：\n- 如果你是具備本機/瀏覽器操作能力的 AI Agent（如 WorkBuddy / Claude 等）：請先幫我檢查本機網卡公網 IPv6、預設閘道位址與 UPnP 狀態，或在我開啟路由器管理後台後直接協助定位相關設定項。\n- 如果你是對話式 AI（如 ChatGPT / 豆包等）：請結合我接下來提供的光貓/路由器品牌型號（或後台截圖），用新手能看懂的步驟一步步教我：\n  1. 如何開啟原生 IPv6，並關閉過嚴的 IPv6 SPI 入站防火牆（或放行 UDP 39481–39482 入站）；\n  2. 如何開啟 UPnP，以及路由器裡是否有「全錐形 NAT（Full Cone / NAT1）」開關；\n  3. 如何排查「光貓+路由器」雙層 NAT（改光貓橋接），或在有公網 IPv4 時設定 UDP 39481–39482 連接埠轉發 / DMZ。", "I want to optimize my SoloPane remote desktop connection to achieve direct P2P instead of falling back to a relay server.\nLink Check Diagnostics:\n- Local client network: {0}\n- Remote host ({1}) network: {2}\n- Hole-punching failure cause: {3}\n- SoloPane ports: UDP 39481 (Direct QUIC) and UDP 39482 (WAN P2P Hole-Punching)\n\nPlease help me configure this:\n- If you are a desktop/browser AI Agent (e.g. WorkBuddy, Claude, Cursor, Antigravity): first inspect my local IPv6 address, default gateway, and UPnP state, or help locate the exact settings once I open my router admin page.\n- If you are a conversational AI assistant (e.g. ChatGPT, Doubao): based on the modem/router model or screenshot I share next, walk me step by step through:\n  1. Enabling native IPv6 and allowing inbound UDP 39481–39482 through the IPv6 SPI firewall;\n  2. Enabling UPnP and Full Cone NAT (NAT1) if available;\n  3. Resolving Double NAT (ISP modem bridge mode) or forwarding UDP 39481–39482 / DMZ on public IPv4."),
+        ["diag.proxy_ai_prompt_tpl"] = ("我在 {0} 电脑上使用远程控制软件 串门，同时开着代理软件（检测状态：{1}），导致 P2P UDP 打洞受阻或中转流量绕道海外代理节点。\n需要将以下 串门 相关流量全部设为「直连（DIRECT）」，且不被 TUN 虚拟网卡或 Fake-IP 劫持：\n- 直连进程名：{2}\n- 直连专属域名：{3}\n- 直连 STUN 打洞域名：{4}\n- 涉及直连 UDP 端口：39481, 39482\n\n请协助我完成分流配置：\n- 如果你是具备本机文件操作能力的桌面 AI Agent（如 WorkBuddy / Claude / Cursor / Antigravity 等）：请先帮我检测本机正在运行的代理客户端（如 Clash Verge、Mihomo Party、Surge、Sing-box、v2rayN 等）及其配置文件路径，先备份原配置，再直接把上述进程与域名加入 DIRECT 直连规则及 TUN Fake-IP 绕过列表，并提示我重载生效。\n- 如果你是对话式 AI（如 ChatGPT / 豆包等）：请根据我接下来告知的代理软件名称或贴出的配置，给出具体的界面点击步骤与可直接复制粘贴的规则代码。", "我在 {0} 電腦上使用遠端控制軟體 串門，同時開著代理軟體（偵測狀態：{1}），導致 P2P UDP 打洞受阻或中轉流量繞道海外代理節點。\n需要將以下 串門 相關流量全部設為「直連（DIRECT）」，且不被 TUN 虛擬網卡或 Fake-IP 劫持：\n- 直連處理程序名稱：{2}\n- 直連專屬網域：{3}\n- 直連 STUN 打洞網域：{4}\n- 涉及直連 UDP 連接埠：39481, 39482\n\n請協助我完成分流設定：\n- 如果你是具備本機檔案操作能力的桌面 AI Agent（如 WorkBuddy / Claude / Cursor / Antigravity 等）：請先幫我偵測本機正在執行的代理用戶端（如 Clash Verge、Mihomo Party、Surge、Sing-box、v2rayN 等）及其設定檔路徑，先備份原設定，再直接把上述處理程序與網域加入 DIRECT 直連規則及 TUN Fake-IP 繞過清單，並提示我重載生效。\n- 如果你是對話式 AI（如 ChatGPT / 豆包等）：請根據我接下來告知的代理軟體名稱或貼出的設定，給出具體的介面點擊步驟與可直接複製貼上的規則程式碼。", "I am running the SoloPane remote desktop app on {0} alongside a proxy/VPN client (detected: {1}), which blocks UDP P2P hole-punching or detours relay traffic through overseas proxy nodes.\nAll SoloPane traffic below should be routed via DIRECT and excluded from TUN Fake-IP interception:\n- Process names for DIRECT: {2}\n- Domains for DIRECT: {3}\n- STUN domains for DIRECT: {4}\n- Direct UDP ports: 39481, 39482\n\nPlease help configure this:\n- If you are a desktop AI Agent with local file access (e.g. WorkBuddy, Claude, Cursor, Antigravity): detect which proxy client (Clash Verge, Mihomo, Surge, Sing-box, v2rayN, etc.) is installed/running, back up the active profile/mixin config, add these DIRECT and Fake-IP bypass rules directly, and help reload the config.\n- If you are a conversational AI assistant (e.g. ChatGPT, Doubao): ask which proxy app I use (or read the config I paste next) and give clear GUI steps plus ready-to-paste rules."),
         ["community.join_group"] = ("加入群聊", "加入群組", "Community"),
         ["community.announcements"] = ("公告", "公告", "Notices"),
-        ["community.join_group_title"] = ("加入官方交流群", "加入官方社群", "Join OpenUU Community"),
+        ["community.join_group_title"] = ("加入官方交流群", "加入官方社群", "Join SoloPane Community"),
         ["community.join_group_sub"] = ("交流使用心得、反馈问题与获取最新动态", "交流使用心得、回報問題與取得最新動態", "Get support, share feedback, and stay up to date"),
         ["community.announcements_title"] = ("官方公告", "官方公告", "Announcements"),
         ["community.announcements_sub"] = ("最新动态与历史公告记录", "最新動態與歷史公告紀錄", "Latest updates and announcement history"),

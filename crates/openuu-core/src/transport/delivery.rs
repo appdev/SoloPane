@@ -30,13 +30,68 @@ pub(crate) async fn read_payload(
     Ok((start, clock_us(), payload.len() - buffered))
 }
 
+const ECHO_US: u64 = 30_000;
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Echo {
+    Send { pts: u64, elapsed: u64, kbps: u32 },
+    Schedule(u64),
+    Pending,
+}
+
+struct WindowEcho {
+    due: u64,
+    pending: Option<(u64, u64)>,
+}
+
 #[derive(Default)]
 pub(crate) struct DeliveryMeter {
+    windows: std::collections::HashMap<u32, WindowEcho>,
+    estimate: Option<u32>,
     start_us: Option<u64>,
     rates: Vec<u32>,
 }
 
 impl DeliveryMeter {
+    // Rate samples are sparse and connection-wide. Flight needs per-window progress
+    // even for tiny frames and when the sender goes idle after a burst.
+    pub(crate) fn feedback(
+        &mut self,
+        id: u32,
+        pts: u64,
+        key: bool,
+        start: u64,
+        end: u64,
+        bytes: usize,
+    ) -> Echo {
+        self.estimate = self.record(start, end, bytes).or(self.estimate);
+        if let Some(window) = self.windows.get_mut(&id) {
+            if !key && end < window.due {
+                return if window.pending.replace((pts, end)).is_none() {
+                    Echo::Schedule(window.due)
+                } else {
+                    Echo::Pending
+                };
+            }
+        }
+        if self.windows.len() >= 256 {
+            self.windows.retain(|_, w| w.pending.is_some() || end < w.due);
+        }
+        if self.windows.len() < 256 || self.windows.contains_key(&id) {
+            self.windows.insert(id, WindowEcho { due: end + ECHO_US, pending: None });
+        }
+        Echo::Send { pts, elapsed: end, kbps: self.estimate.take().unwrap_or_default() }
+    }
+
+    pub(crate) fn flush(&mut self, id: u32, due: u64, now: u64) -> Echo {
+        let Some(window) = self.windows.get_mut(&id).filter(|w| w.due == due) else {
+            return Echo::Pending;
+        };
+        let Some((pts, elapsed)) = window.pending.take() else { return Echo::Pending };
+        window.due = now + ECHO_US;
+        Echo::Send { pts, elapsed, kbps: self.estimate.take().unwrap_or_default() }
+    }
+
     /// Time the packet train of a frame, starting *after* its header arrives.
     /// Gaps between frames are mostly capture/encoder idle time. Including them
     /// would make an encoder capped at 1 Mb/s look like a 1 Mb/s path forever.
@@ -77,6 +132,28 @@ impl DeliveryMeter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coalesced_tail_flushes_latest_pts_with_original_receive_time_without_rate() {
+        let mut meter = DeliveryMeter::default();
+        assert_eq!(meter.feedback(1, 10, true, 0, 100, 100), Echo::Send { pts: 10, elapsed: 100, kbps: 0 });
+        assert_eq!(meter.feedback(1, 11, false, 100, 16_100, 100), Echo::Schedule(30_100));
+        assert_eq!(meter.feedback(1, 12, false, 100, 25_100, 100), Echo::Pending);
+        assert!(matches!(meter.feedback(2, 13, false, 100, 25_200, 100), Echo::Send { .. }));
+        assert_eq!(meter.flush(1, 30_100, 30_110), Echo::Send { pts: 12, elapsed: 25_100, kbps: 0 });
+        assert_eq!(meter.flush(1, 30_100, 30_120), Echo::Pending);
+    }
+
+    #[test]
+    fn keyframe_supersedes_timer_without_flushing_newer_tail_early() {
+        let mut meter = DeliveryMeter::default();
+        meter.feedback(1, 1, true, 0, 0, 0);
+        assert_eq!(meter.feedback(1, 2, false, 0, 5000, 0), Echo::Schedule(30_000));
+        assert!(matches!(meter.feedback(1, 3, true, 0, 10_000, 0), Echo::Send { pts: 3, .. }));
+        assert_eq!(meter.feedback(1, 4, false, 0, 20_000, 0), Echo::Schedule(40_000));
+        assert_eq!(meter.flush(1, 30_000, 30_000), Echo::Pending);
+        assert!(matches!(meter.flush(1, 40_000, 40_000), Echo::Send { pts: 4, .. }));
+    }
 
     #[test]
     fn ignores_capture_idle_time_tiny_frames_and_outliers() {

@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
         xmlns:views="clr-namespace:OpenUU.Views"
-        Title="OpenUU"
+        Title="SoloPane"
         Width="960" Height="640"
         MinWidth="880" MinHeight="590"
         WindowStartupLocation="CenterScreen"
@@ -44,7 +44,8 @@
                        Margin="0,0,10,0" />
                 <StackPanel VerticalAlignment="Center">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <TextBlock Text="OpenUU"
+                        <TextBlock x:Name="SidebarBrandTitleText"
+                                   Text="SoloPane"
                                    FontSize="15.5"
                                    FontWeight="Bold"
                                    Foreground="{StaticResource TextPrimary}" />

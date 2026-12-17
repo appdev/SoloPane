@@ -12,7 +12,8 @@ use super::{LinkMode, VideoPath};
 use crate::error::{OpenUUError, Result};
 use crate::protocol::{pb, VideoFrame};
 
-const CAPACITY: usize = 12;
+const PER_WINDOW: usize = 6;
+const CAPACITY: usize = 36;
 const KEYFRAME_RESERVE: usize = 4;
 // About six frames at 30 Hz on relay; tightened to 100 ms on direct paths so
 // congestion sheds stale P-frames earlier without hurting high-RTT relays.
@@ -169,6 +170,7 @@ impl State {
     }
 
     fn lose_frame(&mut self, id: u32) {
+        self.frames.retain(|p| p.frame.window_id != id || p.frame.is_keyframe());
         if self.need_keyframe.insert(id) {
             self.rate.congestion();
         }
@@ -195,7 +197,8 @@ impl State {
             reset_stream = self.need_keyframe.remove(&id) || before != self.frames.len();
             self.pending_hints.remove(&id);
         } else {
-            if self.need_keyframe.contains(&id) || self.frames.len() >= CAPACITY {
+            if self.need_keyframe.contains(&id) || self.frames.len() >= CAPACITY
+                || self.frames.iter().filter(|p| p.frame.window_id == id).count() >= PER_WINDOW {
                 return false;
             }
             // A slow initial IDR alone is not evidence of a P-frame backlog.
@@ -324,6 +327,14 @@ impl Sender {
         move |mode| shared.state.lock().unwrap().rate.select_quality(mode)
     }
 
+    pub fn focus_sink(&self) -> impl Fn(Option<u32>) + Send + 'static {
+        let shared = Arc::clone(&self.shared);
+        move |focus| {
+            let mut state = shared.state.lock().unwrap();
+            state.rate.focused_window_id = focus;
+        }
+    }
+
     pub fn report_sink(&self) -> impl Fn(&pb::RelayDelivery) + Send + 'static {
         let shared = Arc::clone(&self.shared);
         move |report| {
@@ -339,7 +350,9 @@ impl Sender {
                 state.rate.report(report.estimated_kbps);
             }
             if let Some(pts) = report.received_timestamp_us {
-                if let Some((delay, bytes)) = state.flight.confirm(report.window_id, pts, now) {
+                if let Some((delay, total, key_bytes)) = state.flight.confirm(report.window_id, pts, now) {
+                    // IDR bursts are excluded from sustained encoder demand.
+                    let bytes = total - key_bytes;
                     state.rate.report(report.estimated_kbps);
                     if direct {
                         // A matching echo is stronger evidence than the local
@@ -376,6 +389,7 @@ impl Sender {
         if !state.push(frame, now, realtime, path.mode().is_some()) {
             if realtime {
                 state.lose_frame(frame.window_id);
+                self.shared.space.notify_waiters();
                 self.shared.congestion.notify_one();
             }
             return false;
@@ -447,7 +461,12 @@ impl Sender {
 }
 
 impl Receiver {
+    #[cfg(test)]
     pub async fn recv(&mut self) -> Option<Pending> {
+        self.recv_ready(&HashSet::new()).await
+    }
+
+    pub async fn recv_ready(&mut self, busy: &HashSet<u32>) -> Option<Pending> {
         loop {
             let mut delay = None;
             {
@@ -462,7 +481,7 @@ impl Receiver {
                     let pending = &frames[i];
                     let id = pending.frame.window_id;
                     // Do not block another window or reorder a reference chain.
-                    if frames
+                    if busy.contains(&id) || frames
                         .iter()
                         .take(i)
                         .any(|earlier| earlier.frame.window_id == id)
@@ -809,6 +828,19 @@ mod tests {
     }
 
     #[test]
+    fn coalesced_delivery_counts_each_frame_once_and_separates_idr_bytes() {
+        let mut flight = Flight::default();
+        let now = Instant::now();
+        flight.record(&frame(1, 1, true), now);
+        flight.record(&large(1, 2), now);
+        flight.record(&large(2, 2), now);
+        flight.record(&large(1, 3), now);
+        assert_eq!(flight.confirm(1, 3, now), Some((Duration::ZERO, 36 * 1024 + 3, 3)));
+        assert_eq!(flight.confirm(1, 2, now), None);
+        assert_eq!(flight.confirm(2, 2, now), Some((Duration::ZERO, 18 * 1024, 0)));
+    }
+
+    #[test]
     fn relay_delivery_is_opt_in_and_pts_is_an_opaque_window_token() {
         let mut flight = Flight::default();
         let now = Instant::now();
@@ -821,7 +853,7 @@ mod tests {
         assert_eq!(flight.permit(&large(1, 91), at(40), None), Permit::Send);
         assert_eq!(
             flight.confirm(1, 0, at(80)),
-            Some((Duration::from_millis(70), 18 * 1024))
+            Some((Duration::from_millis(70), 36 * 1024, 0))
         );
         assert_eq!(flight.confirm(1, 90, at(85)), None);
         assert_eq!(flight.permit(&large(1, 1), at(200), None), Permit::Send);
@@ -831,7 +863,7 @@ mod tests {
         ));
         assert_eq!(
             flight.confirm(2, 90, at(215)),
-            Some((Duration::from_millis(215), 18 * 1024))
+            Some((Duration::from_millis(215), 18 * 1024, 0))
         );
         assert_eq!(flight.permit(&large(2, 91), at(220), None), Permit::Send);
     }
@@ -844,7 +876,7 @@ mod tests {
         for (seq, sent, ack) in [(1, 0, 300), (2, 400, 895)] {
             let f = frame(1, seq, false);
             flight.record(&f, at(sent));
-            let (delay, _) = flight.confirm(1, seq, at(ack)).unwrap();
+            let (delay, _, _) = flight.confirm(1, seq, at(ack)).unwrap();
             flight.relay_delay(at(ack), delay, sent * 1000 + 50_000);
         }
         for i in 0..9 {
@@ -866,7 +898,7 @@ mod tests {
         let at = |ms| start + Duration::from_millis(ms);
         for (seq, sent, ack) in [(1, 0, 300), (2, 350, 660)] {
             flight.record(&frame(1, seq, false), at(sent));
-            let (delay, _) = flight.confirm(1, seq, at(ack)).unwrap();
+            let (delay, _, _) = flight.confirm(1, seq, at(ack)).unwrap();
             flight.relay_delay(at(ack), delay, sent * 1000 + 50000);
         }
         let mut delta = frame(1, 3, false);
@@ -894,7 +926,7 @@ mod tests {
         let at = |ms| start + Duration::from_millis(ms);
         for (seq, sent, ack) in [(1, 0, 230), (2, 300, 800)] {
             flight.record(&frame(1, seq, false), at(sent));
-            let (delay, _) = flight.confirm(1, seq, at(ack)).unwrap();
+            let (delay, _, _) = flight.confirm(1, seq, at(ack)).unwrap();
             flight.relay_delay(at(ack), delay, sent * 1000 + 25000);
         }
         for i in 0..10 {
@@ -927,7 +959,7 @@ mod tests {
         let at = |ms| start + Duration::from_millis(ms);
         for (seq, sent, ack) in [(1, 0, 200), (2, 100, 375)] {
             flight.record(&frame(1, seq, false), at(sent));
-            let (rtt, _) = flight.confirm(1, seq, at(ack)).unwrap();
+            let (rtt, _, _) = flight.confirm(1, seq, at(ack)).unwrap();
             flight.relay_delay(at(ack), rtt, sent * 1000 + 20_000);
         }
         flight.record(&large(1, 3), at(400));
@@ -947,7 +979,7 @@ mod tests {
         let at = |ms| start + Duration::from_millis(ms);
         for (seq, sent, ack) in [(1, 0, 225), (2, 250, 750), (3, 2150, 2600)] {
             flight.record(&frame(1, seq, false), at(sent));
-            let (delay, _) = flight.confirm(1, seq, at(ack)).unwrap();
+            let (delay, _, _) = flight.confirm(1, seq, at(ack)).unwrap();
             flight.relay_delay(at(ack), delay, sent * 1000 + 20_000);
         }
         let mut pending = large(1, 4);
@@ -977,7 +1009,7 @@ mod tests {
         rate.poll(start, Some(260));
         for (seq, sent, ack, extra) in [(1, 0, 30, 0), (2, 100, 138, 8)] {
             flight.record(&frame(1, seq, false), at(sent));
-            let (delay, bytes) = flight.confirm(1, seq, at(ack)).unwrap();
+            let (delay, bytes, _) = flight.confirm(1, seq, at(ack)).unwrap();
             if let Some(queue) = flight.relay_delay(at(ack), delay, (sent + 15 + extra) * 1000) {
                 rate.relay_delivered(at(ack), delay, queue, bytes);
             }
@@ -1016,7 +1048,7 @@ mod tests {
         let at = |ms| start + Duration::from_millis(ms);
         for (seq, sent, ack) in [(1, 0, 300), (2, 400, 800)] {
             flight.record(&frame(1, seq, false), at(sent));
-            let (delay, _) = flight.confirm(1, seq, at(ack)).unwrap();
+            let (delay, _, _) = flight.confirm(1, seq, at(ack)).unwrap();
             flight.relay_delay(at(ack), delay, sent * 1000 + 50_000);
         }
         let mut idr = large(1, 3);
@@ -1070,7 +1102,7 @@ mod tests {
         flight.record(&frame(1, 1, true), now);
         assert_eq!(
             flight.confirm(1, 1, t),
-            Some((Duration::from_millis(80), 0))
+            Some((Duration::from_millis(80), 3, 3))
         );
         let mut key = frame(1, 2, true);
         key.payload = vec![0; 20 * 1024].into();
@@ -1264,14 +1296,13 @@ mod tests {
     #[tokio::test]
     async fn recovery_supersedes_only_its_window_and_never_overtakes_its_idr() {
         let (tx, mut rx) = channel();
-        for seq in 0..CAPACITY {
+        for seq in 0..PER_WINDOW {
             assert!(tx.try_send(&frame(1, seq as u64, seq == 0), true, VideoPath::Unmanaged));
         }
         assert!(!tx.try_send(&frame(1, 12, false), true, VideoPath::Unmanaged));
-        assert!(!tx.try_send(&frame(2, 13, false), true, VideoPath::Unmanaged));
-        let mut hints = [tx.congestion_hint().await, tx.congestion_hint().await];
-        hints.sort();
-        assert_eq!(hints, [1, 2]);
+        assert!(tx.try_send(&frame(2, 13, false), true, VideoPath::Unmanaged));
+        assert_eq!(tx.congestion_hint().await, 1);
+        assert_eq!(tx.shared.state.lock().unwrap().frames.len(), 2);
         assert!(tx.try_send(&frame(2, 14, true), true, VideoPath::Unmanaged));
         assert!(tx.try_send(&frame(1, 15, true), true, VideoPath::Unmanaged));
         assert!(tx.try_send(&frame(1, 16, true), true, VideoPath::Unmanaged));

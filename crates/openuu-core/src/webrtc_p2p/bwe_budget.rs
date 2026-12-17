@@ -70,6 +70,7 @@ pub struct RtpRate {
     recovery_cooldown: Duration,
     last_cut_at: Option<Instant>,
     up_candidate_since: Option<Instant>,
+    up_min_tier: u32,
     /// Monotonic counter adding a `+1 kbps` step to `desired_bwe_bps` when uncongested below
     /// `LOW_ESTIMATE_RECOVERY_BPS`, triggering `str0m`'s bounded `maybe_allocation` probe
     /// (`<= 2x estimate`) without lowering `desired` during congestion.
@@ -94,12 +95,22 @@ impl RtpRate {
             recovery_cooldown: INITIAL_RECOVERY_COOLDOWN,
             last_cut_at: None,
             up_candidate_since: None,
+            up_min_tier: u32::MAX,
             probe_nudge: 0,
         }
     }
 
     pub fn set_quality_cap_kbps(&mut self, cap_kbps: u32) {
         self.quality_cap_kbps = cap_kbps.max(MIN_TOTAL_KBPS);
+        self.current_kbps = self.current_kbps.map(|v| v.min(self.quality_cap_kbps));
+        self.up_candidate_since = None;
+    }
+
+    pub(super) fn reset_route(&mut self, now: Instant) -> u64 {
+        let initial = self.last_estimate_bps.clamp(2_000_000, 8_000_000);
+        *self = Self::new(self.quality_cap_kbps);
+        self.on_bwe_estimate(now, initial);
+        initial
     }
 
     pub fn last_estimate_bps(&self) -> u64 {
@@ -149,7 +160,7 @@ impl RtpRate {
             .is_some_and(|t| now.saturating_duration_since(t) >= UNCONGESTED_RELEASE_DELAY);
         let base_kbps = ((estimate_bps as f64 * 0.85) / 1000.0) as u32;
         let raw_kbps = if uncongested_relaxed {
-            let est_kbps = (estimate_bps / 1_000) as u32;
+            let est_kbps = (estimate_bps / 1_000).min(u32::MAX as u64) as u32;
             base_kbps.max(est_kbps.min(LOW_RECOVERY_CAP_KBPS))
         } else {
             base_kbps
@@ -177,8 +188,10 @@ impl RtpRate {
         }
 
         if tier > cur {
+            self.up_min_tier = if self.up_candidate_since.is_none() { tier } else { self.up_min_tier.min(tier) };
             let since = *self.up_candidate_since.get_or_insert(now);
             if now.saturating_duration_since(since) >= UP_STABLE_DURATION {
+                let tier = self.up_min_tier;
                 self.current_kbps = Some(tier);
                 self.up_candidate_since = None;
                 return Some(tier);
@@ -212,7 +225,7 @@ impl RtpRate {
         }
         self.last_recovery_at = Some(now);
         self.probe_nudge = self.probe_nudge.saturating_add(1);
-        let est_kbps = ((self.last_estimate_bps / 1_000) as u32).min(LOW_RECOVERY_CAP_KBPS);
+        let est_kbps = ((self.last_estimate_bps / 1_000).min(u32::MAX as u64) as u32).min(LOW_RECOVERY_CAP_KBPS);
         let est_tier = quantize_tier_kbps(est_kbps.clamp(MIN_TOTAL_KBPS, self.quality_cap_kbps));
         if self.current_kbps.is_none_or(|c| est_tier > c) {
             self.current_kbps = Some(est_tier);
@@ -221,29 +234,31 @@ impl RtpRate {
         Some(self.desired_bwe_bps())
     }
 
-    /// Desired bitrate to feed into `rtc.bwe().set_bitrate(0, desired)`. Always stays at or
-    /// above `quality_cap_kbps` so `str0m`'s built-in `maybe_large_drop` / `maybe_periodic_alr`
-    /// probes remain active; `probe_nudge` bumps it by `+1 kbps` on uncongested low-estimate
-    /// recovery so `maybe_allocation` fires a bounded `<= 2x estimate` probe.
     pub fn desired_bwe_bps(&self) -> u64 {
         let cur = self.current_kbps.unwrap_or(8_000);
-        let desired_kbps = self.quality_cap_kbps.max(cur.saturating_mul(3) / 2);
-        (desired_kbps as u64)
-            .saturating_mul(1_000)
-            .saturating_add(self.probe_nudge.saturating_mul(1_000))
+        // str0m caps probes at twice desired and skips zero-size probes.
+        if self.current_kbps.is_some() && cur >= self.quality_cap_kbps {
+            return 0;
+        }
+        let target = u64::from(cur.max(1_000));
+        // Use stable tiers so minor TWCC changes cannot trigger a new allocation probe.
+        let desired = (target * 3 / 2).max(2_000) + self.probe_nudge.min(100);
+        desired.min(self.quality_cap_kbps.into()) * 1_000
     }
 
-    /// Produces a hard congestion-control `RelayBudget` (`cc = true`) split evenly across
-    /// `active_windows` (floor 500 kbps per window).
+    #[cfg(test)]
     pub fn budget(&self, active_windows: usize) -> RelayBudget {
+        self.split_budget(active_windows, false)
+    }
+
+    pub(super) fn split_budget(&self, active_windows: usize, focused: bool) -> RelayBudget {
         let Some(total) = self.current_kbps else {
             return RelayBudget::default();
         };
-        let windows = active_windows.max(1) as u32;
         RelayBudget {
             max_long_edge: BUDGET_EDGE,
             max_fps: BUDGET_FPS,
-            max_bitrate_kbps: (total / windows).max(PER_WINDOW_MIN_KBPS),
+            max_bitrate_kbps: crate::transport::window_share(total, active_windows, focused).max(PER_WINDOW_MIN_KBPS),
             cc: true,
         }
     }
@@ -252,6 +267,18 @@ impl RtpRate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probe_spike_does_not_skip_tiers_and_cap_disables_probing() {
+        let t = Instant::now();
+        let mut r = RtpRate::default();
+        r.on_bwe_estimate(t, 3_000_000);
+        r.on_bwe_estimate(t, 4_000_000);
+        assert_eq!(r.on_bwe_estimate(t + UP_STABLE_DURATION, u64::MAX), Some(3_000));
+        r.set_quality_cap_kbps(1_000);
+        assert_eq!(r.desired_bwe_bps(), 0);
+        assert_eq!(r.reset_route(t), 8_000_000);
+    }
 
     #[test]
     fn quantizes_to_discrete_tiers() {
@@ -301,6 +328,15 @@ mod tests {
     }
 
     #[test]
+    fn weighted_rtp_share_keeps_the_floor() {
+        let mut rate = RtpRate::default();
+        rate.current_kbps = Some(13_000);
+        assert_eq!(rate.split_budget(2, true).max_bitrate_kbps, 10_000);
+        assert_eq!(rate.split_budget(1, true).max_bitrate_kbps, 13_000);
+        assert_eq!(rate.split_budget(100, true).max_bitrate_kbps, PER_WINDOW_MIN_KBPS);
+    }
+
+    #[test]
     fn splits_budget_across_multiple_windows_with_500kbps_floor() {
         let t0 = Instant::now();
         let mut rate = RtpRate::new(30_000);
@@ -321,20 +357,19 @@ mod tests {
 
         // Initial 8 Mbps leaves 15% wire/probe headroom -> 6,000 kbps tier.
         assert_eq!(rate.on_bwe_estimate(t0, 8_000_000), Some(6_000));
-        assert_eq!(rate.desired_bwe_bps(), 30_000_000);
+        assert_eq!(rate.desired_bwe_bps(), 9_000_000);
 
-        // Transient spike drops BWE to 3.2 Mbps -> immediate cut to 2,000 kbps; desired stays
-        // high so str0m's built-in large-drop / ALR probes are never suppressed.
+        // Transient spike drops BWE to 3.2 Mbps -> immediate cut to 2,000 kbps.
         let t1 = t0 + Duration::from_secs(1);
         assert_eq!(rate.on_bwe_estimate(t1, 3_200_000), Some(2_000));
-        assert_eq!(rate.desired_bwe_bps(), 30_000_000);
+        assert_eq!(rate.desired_bwe_bps(), 3_000_000);
         // Before 3s uncongested hold elapses, no recovery.
         assert_eq!(rate.poll_uncongested_recovery(t1 + Duration::from_secs(2)), None);
 
         // After 3s with no further congestion drops, lifts 0.85 tax (2,000 -> 3,000 kbps) and
         // bumps desired by +1 kbps so str0m's bounded allocation probe (<= 2x estimate) fires.
         let t2 = t1 + Duration::from_secs(3);
-        assert_eq!(rate.poll_uncongested_recovery(t2), Some(30_001_000));
+        assert_eq!(rate.poll_uncongested_recovery(t2), Some(4_501_000));
         assert_eq!(rate.current_total_kbps(), Some(3_000));
 
         // If a genuinely slow link re-congests within 6s, cooldown backs off (6s -> 12s).
@@ -343,7 +378,7 @@ mod tests {
         assert_eq!(rate.poll_uncongested_recovery(t3 + Duration::from_secs(8)), None);
         assert_eq!(
             rate.poll_uncongested_recovery(t2 + Duration::from_secs(12)),
-            Some(30_002_000)
+            Some(3_002_000)
         );
     }
 
@@ -357,7 +392,7 @@ mod tests {
         assert_eq!(rate.on_bwe_estimate(t1, 5_000_000), Some(4_000));
         // After 3s uncongested, recovery lifts 5.0 Mbps -> 5,000 kbps tier.
         let t2 = t1 + Duration::from_secs(3);
-        assert_eq!(rate.poll_uncongested_recovery(t2), Some(30_001_000));
+        assert_eq!(rate.poll_uncongested_recovery(t2), Some(7_501_000));
         assert_eq!(rate.current_total_kbps(), Some(5_000));
 
         // Climbing across 5.5 Mbps (5.4 -> 5.6 -> 6.0 Mbps) must NEVER cut back to 4,000 kbps.

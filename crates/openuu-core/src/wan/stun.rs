@@ -17,6 +17,7 @@ const SINGLE_RETRY: Duration = Duration::from_millis(200);
 const REPLY_LIMIT: Duration = Duration::from_millis(580);
 pub(super) const RACE_LIMIT: Duration = DNS_LIMIT.saturating_add(REPLY_LIMIT);
 pub(super) const DIAL_GRACE: Duration = Duration::from_millis(95);
+const PUNCH_STUN_SECOND_GRACE: Duration = Duration::from_millis(300);
 const SPLIT_EXIT_GRACE: Duration = Duration::from_millis(260);
 
 pub(crate) struct Datagram {
@@ -41,7 +42,7 @@ pub(super) struct ProbeResult {
 
 // Only infer an increment from consecutive sends. A missing server between
 // two responses can otherwise double the apparent allocation step.
-pub(super) fn predict_adjacent_port(a: &Sample, b: &Sample) -> Option<SocketAddr> {
+pub(super) fn predict_adjacent_port(a: &Sample, b: &Sample, queried: usize) -> Option<SocketAddr> {
     if a.addr.ip() != b.addr.ip() || a.sequence.abs_diff(b.sequence) != 1 {
         return None;
     }
@@ -51,7 +52,9 @@ pub(super) fn predict_adjacent_port(a: &Sample, b: &Sample) -> Option<SocketAddr
         (b.addr, a.addr)
     };
     let step = i32::from(last.port()) - i32::from(first.port());
-    let next = i32::from(last.port()) + step;
+    let distance = i32::try_from(queried.checked_sub(a.sequence.min(b.sequence))?).ok()?;
+    if distance < 2 { return None; }
+    let next = i32::from(first.port()).checked_add(step.checked_mul(distance)?)?;
     ((1..=2).contains(&step.abs()) && (1024..=65534).contains(&next))
         .then(|| SocketAddr::new(last.ip(), next as u16))
 }
@@ -127,32 +130,37 @@ pub(crate) async fn punch_mappings(
         }
     }
     let mut readers = JoinSet::new();
-    for (i, mut batch) in requests.into_iter().enumerate() {
+    for (i, batch) in requests.into_iter().enumerate() {
         let socket = Arc::clone(&sockets[i]);
-        readers.spawn(async move {
-            let mut found = [None; 2];
-            let mut buf = [0u8; 2048];
-            let mut deadline = Instant::now() + REPLY_LIMIT;
-            let mut replies = None;
-            while batch.iter().any(|r| !r.answered) {
-                tokio::select! {
-                    _ = sleep_until(deadline) => break,
-                    packet = receive(&socket, &mut replies, &mut buf) => {
-                        let Some((n, source)) = packet else { break };
-                        if let Some(s) = accept_reply(&mut batch, source, &buf[..n]) {
-                            found[s.sequence] = Some(s.addr);
-                            deadline = deadline.min(Instant::now() + DIAL_GRACE);
-                        }
-                    }
-                }
-            }
-            (i, found)
-        });
+        readers.spawn(async move { (i, punch_replies(&socket, batch).await) });
     }
     let mut mapped = vec![[None; 2]; sockets.len()];
     while let Some(result) = readers.join_next().await {
         if let Ok((i, sample)) = result {
             mapped[i] = sample;
+        }
+    }
+    // Replace a silent second provider as one ordered batch so port steps stay comparable.
+    if mapped.iter().any(|pair| matches!(pair, [Some(_), None])) {
+        while let Some(result) = lookups.join_next().await {
+            let Ok(Some((name, to))) = result else { continue };
+            if servers.contains(&to.ip()) { continue; }
+            let mut replacement = vec![None; sockets.len()];
+            for (i, socket) in sockets.iter().enumerate() {
+                let tx_id = rand::random();
+                let packet = build_stun_binding_request(&tx_id);
+                if socket.send_to(&packet, to).await.is_err() { continue; }
+                let request = Request { name: name.clone(), to, tx_id, answered: false };
+                let socket = Arc::clone(socket);
+                readers.spawn(async move { (i, punch_replies(&socket, vec![request]).await) });
+            }
+            while let Some(Ok((i, pair))) = readers.join_next().await {
+                replacement[i] = pair[0];
+            }
+            if replacement.iter().all(Option::is_some) {
+                for (pair, second) in mapped.iter_mut().zip(replacement) { pair[1] = second; }
+            }
+            break;
         }
     }
     // Fast DNS doesn't imply a working provider. Race the original server
@@ -183,8 +191,30 @@ pub(crate) async fn punch_mappings(
     mapped
 }
 
+async fn punch_replies(socket: &UdpSocket, mut batch: Vec<Request>) -> [Option<SocketAddr>; 2] {
+    let mut found = [None; 2];
+    let mut buf = [0u8; 2048];
+    let mut deadline = Instant::now() + REPLY_LIMIT;
+    let mut replies = None;
+    while batch.iter().any(|r| !r.answered) {
+        tokio::select! {
+            biased;
+            _ = sleep_until(deadline) => break,
+            packet = receive(socket, &mut replies, &mut buf) => {
+                let Some((n, source)) = packet else { break };
+                if let Some(s) = accept_reply(&mut batch, source, &buf[..n]) {
+                    found[s.sequence] = Some(s.addr);
+                    // Background ICE needs both mappings even across distant providers.
+                    deadline = deadline.min(Instant::now() + PUNCH_STUN_SECOND_GRACE);
+                }
+            }
+        }
+    }
+    found
+}
+
 fn resolve_all(servers: &[&str]) -> Lookups {
-    resolve_servers(servers, None)
+    resolve_servers(servers, (servers == STUN_SERVERS).then(PhysicalDns::default))
 }
 
 fn resolve_servers(servers: &[&str], physical_dns: Option<PhysicalDns>) -> Lookups {
@@ -406,7 +436,7 @@ async fn collect(
     mut replies: Option<mpsc::Receiver<Datagram>>,
     limit: Duration,
 ) -> ProbeResult {
-    let single_server = lookups.len() == 1;
+    let mut retry_armed = false;
     let mut retransmit_at = None;
     let mut requests: Vec<Request> = Vec::with_capacity(lookups.len());
     let mut samples = Vec::with_capacity(2);
@@ -415,6 +445,10 @@ async fn collect(
     let mut first_reply_at = start;
     let mut buf = [0u8; 2048];
     while !lookups.is_empty() || samples.len() < requests.len() {
+        if !retry_armed && lookups.is_empty() && requests.len() == 1 && samples.is_empty() {
+            retransmit_at = Some(Instant::now() + SINGLE_RETRY);
+            retry_armed = true;
+        }
         let deadline = reply_deadline(
             hard_deadline,
             first_reply_at,
@@ -457,9 +491,6 @@ async fn collect(
                 let packet = build_stun_binding_request(&tx_id);
                 if socket.send_to(&packet, to).await.is_ok() {
                     requests.push(Request { name, to, tx_id, answered: false });
-                    if single_server {
-                        retransmit_at = Some(Instant::now() + SINGLE_RETRY);
-                    }
                 }
             }
         }
@@ -676,6 +707,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn punch_keeps_a_slow_second_mapping_beyond_dial_grace() {
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let fast = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let slow = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let batch = [&fast, &slow]
+            .into_iter()
+            .enumerate()
+            .map(|(i, server)| Request {
+                name: i.to_string(),
+                to: server.local_addr().unwrap(),
+                tx_id: [i as u8; 12],
+                answered: false,
+            })
+            .collect();
+        let respond = async {
+            let dest = client.local_addr().unwrap();
+            fast.send_to(&reply(&build_stun_binding_request(&[0; 12]), 4000), dest)
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(180)).await;
+            slow.send_to(&reply(&build_stun_binding_request(&[1; 12]), 4001), dest)
+                .await
+                .unwrap();
+        };
+        let (samples, _) = tokio::join!(punch_replies(&client, batch), respond);
+        assert_eq!(samples.map(|a| a.unwrap().port()), [4000, 4001]);
+        assert_eq!(DIAL_GRACE, Duration::from_millis(95));
+    }
+
+    #[tokio::test]
     async fn punch_preserves_send_order_when_replies_are_reversed() {
         let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let name = server.local_addr().unwrap().to_string();
@@ -738,11 +799,11 @@ mod tests {
         })
         .await
         .unwrap();
-        let stun = stun_outcome(addr.port(), local.port(), result);
+        let mut stun = stun_outcome(addr.port(), local.port(), result);
         assert_eq!(stun.servers_responded, 1);
-        assert!(try_probed_binding(builder(), ip, &stun).await.is_none());
+        assert!(try_probed_binding(builder(), ip, &mut stun).await.is_none());
         drop(socket);
-        let ep = try_probed_binding(builder(), ip, &stun).await.unwrap();
+        let ep = try_probed_binding(builder(), ip, &mut stun).await.unwrap();
         let bound = ep
             .bound_sockets()
             .into_iter()
@@ -820,13 +881,15 @@ mod tests {
         assert_eq!(first.addr.port(), 8889);
         assert!(accept_reply(&mut requests, fast, &ok).is_none());
         let other = accept_reply(&mut requests, slow, &invalid).unwrap();
-        assert_eq!(predict_adjacent_port(&first, &other).unwrap().port(), 8890);
+        assert_eq!(predict_adjacent_port(&first, &other, 2).unwrap().port(), 8890);
+        assert_eq!(predict_adjacent_port(&other, &first, 5).unwrap().port(), 8893);
+        assert!(predict_adjacent_port(&other, &first, usize::MAX).is_none());
         let distant = Sample {
             addr: first.addr,
             server: "test-3".into(),
             sequence: 2,
         };
-        assert!(predict_adjacent_port(&other, &distant).is_none());
+        assert!(predict_adjacent_port(&other, &distant, 3).is_none());
     }
 
     #[tokio::test]

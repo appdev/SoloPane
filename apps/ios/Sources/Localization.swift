@@ -734,10 +734,11 @@ enum L10n {
         "settings.reading_identity": Entry(zhHans: "正在读取身份信息...", zhHant: "正在讀取身分資訊...", en: "Loading identity..."),
         "tail.enable": Entry(zhHans: "使用系统 Tailscale", zhHant: "使用系統 Tailscale", en: "Use system Tailscale"),
         "tail.only": Entry(zhHans: "新建远控连接仅用 Tailscale", zhHant: "新建遠端連線僅用 Tailscale", en: "Tailscale only for new connections"),
+        "brand.name": Entry(zhHans: "串门", zhHant: "串門", en: "SoloPane"),
         "tail.hint": Entry(zhHans: "请先在 Tailscale 应用中登录并连接。开启 MagicDNS 后，可用 9 位设备码和访问密码匹配同一网络的设备，也可输入 Tailscale IP。", zhHant: "請先在 Tailscale App 登入並連線。開啟 MagicDNS 後，可用 9 位裝置碼與存取密碼配對同一網路的裝置，也可輸入 Tailscale IP。", en: "Connect in the Tailscale app first. With MagicDNS, use your 9-digit code and password to find a device on the same tailnet. You can also enter its Tailscale IP."),
-        "tail.auto": Entry(zhHans: "同时尝试常规线路，连接后显示实际使用的线路。", zhHant: "同時嘗試一般線路，連線後顯示實際使用的線路。", en: "OpenUU also tries its usual routes and shows which one connected."),
-        "tail.strict": Entry(zhHans: "必要时通过 OpenUU 寻址服务核对身份。远控和音视频仅走 Tailscale，失败时不切换线路。", zhHant: "必要時透過 OpenUU 尋址服務核對身分。遠端控制與影音僅走 Tailscale，失敗時不切換線路。", en: "OpenUU may look up device identity. Control, audio and video stay on Tailscale with no fallback."),
-        "tail.vpn": Entry(zhHans: "未检测到 Tailscale 网络。请先在 Tailscale 应用中连接，并允许 OpenUU 使用该网络。", zhHant: "未偵測到 Tailscale 網路。請先在 Tailscale App 連線並允許 OpenUU 使用該網路。", en: "Connect the Tailscale app and allow OpenUU to use its VPN."),
+        "tail.auto": Entry(zhHans: "同时尝试常规线路，连接后显示实际使用的线路。", zhHant: "同時嘗試一般線路，連線後顯示實際使用的線路。", en: "SoloPane also tries its usual routes and shows which one connected."),
+        "tail.strict": Entry(zhHans: "必要时通过 串门 寻址服务核对身份。远控和音视频仅走 Tailscale，失败时不切换线路。", zhHant: "必要時透過 串門 尋址服務核對身分。遠端控制與影音僅走 Tailscale，失敗時不切換線路。", en: "SoloPane may look up device identity. Control, audio and video stay on Tailscale with no fallback."),
+        "tail.vpn": Entry(zhHans: "未检测到 Tailscale 网络。请先在 Tailscale 应用中连接，并允许 串门 使用该网络。", zhHant: "未偵測到 Tailscale 網路。請先在 Tailscale App 連線並允許 串門 使用該網路。", en: "Connect the Tailscale app and allow SoloPane to use its VPN."),
         "tail.dns": Entry(zhHans: "无法解析 Tailscale 设备。请检查 MagicDNS 和网络连接。", zhHant: "無法解析 Tailscale 裝置。請檢查 MagicDNS 與網路連線。", en: "Check MagicDNS and the connection in the Tailscale app."),
         "tail.peer": Entry(zhHans: "未匹配到唯一设备。请确认两端在同一 Tailscale 网络，或直接输入对方的 Tailscale IP。", zhHant: "找不到唯一裝置。請確認兩端在同一 Tailscale 網路，或直接輸入對方的 Tailscale IP。", en: "No unique match. Check that both devices are on the same tailnet or enter the remote Tailscale IP."),
         "tail.mismatch": Entry(zhHans: "Tailscale 设备身份不符，已停止连接。", zhHant: "Tailscale 裝置身分不符，已停止連線。", en: "Tailscale identity mismatch. Connection stopped."),
@@ -776,34 +777,34 @@ enum L10n {
         "settings.live_logs": Entry(zhHans: "实时日志 (%d)", zhHant: "即時日誌 (%d)", en: "Live Logs (%d)"),
         "settings.selfhost_prompt": Entry(
             zhHans: """
-            请帮我部署一套私有的 OpenUU 跨网寻址（Coord）与打洞中继（Relay）服务器。
+            请帮我部署一套私有的 串门 跨网寻址（Coord）与打洞中继（Relay）服务器。
             开源仓库地址：https://github.com/onekb/OpenUU （请先拉取或阅读仓库下的 deploy/ 目录与 README.md）。
 
             部署要求：
             1. 云服务器方案请参考 `deploy/docker-compose.yml`、`deploy/Dockerfile.coord` 与 `deploy/Caddyfile`；零暴露公网 IP 方案请参考 `deploy/cloudflare-worker` 与 `deploy/cloudflare-relay-worker`（Cloudflare Workers + D1 + Tunnel）。
             2. 先向我确认服务器 SSH 信息与解析好的 Coord / Relay 二级域名（或是否采用纯 IP 自签证书 / Cloudflare 方案）。
             3. 自动完成容器构建启动、HTTPS 证书签发、端口放行（TCP 80/443，UDP 443/3478/7842）及中继鉴权 Bearer Token 配置，并验证 `/health` 接口返回正常。
-            4. 部署完成后，直接输出需要填入 OpenUU「设置与日志」页面的三项配置：设备码寻址 (Coord URL)、打洞与中继 (Relay URL)、中继鉴权 Token。
+            4. 部署完成后，直接输出需要填入 串门「设置与日志」页面的三项配置：设备码寻址 (Coord URL)、打洞与中继 (Relay URL)、中继鉴权 Token。
             """,
             zhHant: """
-            請幫我部署一套私有的 OpenUU 跨網尋址（Coord）與打洞中繼（Relay）伺服器。
+            請幫我部署一套私有的 串門 跨網尋址（Coord）與打洞中繼（Relay）伺服器。
             開源倉庫位址：https://github.com/onekb/OpenUU （請先拉取或閱讀倉庫下的 deploy/ 目錄與 README.md）。
 
             部署要求：
             1. 雲端伺服器方案請參考 `deploy/docker-compose.yml`、`deploy/Dockerfile.coord` 與 `deploy/Caddyfile`；零暴露公網 IP 方案請參考 `deploy/cloudflare-worker` 與 `deploy/cloudflare-relay-worker`（Cloudflare Workers + D1 + Tunnel）。
             2. 先向我確認伺服器 SSH 資訊與解析好的 Coord / Relay 二級網域（或是否採用純 IP 自簽憑證 / Cloudflare 方案）。
             3. 自動完成容器建置啟動、HTTPS 憑證簽發、連接埠放行（TCP 80/443，UDP 443/3478/7842）及中繼驗證 Bearer Token 設定，並驗證 `/health` 介面回傳正常。
-            4. 部署完成後，直接輸出需要填入 OpenUU「設定與日誌」頁面的三項設定：裝置碼尋址 (Coord URL)、打洞與中繼 (Relay URL)、中繼驗證 Token。
+            4. 部署完成後，直接輸出需要填入 串門「設定與日誌」頁面的三項設定：裝置碼尋址 (Coord URL)、打洞與中繼 (Relay URL)、中繼驗證 Token。
             """,
             en: """
-            Please help me deploy a private OpenUU Signaling (Coord) and Traversal/Relay server.
+            Please help me deploy a private SoloPane Signaling (Coord) and Traversal/Relay server.
             Repository: https://github.com/onekb/OpenUU (please clone or inspect `deploy/` and `README.md` first).
 
             Requirements:
             1. For a VPS/cloud server, refer to `deploy/docker-compose.yml`, `deploy/Dockerfile.coord`, and `deploy/Caddyfile`. For a zero-exposed-IP setup, refer to `deploy/cloudflare-worker` and `deploy/cloudflare-relay-worker`.
             2. Confirm my server SSH details and Coord/Relay subdomains first (or self-signed IP / Cloudflare).
             3. Start the services, configure HTTPS and firewall ports (TCP 80/443, UDP 443/3478/7842), set the relay Bearer Token, and verify `/health`.
-            4. Output the 3 fields for OpenUU Settings & Logs: Coord URL, Relay URL, and Relay Auth Token.
+            4. Output the 3 fields for SoloPane Settings & Logs: Coord URL, Relay URL, and Relay Auth Token.
             """
         ),
 
@@ -960,7 +961,7 @@ enum L10n {
 
         // ViewModel Status & Logs
         "vm.disconnected": Entry(zhHans: "未连接", zhHant: "未連線", en: "Disconnected"),
-        "vm.core_ready": Entry(zhHans: "OpenUU Core 已就绪 (%@, %@)", zhHant: "OpenUU Core 已就緒 (%@, %@)", en: "OpenUU Core ready (%@, %@)"),
+        "vm.core_ready": Entry(zhHans: "串门 Core 已就绪 (%@, %@)", zhHant: "串門 Core 已就緒 (%@, %@)", en: "SoloPane Core ready (%@, %@)"),
         "vm.upd_prefix": Entry(zhHans: "[更新] %@", zhHant: "[更新] %@", en: "[Update] %@"),
         "vm.connecting_to": Entry(zhHans: "正在发起连接 %@...", zhHant: "正在發起連線 %@...", en: "Connecting to %@..."),
         "vm.handshaking": Entry(zhHans: "握手中...", zhHant: "交握中...", en: "Handshaking..."),

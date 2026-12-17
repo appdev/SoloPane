@@ -3,15 +3,15 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OpenUU Window</title>
+  <title>SoloPane Window</title>
   <link id="dyn-favicon" rel="icon" type="image/png" href="/favicon.png" />
-  <link rel="stylesheet" href="./styles.css?v=0.13.0" />
+  <link rel="stylesheet" href="./styles.css?v=0.13.0-latency2" />
 </head>
 <body class="popup-mode">
   <header class="popup-bar">
     <div class="popup-title-wrap">
       <img id="win-icon" src="/assets/logo-192.png" alt="" />
-      <span id="win-title" class="popup-title-text">OpenUU Window</span>
+      <span id="win-title" class="popup-title-text">SoloPane Window</span>
       <span id="popup-link-pill" class="link-pill p2p">
         <span class="link-dot"></span>
         <span id="popup-link-text">P2P</span>
@@ -42,12 +42,13 @@
       moveImeProxyToPoint,
       createImeInputController,
       createRemoteKeyboardController,
-    } from "./keymap.js?v=0.13.0";
+    } from "./keymap.js?v=0.13.0-latency2";
     import {
+      coalesceMoves, displaySize,
       ENHANCE_STORAGE_KEY,
       normalizeEnhanceLevel,
       paintVideoSource,
-    } from "./enhance.js?v=0.13.0";
+    } from "./enhance.js?v=0.13.0-latency2";
 
     const FULL_DESKTOP_WINDOW_ID = 0x7fffff00;
     const params = new URLSearchParams(window.location.search);
@@ -122,26 +123,13 @@
     let enhanceLevel = normalizeEnhanceLevel(localStorage.getItem(ENHANCE_STORAGE_KEY) || "medium");
     let rawFrameCache = null;
 
-    function cachePopupRawFrame(frameSource, fw, fh) {
-      if (!(fw > 0 && fh > 0)) return;
-      if (!rawFrameCache) {
-        const c = document.createElement("canvas");
-        rawFrameCache = { canvas: c, ctx: c.getContext("2d", { alpha: false }) };
-      }
-      if (rawFrameCache.canvas.width !== fw || rawFrameCache.canvas.height !== fh) {
-        rawFrameCache.canvas.width = fw;
-        rawFrameCache.canvas.height = fh;
-      }
-      rawFrameCache.ctx.drawImage(frameSource, 0, 0);
-    }
-
     function repaintCachedPopupFrame() {
-      if (!rawFrameCache || rawFrameCache.canvas.width <= 0 || rawFrameCache.canvas.height <= 0) return;
-      const stageW = stage.clientWidth || window.innerWidth;
-      const stageH = stage.clientHeight || Math.max(100, window.innerHeight - 31);
-      paintVideoSource(canvas, ctx, rawFrameCache.canvas, {
-        fw: rawFrameCache.canvas.width,
-        fh: rawFrameCache.canvas.height,
+      if (!rawFrameCache || rawFrameCache.fw <= 0 || rawFrameCache.fh <= 0) return;
+      const stageW = displaySize(stage).width || window.innerWidth;
+      const stageH = displaySize(stage).height || Math.max(100, window.innerHeight - 31);
+      paintVideoSource(canvas, ctx, rawFrameCache.source, {
+        fw: rawFrameCache.fw,
+        fh: rawFrameCache.fh,
         displayCssW: stageW,
         displayCssH: stageH,
         dpr: window.devicePixelRatio || 1,
@@ -158,6 +146,8 @@
     }
 
     function clearPendingFrames() {
+      closeFrameIfClosable(rawFrameCache?.source);
+      rawFrameCache = null;
       if (rafHandle) {
         cancelAnimationFrame(rafHandle);
         rafHandle = 0;
@@ -173,7 +163,7 @@
       pendingSubFrames.clear();
     }
 
-    function paintSourceNow(targetWindowId, frameSource, frameLogW = 0, frameLogH = 0) {
+    function paintSourceNow(targetWindowId, frameSource, frameLogW = 0, frameLogH = 0, takeOwnership = false) {
       if (!frameSource) return false;
       const fw = frameSource.displayWidth || frameSource.codedWidth || frameSource.width || 0;
       const fh = frameSource.displayHeight || frameSource.codedHeight || frameSource.height || 0;
@@ -186,9 +176,12 @@
             fitPopupToRemoteSize(frameLogW, frameLogH);
           }
         }
-        cachePopupRawFrame(frameSource, fw, fh);
-        const stageW = stage.clientWidth || window.innerWidth;
-        const stageH = stage.clientHeight || Math.max(100, window.innerHeight - 31);
+        const source = takeOwnership ? frameSource :
+          (typeof frameSource.clone === "function" ? frameSource.clone() : null);
+        closeFrameIfClosable(rawFrameCache?.source);
+        rawFrameCache = source ? { source, fw, fh } : null;
+        const stageW = displaySize(stage).width || window.innerWidth;
+        const stageH = displaySize(stage).height || Math.max(100, window.innerHeight - 31);
         paintVideoSource(canvas, ctx, frameSource, {
           fw,
           fh,
@@ -206,7 +199,7 @@
           sub.w = frameLogW;
           sub.h = frameLogH;
         }
-        const subRect = sub.canvas.getBoundingClientRect();
+        const subRect = displaySize(sub.canvas);
         paintVideoSource(sub.canvas, sub.ctx, frameSource, {
           fw,
           fh,
@@ -228,9 +221,9 @@
         pendingMainFrame = null;
         pendingMainLogical = null;
         try {
-          paintSourceNow(windowId, src, log?.w || 0, log?.h || 0);
+          paintSourceNow(windowId, src, log?.w || 0, log?.h || 0, true);
         } finally {
-          closeFrameIfClosable(src);
+          if (src !== rawFrameCache?.source) closeFrameIfClosable(src);
         }
       }
       if (pendingSubFrames.size > 0) {
@@ -264,8 +257,8 @@
     function fitPopupToRemoteSize(targetLogicalW, targetLogicalH) {
       if (didInitialFitSize || targetLogicalW <= 0 || targetLogicalH <= 0) return;
       didInitialFitSize = true;
-      const stageW = stage.clientWidth || window.innerWidth;
-      const stageH = stage.clientHeight || Math.max(100, window.innerHeight - 31);
+      const stageW = displaySize(stage).width || window.innerWidth;
+      const stageH = displaySize(stage).height || Math.max(100, window.innerHeight - 31);
       const chromeW = Math.max(0, window.outerWidth - stageW);
       const chromeH = Math.max(30, window.outerHeight - stageH);
       const availW = window.screen?.availWidth || 1920;
@@ -455,7 +448,7 @@
         }, 550);
       });
 
-      el.addEventListener("pointermove", (e) => {
+      coalesceMoves(el, (e) => {
         const { w, h } = getSize();
         const pt = canvasCoords(e, el, w, h);
         postToMaster({
@@ -581,7 +574,10 @@
 
     window.addEventListener("keydown", (e) => popupKeyboard.handleKeyDown(e));
     window.addEventListener("keyup", (e) => popupKeyboard.handleKeyUp(e));
-    window.addEventListener("blur", () => popupKeyboard.releaseAll());
+    function reportVisibility() {
+      postToMaster({ type: "popup_visibility", focused: document.hasFocus(), hidden: document.hidden });
+    }
+    window.addEventListener("blur", () => { popupKeyboard.releaseAll(); reportVisibility(); });
 
     // Quick shortcut buttons (for Cmd+W / Cmd+C / Cmd+V / Esc without triggering browser close)
     document.querySelectorAll("[data-shortcut]").forEach((btn) => {
@@ -672,11 +668,12 @@
 
     window.addEventListener("focus", () => {
       focusPopupIme(false);
-      postToMaster({ type: "popup_control", cmd: { type: "focus_window", window_id: windowId } });
+      reportVisibility();
       triggerKeyframeRecoveryIfStale(1200);
     });
 
     document.addEventListener("visibilitychange", () => {
+      reportVisibility();
       if (document.visibilityState === "visible") {
         focusPopupIme(false);
         triggerKeyframeRecoveryIfStale(400);
@@ -697,7 +694,7 @@
       postToMaster({ type: "popup_closed" });
     });
 
-    // Receive live VideoFrame bitmaps & metadata from master OpenUU page
+    // Receive live VideoFrame bitmaps & metadata from master SoloPane page
     window.addEventListener("message", (ev) => {
       if (ev.origin !== origin) return;
       const msg = ev.data;
@@ -707,18 +704,18 @@
         const bmp = msg.bitmap;
         try {
           if (msg.targetWindowId === windowId) {
-            paintSourceNow(windowId, bmp, msg.logicalWidth || 0, msg.logicalHeight || 0);
+            paintSourceNow(windowId, bmp, msg.logicalWidth || 0, msg.logicalHeight || 0, true);
             postToMaster({ type: "popup_frame_ack", targetWindowId: windowId });
           } else {
-            paintSourceNow(msg.targetWindowId, bmp, msg.logicalWidth || 0, msg.logicalHeight || 0);
+            paintSourceNow(msg.targetWindowId, bmp, msg.logicalWidth || 0, msg.logicalHeight || 0, true);
           }
         } finally {
-          bmp.close();
+          if (bmp !== rawFrameCache?.source) bmp.close();
         }
       } else if (msg.type === "meta") {
         if (msg.title) {
           titleEl.textContent = msg.title;
-          document.title = `${msg.title} — OpenUU`;
+          document.title = `${msg.title} — SoloPane`;
         }
         if (msg.logicalWidth > 0) logicalWidth = msg.logicalWidth;
         if (msg.logicalHeight > 0) logicalHeight = msg.logicalHeight;
@@ -773,8 +770,8 @@
           const swW = Math.round(entry.w * scaleX);
           const swH = Math.round(entry.h * scaleY);
           // Clamp floating menus inside the browser popup viewport bounds
-          const left = Math.max(0, Math.min(stage.clientWidth - swW, Math.round(box.offsetX + sw.rel_x * scaleX)));
-          const top = Math.max(0, Math.min(stage.clientHeight - swH, Math.round(box.offsetY + sw.rel_y * scaleY)));
+          const left = Math.max(0, Math.min(displaySize(stage).width - swW, Math.round(box.offsetX + sw.rel_x * scaleX)));
+          const top = Math.max(0, Math.min(displaySize(stage).height - swH, Math.round(box.offsetY + sw.rel_y * scaleY)));
           entry.canvas.style.left = `${left}px`;
           entry.canvas.style.top = `${top}px`;
           entry.canvas.style.width = `${swW}px`;
@@ -799,9 +796,11 @@
 
     focusPopupIme(false);
     postToMaster({ type: "popup_ready" });
+    reportVisibility();
     window.addEventListener("load", () => {
       focusPopupIme(false);
       postToMaster({ type: "popup_ready" });
+      reportVisibility();
     }, { once: true });
   </script>
 </body>

@@ -1,8 +1,9 @@
 <p align="center">
-  <img src="./apps/macos/Resources/BrandMark.png" width="92" alt="OpenUU Logo" />
+  <img src="./apps/macos/Resources/BrandMark.png" width="92" alt="串门 Logo" />
 </p>
 
-<h1 align="center">OpenUU</h1>
+<h1 align="center">串门（SoloPane）</h1>
+<p align="center"><sub>原名 OpenUU</sub></p>
 
 <p align="center">
   <a href="./README.md">English</a> · <b>简体中文</b> · <a href="https://openuu.1kb.ren">官网</a>
@@ -40,7 +41,7 @@
 > - **防骗提醒**：本项目**从未在苹果 Apple App Store 上架过**，谨防上当受骗。除上述官方渠道外，其他任何应用、网站、账号及群组与本项目皆无关系。
 
 <p align="center">
-  <img src="./docs/images/single-window-zh.png" alt="OpenUU 窗口独立远程：其他电脑上的软件与本地窗口并排摆在同一块屏幕上" width="100%" />
+  <img src="./docs/images/single-window-zh.png" alt="串门 窗口独立远程：其他电脑上的软件与本地窗口并排摆在同一块屏幕上" width="100%" />
 </p>
 
 ---
@@ -49,9 +50,9 @@
 
 大多数远程桌面工具，会把对方电脑的整块屏幕装进一个窗口里：多出一条菜单栏、多出一个程序坞或任务栏，文字被缩小，想用某个软件还得先点进这个框，再在里面翻找。
 
-OpenUU 可以只传一个软件窗口。它按原尺寸出现在你的桌面上，摆在本地软件旁边，用起来和其他窗口没有区别。需要整块屏幕时，一键切到整屏桌面；macOS 与 Windows 被控端支持多显示器实时切换（工具栏选屏、按设备记忆上次显示器、热插拔自动回退主屏，以及桌面端 `⌃⌥←/→` / `Ctrl+Alt+←/→` 快捷切屏）。
+串门 可以只传一个软件窗口。它按原尺寸出现在你的桌面上，摆在本地软件旁边，用起来和其他窗口没有区别。需要整块屏幕时，一键切到整屏桌面；macOS 与 Windows 被控端支持多显示器实时切换（工具栏选屏、按设备记忆上次显示器、热插拔自动回退主屏，以及桌面端 `⌃⌥←/→` / `Ctrl+Alt+←/→` 快捷切屏）。
 
-| | 传统远程桌面 | OpenUU 窗口独立远程 |
+| | 传统远程桌面 | 串门 窗口独立远程 |
 | :--- | :--- | :--- |
 | **看到的内容** | 整块远端屏幕，缩放进一个框 | 只有你打开的窗口，原尺寸显示 |
 | **切换软件** | 先点进远控框，再在里面找软件 | 每个软件有独立的程序坞或任务栏图标，`Cmd+Tab` 直接切过去 |
@@ -63,7 +64,7 @@ OpenUU 可以只传一个软件窗口。它按原尺寸出现在你的桌面上�
 - **只拉需要的那个窗口。** 从 Mac、Windows 电脑、Linux 电脑或安卓设备上拉出单个软件，摆在本地软件旁边。
 - **macOS：独立的程序坞图标。** 每个远端软件都会出现在 `Cmd+Tab` 和调度中心里，有未读角标，点通知就能打开。
 - **macOS 图标缓存。** 控制端按设备为每个应用保留收到过的最高分辨率图标，远端未传回图标时也能复用。缓存超过 32 MiB 时优先淘汰近期少用的图标，清理至 24 MiB 以内。连续 30 天未使用的图标会在下次访问缓存时清理。
-- **Windows：独立的任务栏按钮。** 每个远端软件使用独立的 `AppUserModelID`，不会被合并到 OpenUU 名下。
+- **Windows：独立的任务栏按钮。** 每个远端软件使用独立的 `AppUserModelID`，不会被合并到 串门 名下。
 - **Linux：原生支持 X11 与 GNOME Wayland。** 基于 GTK4 + GStreamer 原生窗口呈现；X11 下通过 `XComposite` 直接抓取单窗口，GNOME Wayland 下通过 `xdg-desktop-portal` + PipeWire 与配套 GNOME Shell 扩展实现单窗口与整屏远控。
 - **鸿蒙 HarmonyOS NEXT：PC、平板与手机三端通用。** 一套原生 ArkTS + N-API 应用同时适配鸿蒙 PC（独立无边框多窗口工作台、毛玻璃极简悬浮胶囊条、动态任务栏应用图标与未读角标、文件拖出到桌面）以及鸿蒙平板与手机（自适应触控画布与虚拟功能键盘）。
 - **浏览器：弹出窗口与画中画。** 在[网页版](https://openuu.1kb.ren/web/)里，任意软件都能弹出成独立的系统窗口，尺寸与远端窗口 1:1 一致；也可以用画中画置顶。
@@ -76,7 +77,7 @@ OpenUU 可以只传一个软件窗口。它按原尺寸出现在你的桌面上�
 
 ## 手机端：Snug 风格触控工作台
 
-在 iOS、Android 和支持触控的手机浏览器上，OpenUU 默认使用 Snug 风格的触控工作台，专门为「用手机操作电脑」设计。
+在 iOS、Android 和支持触控的手机浏览器上，串门 默认使用 Snug 风格的触控工作台，专门为「用手机操作电脑」设计。
 
 - **竖屏分层导航。** 手机（`< 600pt/dp`）顶部是 **40pt 窗口胶囊**，显示当前窗口的应用图标和窗口数量；点一下打开「窗口 + 应用资源库」切换面板，左右轻扫直接切窗。底部是 **44pt 拇指输入 Dock**，放着 `触控手势`、`窗口布局`、`键盘`、`右键` 和 `更多`。平板与宽屏（`≥ 600pt/dp`）使用单行三段式导航栏：`导航区 | 窗口 Tab 区 | 工具区`。
 - **被控端原物理屏就地适配。** 在 **「Snug 自适应窗口」** 模式下，macOS 或 Windows 被控端会把当前窗口按手机比例调整尺寸，**仍留在它原来所在的物理显示器上**，绝不把已打开的窗口挪到虚拟屏。会跳过 macOS 原生全屏空间；电脑前有人手动拖动或缩放窗口时自动让出控制。窗口原尺寸和字号缩放步数写入防崩溃账本（`mobile_viewport_restore.json`），在切窗、断开或异常退出后下次启动时自动还原。
@@ -117,16 +118,16 @@ macOS、Windows 与 Linux 桌面端同时包含控制端与被控端，内置 10
 ## 快速上手
 
 1. **在被控设备上开启「允许控制」**（Mac、Windows 电脑、Linux 电脑或安卓设备）。macOS 首次使用时授予**屏幕录制**和**辅助功能**权限；Windows 无需额外设置。Linux 的 X11 开箱即用；GNOME Wayland 通过系统「屏幕共享」门户授权，单窗口模式另需可选的配套 GNOME Shell 扩展。
-2. **在控制端发起连接。** 使用原生 OpenUU 客户端（Mac、Windows、Linux、鸿蒙 HarmonyOS NEXT、iOS 或 Android），或在浏览器打开 [openuu.1kb.ren/web](https://openuu.1kb.ren/web/)。控制端不用安装任何东西；被控设备仍需安装 OpenUU。
+2. **在控制端发起连接。** 使用原生 串门 客户端（Mac、Windows、Linux、鸿蒙 HarmonyOS NEXT、iOS 或 Android），或在浏览器打开 [openuu.1kb.ren/web](https://openuu.1kb.ren/web/)。控制端不用安装任何东西；被控设备仍需安装 串门。
    - **同一局域网**：选择自动发现的设备，输入访问密码。
    - **跨公网**：输入被控端显示的 9 位设备码和访问密码，或粘贴 `openuu://` 连接串。
 3. **打开单个软件窗口或整屏桌面。** 已信任的设备再次连接时无需输入密码。
 
-**STUN 自动选优。** 原生核心在同一个 UDP 端口并发探测 OpenUU 官方节点（`openuu-relay.1kb.ren:3478`）和五家第三方服务，通常优先使用最先返回的有效公网映射。若两个节点看到的公网 IP 不同，原生端会在剩余探测时间内优先选择两个节点都确认的相同公网 IP 和端口。网页在连接期间并行测量 WebRTC 候选，优先选两家最快响应的服务，结果只保存在内存中，最长三分钟，换网后清除。若探测尚未完成，网页可先用完整候选列表开始协商。协商期间仍可使用中继。
+**STUN 自动选优。** 原生核心在同一个 UDP 端口并发探测 串门 官方节点（`openuu-relay.1kb.ren:3478`）和五家第三方服务，通常优先使用最先返回的有效公网映射。若两个节点看到的公网 IP 不同，原生端会在剩余探测时间内优先选择两个节点都确认的相同公网 IP 和端口。网页在连接期间并行测量 WebRTC 候选，优先选两家最快响应的服务，结果只保存在内存中，最长三分钟，换网后清除。若探测尚未完成，网页可先用完整候选列表开始协商。协商期间仍可使用中继。
 
-**macOS 或 Windows 本机运行代理或 VPN 时。** **网络与日志 → 允许 P2P 通过物理网卡直连**默认开启，旧版升级后同样开启，P2P 会绕过本机 TUN 代理。开启时，STUN 服务器和对端可能看到真实公网 IP。如果所有流量都必须经过 VPN，请关闭该选项并保存，然后重启 OpenUU；Windows 如已启用后台服务，请一并重启服务。
+**macOS 或 Windows 本机运行代理或 VPN 时。** **网络与日志 → 允许 P2P 通过物理网卡直连**默认开启，旧版升级后同样开启，P2P 会绕过本机 TUN 代理。开启时，STUN 服务器和对端可能看到真实公网 IP。如果所有流量都必须经过 VPN，请关闭该选项并保存，然后重启 串门；Windows 如已启用后台服务，请一并重启服务。
 
-OpenUU 最多尝试三个物理网卡 IPv4 地址，校验 STUN 回包后，用相同的本地地址和 UDP 端口建立原生 QUIC 连接。探测或绑定失败时自动回退到系统路由。若系统为 Cloudflare 的 STUN 域名返回 Fake-IP，开启此选项后可通过 Cloudflare 加密 DNS 查询该域名。仅用自建 STUN 的构建不会发起此查询。OpenUU 不修改系统路由、代理规则或路由器设置。强制隧道、上游网关或运营商 NAT 仍可能阻止直连。被控端切换网络导致原网卡失效时，可等会话结束后重启被控模式，重新选择网卡。
+串门 最多尝试三个物理网卡 IPv4 地址，校验 STUN 回包后，用相同的本地地址和 UDP 端口建立原生 QUIC 连接。探测或绑定失败时自动回退到系统路由。若系统为 Cloudflare 的 STUN 域名返回 Fake-IP，开启此选项后可通过 Cloudflare 加密 DNS 查询该域名。仅用自建 STUN 的构建不会发起此查询。串门 不修改系统路由、代理规则或路由器设置。强制隧道、上游网关或运营商 NAT 仍可能阻止直连。被控端切换网络导致原网卡失效时，可等会话结束后重启被控模式，重新选择网卡。
 
 **中继自动切换 P2P。** 原生控制端在中继期间持续尝试直连，成功后原会话自动切换。Android 左下角显示线路优化进度，最长 60 秒。成功或超时提示在 3 秒后消失，超时后保持中继并继续在后台重试。全程使用中继的会话结束后，空闲控制端会在下次连接时重新探测。正在监听的被控端会原地刷新网络信息，保留其他连接。
 
@@ -144,22 +145,22 @@ OpenUU 最多尝试三个物理网卡 IPv4 地址，校验 STUN 回包后，用�
 
 | 平台 | 角色 | 安装包 / 入口 | 系统要求 |
 | :--- | :--- | :--- | :--- |
-| **macOS（Apple Silicon 与 Intel）** | 控制端 & 被控端 | `OpenUU-*-macOS-arm64.dmg`（Apple Silicon）<br />`OpenUU-*-macOS-x86_64.dmg`（Intel） | macOS 14.0+；支持窗口独立远程、整屏桌面、开机自启与启动后自动开启被控 |
-| **Windows (64 位)** | 控制端 & 被控端 | `OpenUU-*-Windows-x64-Setup.exe`（安装版）<br />`OpenUU-*-Windows-x64.zip`（便携版） | Windows 10 / 11 64 位；可选安装 `SYSTEM` 后台服务（锁屏解锁、UAC 控制），服务与便携模式均支持开机自启与启动后自动开启被控 |
-| **Linux (X11 & Wayland)** | 控制端 & 被控端 | `OpenUU-*-Linux-amd64.deb` / `arm64.deb`<br />`OpenUU-*-Linux-*.tar.gz` | Linux Mint 22.3+（X11）与 Ubuntu 24.04 / 26.04+（GNOME Wayland）；X11 原生支持 `XComposite` 单窗与整屏，Wayland 支持标准 `xdg-desktop-portal` 整屏及配套 GNOME 单窗增强扩展 |
-| **鸿蒙 HarmonyOS NEXT（PC / 平板 / 手机）** | 控制端 | [华为应用市场公开测试](https://openuu.1kb.ren/#harmonyos)<br />`OpenUU-*-HarmonyOS-unsigned-arm64.hap` | HarmonyOS NEXT（鸿蒙 PC `2in1`、平板、手机，`arm64`）；PC 端支持独立多窗口工作台，平板与手机支持自适应触控工作台 |
-| **Android** | 控制端 & 被控端 | `OpenUU-*-Android-arm64.apk` | Android 8.0+（`arm64-v8a`）；被控端提供基础（整屏）与多窗口（按应用）两种模式 |
-| **iOS / iPadOS** | 控制端 | `OpenUU-*-iOS-unsigned.ipa` | iOS 17.0+；未签名 IPA，需自签安装 |
-| **Web 浏览器** | 控制端 | [openuu.1kb.ren/web](https://openuu.1kb.ren/web/)<br />`OpenUU-*-Web-Client.zip`（自托管包） | Chrome / Edge / Safari 26+ / Firefox；画中画与 PWA 需 Chrome / Edge 116+。被控设备需安装 OpenUU。 |
+| **macOS（Apple Silicon 与 Intel）** | 控制端 & 被控端 | `SoloPane-*-macOS-arm64.dmg`（Apple Silicon）<br />`SoloPane-*-macOS-x86_64.dmg`（Intel） | macOS 14.0+；支持窗口独立远程、整屏桌面、开机自启与启动后自动开启被控 |
+| **Windows (64 位)** | 控制端 & 被控端 | `SoloPane-*-Windows-x64-Setup.exe`（安装版）<br />`SoloPane-*-Windows-x64.zip`（便携版） | Windows 10 / 11 64 位；可选安装 `SYSTEM` 后台服务（锁屏解锁、UAC 控制），服务与便携模式均支持开机自启与启动后自动开启被控 |
+| **Linux (X11 & Wayland)** | 控制端 & 被控端 | `SoloPane-*-Linux-amd64.deb` / `arm64.deb`<br />`SoloPane-*-Linux-*.tar.gz` | Linux Mint 22.3+（X11）与 Ubuntu 24.04 / 26.04+（GNOME Wayland）；X11 原生支持 `XComposite` 单窗与整屏，Wayland 支持标准 `xdg-desktop-portal` 整屏及配套 GNOME 单窗增强扩展 |
+| **鸿蒙 HarmonyOS NEXT（PC / 平板 / 手机）** | 控制端 | [华为应用市场公开测试](https://openuu.1kb.ren/#harmonyos)<br />`SoloPane-*-HarmonyOS-unsigned-arm64.hap` | HarmonyOS NEXT（鸿蒙 PC `2in1`、平板、手机，`arm64`）；PC 端支持独立多窗口工作台，平板与手机支持自适应触控工作台 |
+| **Android** | 控制端 & 被控端 | `SoloPane-*-Android-arm64.apk` | Android 8.0+（`arm64-v8a`）；被控端提供基础（整屏）与多窗口（按应用）两种模式 |
+| **iOS / iPadOS** | 控制端 | `SoloPane-*-iOS-unsigned.ipa` | iOS 17.0+；未签名 IPA，需自签安装 |
+| **Web 浏览器** | 控制端 | [openuu.1kb.ren/web](https://openuu.1kb.ren/web/)<br />`SoloPane-*-Web-Client.zip`（自托管包） | Chrome / Edge / Safari 26+ / Firefox；画中画与 PWA 需 Chrome / Edge 116+。被控设备需安装 串门。 |
 
-> **首次打开时的系统安全提示。** OpenUU 目前没有付费的 Apple Developer 或 Microsoft EV 代码签名证书，首次打开时系统可能弹出警告。全部源码都在本仓库，你可以[自行构建](#从源码构建)；如果只是当控制端用，也可以直接用[网页版](https://openuu.1kb.ren/web/)，完全不用下载安装包。
+> **首次打开时的系统安全提示。** 串门 目前没有付费的 Apple Developer 或 Microsoft EV 代码签名证书，首次打开时系统可能弹出警告。全部源码都在本仓库，你可以[自行构建](#从源码构建)；如果只是当控制端用，也可以直接用[网页版](https://openuu.1kb.ren/web/)，完全不用下载安装包。
 
 <details>
 <summary><b>Windows：SmartScreen 提示「Windows 已保护你的电脑」</b></summary>
 
 <br />
 
-运行 `OpenUU-*-Windows-x64-Setup.exe`，或解压 `.zip` 后打开 `OpenUU.exe`。如果出现 SmartScreen，点击 **「更多信息」** → **「仍要运行」**。无需额外安装运行库。被控模式以管理员权限运行以捕获并操作管理员窗口，并可在安装向导或**设置**中一键启用可选的**后台系统服务（`SYSTEM`）**，支持无人值守开机自启、`Win+L` 锁屏界面输入密码解锁以及 UAC 安全桌面弹窗操作。
+运行 `SoloPane-*-Windows-x64-Setup.exe`，或解压 `.zip` 后打开 `OpenUU.exe`。如果出现 SmartScreen，点击 **「更多信息」** → **「仍要运行」**。无需额外安装运行库。被控模式以管理员权限运行以捕获并操作管理员窗口，并可在安装向导或**设置**中一键启用可选的**后台系统服务（`SYSTEM`）**，支持无人值守开机自启、`Win+L` 锁屏界面输入密码解锁以及 UAC 安全桌面弹窗操作。
 
 </details>
 
@@ -171,12 +172,12 @@ OpenUU 最多尝试三个物理网卡 IPv4 地址，校验 STUN 回包后，用�
 打开 `.dmg`，把 **OpenUU.app** 拖入 `应用程序`，然后在终端清除隔离标记：
 
 ```bash
-xattr -cr /Applications/OpenUU.app
+xattr -cr /Applications/SoloPane.app
 ```
 
 也可以打开 **系统设置 → 隐私与安全性**，点击 **「仍要打开」**。首次开启被控模式时，请授予**屏幕录制**与**辅助功能**权限；如需无人值守，可在**设置**中启用**开机自动启动**与**启动后自动开启被控远程**。
 
-- **锁屏自动解锁（可选）：** 在**设置**中启用「锁屏自动解锁」时，会经管理员授权安装系统解锁助手到 `/Library/PrivilegedHelperTools/ren.onekb.openuu.unlockd`。启用时需要为解锁助手开启**辅助功能**权限（设置页会引导完成）；若之后在系统设置里关掉了这项权限，自动解锁会停止工作并在设置页提示重新授权。如果在 **系统设置 → 登录项与扩展 → 允许在后台** 中关闭了 OpenUU，请先在那里重新打开或在 OpenUU 设置中重新点击「启用」。直接删除 `OpenUU.app` 不会顺带移除该助手；卸载 OpenUU 前，请先在**设置 → 锁屏自动解锁**中点击**「关闭并卸载」**。
+- **锁屏自动解锁（可选）：** 在**设置**中启用「锁屏自动解锁」时，会经管理员授权安装系统解锁助手到 `/Library/PrivilegedHelperTools/ren.onekb.openuu.unlockd`。启用时需要为解锁助手开启**辅助功能**权限（设置页会引导完成）；若之后在系统设置里关掉了这项权限，自动解锁会停止工作并在设置页提示重新授权。如果在 **系统设置 → 登录项与扩展 → 允许在后台** 中关闭了 串门，请先在那里重新打开或在 串门 设置中重新点击「启用」。直接删除 `OpenUU.app` 不会顺带移除该助手；卸载 串门 前，请先在**设置 → 锁屏自动解锁**中点击**「关闭并卸载」**。
 
 </details>
 
@@ -185,21 +186,21 @@ xattr -cr /Applications/OpenUU.app
 
 <br />
 
-Ubuntu、Debian、Linux Mint 上安装 `.deb`（ARM64 机器请用 `OpenUU-*-Linux-arm64.deb`），然后在应用菜单中打开 **OpenUU**：
+Ubuntu、Debian、Linux Mint 上安装 `.deb`（ARM64 机器请用 `SoloPane-*-Linux-arm64.deb`），然后在应用菜单中打开 **串门**：
 
 ```bash
-sudo apt install ./OpenUU-*-Linux-amd64.deb
+sudo apt install ./SoloPane-*-Linux-amd64.deb
 ```
 
-其他发行版可解压便携版（ARM64 请用 `OpenUU-*-Linux-arm64.tar.gz`），直接运行其中的程序：
+其他发行版可解压便携版（ARM64 请用 `SoloPane-*-Linux-arm64.tar.gz`），直接运行其中的程序：
 
 ```bash
-mkdir openuu && tar -xzf OpenUU-*-Linux-x86_64.tar.gz -C openuu
+mkdir openuu && tar -xzf SoloPane-*-Linux-x86_64.tar.gz -C openuu
 ./openuu/bin/openuu
 ```
 
 - **X11**：窗口独立远程（基于 `XComposite`）与整屏桌面开箱即用。
-- **GNOME Wayland**：整屏桌面通过 `xdg-desktop-portal` + PipeWire 实现，首次使用时 GNOME 会请你选择要共享的屏幕。窗口独立远程依赖随包附带的配套 GNOME Shell 扩展，OpenUU 会自动安装并启用；如果 GNOME Shell 尚未加载，注销并重新登录一次即可。
+- **GNOME Wayland**：整屏桌面通过 `xdg-desktop-portal` + PipeWire 实现，首次使用时 GNOME 会请你选择要共享的屏幕。窗口独立远程依赖随包附带的配套 GNOME Shell 扩展，串门 会自动安装并启用；如果 GNOME Shell 尚未加载，注销并重新登录一次即可。
 
 </details>
 
@@ -208,7 +209,7 @@ mkdir openuu && tar -xzf OpenUU-*-Linux-x86_64.tar.gz -C openuu
 
 <br />
 
-推荐访问官网 [**openuu.1kb.ren/#harmonyos**](https://openuu.1kb.ren/#harmonyos) 直接加入**华为应用市场公开测试**（免开发者模式一键安装）。开发者也可下载 `OpenUU-*-HarmonyOS-unsigned-arm64.hap`（仅使用普通系统权限、无受限 ACL），修改 `bundleName` 后使用免费华为开发者调试证书自签安装（官网提供一键复制 AI 自动自签名提示词）。
+推荐访问官网 [**openuu.1kb.ren/#harmonyos**](https://openuu.1kb.ren/#harmonyos) 直接加入**华为应用市场公开测试**（免开发者模式一键安装）。开发者也可下载 `SoloPane-*-HarmonyOS-unsigned-arm64.hap`（仅使用普通系统权限、无受限 ACL），修改 `bundleName` 后使用免费华为开发者调试证书自签安装（官网提供一键复制 AI 自动自签名提示词）。
 
 </details>
 
@@ -226,7 +227,7 @@ APK 通过 GitHub Releases 分发而不是应用商店，系统询问时请允�
 
 <br />
 
-用 **AltStore**、**SideStore**、**Sideloadly** 或 **TrollStore**（国内也可用**爱思助手**等工具）安装 `OpenUU-*-iOS-unsigned.ipa`，或通过 Xcode 直接装到设备。使用免费 Apple ID 自签时，需在 **设置 → 通用 → VPN 与设备管理** 中信任开发者证书，并每 7 天重新签名（TrollStore 安装的不会过期）。
+用 **AltStore**、**SideStore**、**Sideloadly** 或 **TrollStore**（国内也可用**爱思助手**等工具）安装 `SoloPane-*-iOS-unsigned.ipa`，或通过 Xcode 直接装到设备。使用免费 Apple ID 自签时，需在 **设置 → 通用 → VPN 与设备管理** 中信任开发者证书，并每 7 天重新签名（TrollStore 安装的不会过期）。
 
 </details>
 
@@ -235,10 +236,10 @@ APK 通过 GitHub Releases 分发而不是应用商店，系统询问时请允�
 ## 浏览器网页客户端
 
 <p align="center">
-  <img src="./docs/images/web-client-zh.png" alt="OpenUU 浏览器网页客户端：WebRTC P2P 直连会话与弹出的独立软件窗口" width="100%" />
+  <img src="./docs/images/web-client-zh.png" alt="串门 浏览器网页客户端：WebRTC P2P 直连会话与弹出的独立软件窗口" width="100%" />
 </p>
 
-- **控制端什么都不用装。** 在借来的电脑、受公司管控的电脑或 ChromeOS 上打开 [openuu.1kb.ren/web](https://openuu.1kb.ren/web/) 就能远控，关掉标签页即断开。被连接的电脑仍需运行原生 OpenUU 被控端。
+- **控制端什么都不用装。** 在借来的电脑、受公司管控的电脑或 ChromeOS 上打开 [openuu.1kb.ren/web](https://openuu.1kb.ren/web/) 就能远控，关掉标签页即断开。被连接的电脑仍需运行原生 串门 被控端。
 - **WebRTC P2P 直连。** 浏览器先通过现有的信令和中继节点完成鉴权，再把画面和键鼠切换到 WebRTC UDP 直连。局域网、IPv6 和大多数家庭宽带下不占中继流量；双对称 NAT 下继续走加密中继。
 - **弹出窗口、画中画与 PWA。** 任意软件或整屏桌面都能拆成独立的系统窗口，尺寸与远端一致，拖边实时同步缩放。可用 Document Picture-in-Picture 置顶（Chrome / Edge 116+），也可以安装为 PWA，去掉地址栏。
 - **硬件解码与完整输入。** WebCodecs H.264 与 HEVC（不支持时自动回退 H.264），立体声音频与被控端静音，中文输入法直接打字，剪贴板同步，拖拽传文件，以及快捷键栏（`⌘W`、`⌘C`、`⌘V`、`⌘Tab`、`⌘Space`、`Esc`）。
@@ -259,7 +260,7 @@ APK 通过 GitHub Releases 分发而不是应用商店，系统询问时请允�
 
 ## 自建私有节点
 
-OpenUU 默认使用公共节点，开箱即可跨公网连接，不需要先准备服务器。如果想运行自己的信令和中继服务器，有两种方案：
+串门 默认使用公共节点，开箱即可跨公网连接，不需要先准备服务器。如果想运行自己的信令和中继服务器，有两种方案：
 
 1. **Cloudflare Workers + D1**：无服务器部署，Cloudflare 免费额度即可。详见 [`deploy/cloudflare-worker/README.md`](./deploy/cloudflare-worker/README.md)。
 2. **云服务器 Docker Compose**：1 核 1 GB 的服务器即可运行。详见 [`deploy/README.md`](./deploy/README.md)。
@@ -272,14 +273,14 @@ OpenUU 默认使用公共节点，开箱即可跨公网连接，不需要先准�
 
 ## 常见问题
 
-- **用网页版时，被控电脑还需要安装 OpenUU 吗？**
-  需要。网页版只是控制端。被连接的 Mac、Windows 电脑、Linux 电脑或安卓设备必须运行 OpenUU 并开启被控模式（WebRTC P2P 直连升级需要 v0.8.0 及以上）。
+- **用网页版时，被控电脑还需要安装 串门 吗？**
+  需要。网页版只是控制端。被连接的 Mac、Windows 电脑、Linux 电脑或安卓设备必须运行 串门 并开启被控模式（WebRTC P2P 直连升级需要 v0.8.0 及以上）。
 - **安卓被控端能单独传某个应用吗？**
   可以，在被控端的多窗口模式下，每个应用都作为独立窗口传输。基础模式传输整块屏幕。
 - **我用 Linux、Intel Mac 或 ChromeOS，能用什么？**
-  Linux 和 Intel Mac 都已在 [GitHub Releases](https://github.com/onekb/OpenUU/releases/latest) 提供原生控制端与被控端：Linux 提供 `amd64` / `arm64` 的 `.deb` 安装包和 `.tar.gz` 便携版（支持 X11 与 GNOME Wayland），Intel Mac 使用 `OpenUU-*-macOS-x86_64.dmg`。ChromeOS，或任何不想安装软件的电脑，可以用[网页版](https://openuu.1kb.ren/web/)作为控制端。
+  Linux 和 Intel Mac 都已在 [GitHub Releases](https://github.com/onekb/OpenUU/releases/latest) 提供原生控制端与被控端：Linux 提供 `amd64` / `arm64` 的 `.deb` 安装包和 `.tar.gz` 便携版（支持 X11 与 GNOME Wayland），Intel Mac 使用 `SoloPane-*-macOS-x86_64.dmg`。ChromeOS，或任何不想安装软件的电脑，可以用[网页版](https://openuu.1kb.ren/web/)作为控制端。
 - **开了 Clash / Surge 的 TUN 模式后，局域网连接走了中继。**
-  把控制端和被控端都升级到 **v0.8.0 及以上**，新版本直接读取物理网卡，不再依赖 TUN 的默认路由。macOS 上还要在 **本地网络** 权限中允许 OpenUU。
+  把控制端和被控端都升级到 **v0.8.0 及以上**，新版本直接读取物理网卡，不再依赖 TUN 的默认路由。macOS 上还要在 **本地网络** 权限中允许 串门。
 - **怎么试用测试版，或者切回稳定版？**
   在任意原生客户端打开 **设置 → 检查更新 → 更新通道**，选择 **稳定版（推荐）** 或 **测试版（Beta）**。测试版会在版本号旁显示 `BETA` 标记，对应的稳定版发布后可以直接升级回去。
 
@@ -310,15 +311,15 @@ open ./build/OpenUU.app
 
 **Android 和 iOS**
 
-先在手机的 Tailscale 官方应用中连接到被控端所在的网络，并启用 MagicDNS。在 OpenUU 的 **设置 → Tailscale** 打开「使用系统 Tailscale」，输入 9 位设备码和 OpenUU 访问密码即可。自动模式保留局域网和 Iroh，勾选「新建远控连接仅用 Tailscale」后不再回退。实际走 Tailscale 时，会话显示 Tailscale 和延迟。详见[手机端设置](docs/tailscale.md#手机端设置)。
+先在手机的 Tailscale 官方应用中连接到被控端所在的网络，并启用 MagicDNS。在 串门 的 **设置 → Tailscale** 打开「使用系统 Tailscale」，输入 9 位设备码和 串门 访问密码即可。自动模式保留局域网和 Iroh，勾选「新建远控连接仅用 Tailscale」后不再回退。实际走 Tailscale 时，会话显示 Tailscale 和延迟。详见[手机端设置](docs/tailscale.md#手机端设置)。
 
 **macOS 和 Windows x64 可选 Tailscale 网络扩展**
 
 打开 **设置 → Tailscale**。默认关闭，保留现有局域网和 Iroh 路径。已有 Tailscale 的用户选择 **系统客户端** 即可使用本机登录状态。可直接 **下载并安装** 独立组件，也可选择 **从文件安装** 对应版本和架构的插件，选择 **独立插件** 后通过 Tailscale 官网登录。插件作为独立节点入网，每次只启用一种接入方式。
 
-在首页输入 9 位 OpenUU 设备码。勾选「新建远控连接仅用 Tailscale」后，优先使用本地信任记录，必要时通过已配置的寻址服务查询设备身份。远控和音视频只走 Tailscale。无法唯一匹配时，可选择设备或输入私网 IPv4、MagicDNS 名称。被控端须开启 OpenUU 被控服务，网络策略需允许其 UDP 端口（默认 39481）。使用原有 OpenUU 访问密码。**新建远控连接仅用 Tailscale** 只允许连接本机可见的私网设备，不改变被控端其他监听方式。详见[接入方式、路由和验证](docs/tailscale.md)。
+在首页输入 9 位 串门 设备码。勾选「新建远控连接仅用 Tailscale」后，优先使用本地信任记录，必要时通过已配置的寻址服务查询设备身份。远控和音视频只走 Tailscale。无法唯一匹配时，可选择设备或输入私网 IPv4、MagicDNS 名称。被控端须开启 串门 被控服务，网络策略需允许其 UDP 端口（默认 39481）。使用原有 串门 访问密码。**新建远控连接仅用 Tailscale** 只允许连接本机可见的私网设备，不改变被控端其他监听方式。详见[接入方式、路由和验证](docs/tailscale.md)。
 
-Mac 和 Windows 的设备列表和并行操控工作台会按会话显示路径与延迟。Tailscale 连接显示「Tailscale 直连」或「Tailscale 中继」，Iroh 跨网连接显示「Iroh 直连」或「OpenUU 中继」。节点尚未报告路径时显示「Tailscale 确认中」。
+Mac 和 Windows 的设备列表和并行操控工作台会按会话显示路径与延迟。Tailscale 连接显示「Tailscale 直连」或「Tailscale 中继」，Iroh 跨网连接显示「Iroh 直连」或「串门 中继」。节点尚未报告路径时显示「Tailscale 确认中」。
 
 可选插件需 Go 1.27.4 或更新版本及 Python 3。Apple Silicon 本地测试构建命令如下。
 
@@ -331,7 +332,7 @@ MACOS_ARCH=arm64 OPENUU_ENABLE_TS_PLUGIN=1 ./scripts/build-macos.sh
 
 **Windows 控制端 & 被控端**
 
-Windows 构建还需 Go 1.27.4 和 Python 3。构建脚本会单独生成可选插件。开发版请在设置中选「独立插件 → 从文件安装」，使用同一次构建生成的 `build\plugins\OpenUU-Tailscale-win-x64.exe`。OpenUU 桌面程序运行时，插件可用于控制和被控。若 Windows 服务已接管被控，请用系统 Tailscale 接受连接，插件仍可用于控制其他设备。
+Windows 构建还需 Go 1.27.4 和 Python 3。构建脚本会单独生成可选插件。开发版请在设置中选「独立插件 → 从文件安装」，使用同一次构建生成的 `build\plugins\OpenUU-Tailscale-win-x64.exe`。串门 桌面程序运行时，插件可用于控制和被控。若 Windows 服务已接管被控，请用系统 Tailscale 接受连接，插件仍可用于控制其他设备。
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1
@@ -368,7 +369,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1
 # build/play-<版本号>/ 包含已签名的 AAB、本地测试 APK 和 R8 映射文件。
 ```
 
-Play 版以 Android 16 为目标，包含 arm64-v8a 和 x86_64。该版本仅使用 OpenUU 自有的 STUN 服务，手动发送本机剪贴板文字，移除了本机被控、无线 ADB、无障碍服务和 APK 自更新功能。两个渠道共用包名 `ren.onekb.openuu`，无法同时安装。签名兼容且版本号更高的 Play 版可覆盖官网 APK，升级后将失去本机被控能力。使用旧签名的 Android 8 安装可能无法跨渠道升级。
+Play 版以 Android 16 为目标，包含 arm64-v8a 和 x86_64。该版本仅使用 串门 自有的 STUN 服务，手动发送本机剪贴板文字，移除了本机被控、无线 ADB、无障碍服务和 APK 自更新功能。两个渠道共用包名 `ren.onekb.openuu`，无法同时安装。签名兼容且版本号更高的 Play 版可覆盖官网 APK，升级后将失去本机被控能力。使用旧签名的 Android 8 安装可能无法跨渠道升级。
 
 **iOS / iPadOS 控制端**
 ```bash
@@ -444,7 +445,7 @@ node --test deploy/cloudflare-worker/test/browser-stun.test.mjs
 
 ## 致谢
 
-特别感谢 **Snug**。OpenUU 手机端的交互方式，包括自适应窗口适配、单指惯性滚动和分层的手机导航，直接参考了 Snug 的交互设计。
+特别感谢 **Snug**。串门 手机端的交互方式，包括自适应窗口适配、单指惯性滚动和分层的手机导航，直接参考了 Snug 的交互设计。
 
 ---
 
@@ -467,7 +468,7 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 
 ## 反馈与开源协议
 
-如果 OpenUU 对你有用，欢迎在 GitHub 点个 Star。问题反馈、新平台适配需求和技术建议，请提交 [Issue](https://github.com/onekb/OpenUU/issues)。出于安全与供应链审计考虑，本仓库不接受外部 Pull Request（详见 [#5](https://github.com/onekb/OpenUU/issues/5)）。
+如果 串门 对你有用，欢迎在 GitHub 点个 Star。问题反馈、新平台适配需求和技术建议，请提交 [Issue](https://github.com/onekb/OpenUU/issues)。出于安全与供应链审计考虑，本仓库不接受外部 Pull Request（详见 [#5](https://github.com/onekb/OpenUU/issues/5)）。
 
 本项目基于 [MIT License](./LICENSE) 发布。
 

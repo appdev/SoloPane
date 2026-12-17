@@ -27,7 +27,7 @@ const MAX_INPUT_DELAY_SAMPLES: usize = 4096;
 
 pub struct InputClock {
     epoch: Instant,
-    base: Option<(i64, Instant)>,
+    base: Option<(i128, Instant)>,
     late_since: Option<Instant>,
 }
 
@@ -43,7 +43,7 @@ impl Default for InputClock {
 
 impl InputClock {
     /// Baseline may drift upward by at most 1 us per 1000 us (1 ms/s).
-    const DRIFT: i64 = 1000;
+    const DRIFT: i128 = 1000;
     /// If every message is late for this long, assume the path itself got slower and resync.
     const RESYNC: Duration = Duration::from_secs(5);
 
@@ -59,16 +59,16 @@ impl InputClock {
     /// Observe a message bearing sender-local monotonic timestamp `client_sent_us`.
     /// Returns `(is_stale, extra_delay_ms)`.
     pub fn observe_with_delay(&mut self, client_sent_us: u64, now: Instant) -> (bool, u32) {
-        let offset = now.saturating_duration_since(self.epoch).as_micros() as i64
-            - client_sent_us as i64;
+        let offset = now.saturating_duration_since(self.epoch).as_micros() as i128
+            - client_sent_us as i128;
         let base = match self.base {
             Some((b, at)) => {
-                (b + now.saturating_duration_since(at).as_micros() as i64 / Self::DRIFT)
+                (b + now.saturating_duration_since(at).as_micros() as i128 / Self::DRIFT)
                     .min(offset)
             }
             None => offset,
         };
-        let extra_us = (offset - base).max(0) as u64;
+        let extra_us = (offset - base).clamp(0, u64::MAX as i128) as u64;
         let extra_ms = (extra_us / 1000).min(u32::MAX as u64) as u32;
         let late = Duration::from_micros(extra_us) > INPUT_MAX_AGE;
         let since = match (late, self.late_since) {
@@ -166,6 +166,7 @@ pub enum InputDecision {
 #[derive(Default)]
 pub struct InputStaleGuard {
     clock: InputClock,
+    path: Option<&'static str>,
     held_keys: HashSet<(u32, u32)>,
     held_buttons: HashMap<(u32, u32), (f32, f32)>,
     delay_stats: HashMap<&'static str, InputDelayWindow>,
@@ -184,8 +185,15 @@ impl InputStaleGuard {
         )
     }
 
+    fn select_path(&mut self, path: &'static str) {
+        if self.path.replace(path) != Some(path) {
+            self.clock = InputClock::default();
+        }
+    }
+
     /// Observe `Ping` timestamps as clock samples without blocking delivery.
-    pub fn observe_ping(&mut self, client_sent_us: Option<u64>, now: Instant) {
+    pub fn observe_ping(&mut self, client_sent_us: Option<u64>, now: Instant, path: &'static str) {
+        self.select_path(path);
         if let Some(ts) = client_sent_us {
             let _ = self.clock.observe(ts, now);
         }
@@ -205,11 +213,12 @@ impl InputStaleGuard {
             return InputDecision::Pass(env);
         };
 
-        let (stale, extra_ms) = self.clock.observe_with_delay(ts, now);
         if !Self::is_input_payload(&env.payload) {
             return InputDecision::Pass(env);
         }
 
+        self.select_path(path);
+        let (stale, extra_ms) = self.clock.observe_with_delay(ts, now);
         self.delay_stats
             .entry(path)
             .or_insert_with(|| InputDelayWindow::new(now))
@@ -283,6 +292,21 @@ mod tests {
     use super::*;
 
     const SKEW_US: u64 = 1_000_000_000;
+
+    #[test]
+    fn unrelated_control_does_not_move_clock_and_path_change_resets_it() {
+        let mut guard = InputStaleGuard::default();
+        let now = Instant::now();
+        guard.observe_ping(Some(u64::MAX), now, "quic");
+        let sample = guard.clock.base;
+        let env = pb::ControlEnvelope { client_sent_us: Some(0), ..Default::default() };
+        assert!(matches!(guard.filter_with_path(env, now, "webrtc"), InputDecision::Pass(_)));
+        assert_eq!(guard.clock.base, sample);
+        assert_eq!(guard.path, Some("quic"));
+        guard.observe_ping(Some(1), now, "webrtc");
+        assert_ne!(guard.clock.base, sample);
+        assert_eq!(guard.path, Some("webrtc"));
+    }
 
     #[test]
     fn stale_input_after_network_outage_is_rejected() {

@@ -1,4 +1,4 @@
-// Auto-generated OpenUU iOS localization table (fr - Français)
+// Auto-generated SoloPane iOS localization table (fr - Français)
 import Foundation
 
 let l10nStrings_fr: [String: String] = [
@@ -125,7 +125,7 @@ let l10nStrings_fr: [String: String] = [
     "settings.selfhost_btn": "Copier le prompt IA et ouvrir GitHub",
     "settings.no_logs": "Aucun journal",
     "settings.live_logs": "Journaux en direct (%d)",
-    "settings.selfhost_prompt": "Aide-moi à déployer un serveur privé OpenUU de signalisation (Coord) et de traversée/relais (Relay).\nDépôt : https://github.com/onekb/OpenUU (clone ou consulte d'abord `deploy/` et `README.md`).\n\nExigences :\n1. Pour un VPS/serveur cloud, utilise `deploy/docker-compose.yml`, `deploy/Dockerfile.coord` et `deploy/Caddyfile`. Pour un déploiement sans IP exposée, utilise `deploy/cloudflare-worker` et `deploy/cloudflare-relay-worker`.\n2. Confirme d'abord mes accès SSH et les sous-domaines Coord/Relay (ou IP auto-signé / Cloudflare).\n3. Démarre les services, configure HTTPS et le pare-feu (TCP 80/443, UDP 443/3478/7842), définis le Bearer Token du relais et vérifie `/health`.\n4. Affiche les 3 champs pour Réglages et journaux d'OpenUU : Coord URL, Relay URL et Token d'auth Relay.",
+    "settings.selfhost_prompt": "Aide-moi à déployer un serveur privé SoloPane de signalisation (Coord) et de traversée/relais (Relay).\nDépôt : https://github.com/onekb/OpenUU (clone ou consulte d'abord `deploy/` et `README.md`).\n\nExigences :\n1. Pour un VPS/serveur cloud, utilise `deploy/docker-compose.yml`, `deploy/Dockerfile.coord` et `deploy/Caddyfile`. Pour un déploiement sans IP exposée, utilise `deploy/cloudflare-worker` et `deploy/cloudflare-relay-worker`.\n2. Confirme d'abord mes accès SSH et les sous-domaines Coord/Relay (ou IP auto-signé / Cloudflare).\n3. Démarre les services, configure HTTPS et le pare-feu (TCP 80/443, UDP 443/3478/7842), définis le Bearer Token du relais et vérifie `/health`.\n4. Affiche les 3 champs pour Réglages et journaux d'SoloPane : Coord URL, Relay URL et Token d'auth Relay.",
     "gesture.title": "Guide des gestes tactiles",
     "gesture.sec1": "Gestes à un doigt",
     "gesture.g1_t": "Toucher simple",
@@ -260,7 +260,7 @@ let l10nStrings_fr: [String: String] = [
     "kbd.redo": "Rétablir",
     "kbd.quit_app": "Quitter",
     "vm.disconnected": "Déconnecté",
-    "vm.core_ready": "OpenUU Core prêt (%@, %@)",
+    "vm.core_ready": "SoloPane Core prêt (%@, %@)",
     "vm.upd_prefix": "[Mise à jour] %@",
     "vm.connecting_to": "Connexion à %@...",
     "vm.handshaking": "Négociation...",

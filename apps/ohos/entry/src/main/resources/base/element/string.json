@@ -2,23 +2,23 @@
   "string": [
     {
       "name": "module_desc",
-      "value": "OpenUU Native Remote Control Client for HarmonyOS Phone, Tablet, and PC"
+      "value": "SoloPane Native Remote Control Client for HarmonyOS Phone, Tablet, and PC"
     },
     {
       "name": "EntryAbility_desc",
-      "value": "OpenUU Remote Control Workbench"
+      "value": "SoloPane Remote Control Workbench"
     },
     {
       "name": "EntryAbility_label",
-      "value": "OpenUU"
+      "value": "串门"
     },
     {
       "name": "RemoteWindowAbility_desc",
-      "value": "OpenUU Independent Remote Application Window"
+      "value": "SoloPane Independent Remote Application Window"
     },
     {
       "name": "RemoteWindowAbility_label",
-      "value": "OpenUU Remote Window"
+      "value": "串门远程窗口"
     }
   ]
 }

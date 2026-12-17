@@ -5,6 +5,7 @@ using Microsoft.Win32;
 namespace OpenUU.Host;
 
 using OpenUU.Shared;
+using Activity = ScreenCaptureEngine.Activity;
 
 /// <summary>
 /// Tracks ALL normal windows (<c>kind=0/1</c>) and floating popups/menus (<c>kind=2</c>) across one or more
@@ -221,11 +222,85 @@ public sealed class MultiWindowCaptureManager : IDisposable
         }
     }
 
+    private uint? _focusedId;
+    private readonly HashSet<uint> _occluded = new();
+    private readonly Dictionary<uint, long> _boostUntil = new();
+    private readonly Dictionary<uint, (Activity Target, long Due)> _pending = new();
+    private DispatcherTimer? _activityTimer;
+
+    public void HandleDesktopFocusUpdate(uint focusedWindowId, IReadOnlyCollection<uint> occludedWindowIds, bool hasVisibilityState)
+    {
+        if (_mobileActiveWindowId.HasValue) return;
+        _focusedId = hasVisibilityState || focusedWindowId != 0 ? focusedWindowId : null;
+        _occluded.Clear();
+        if (hasVisibilityState) _occluded.UnionWith(occludedWindowIds);
+        EvaluateDesktopActivity();
+    }
+
+    public void NotifyInputActivity(uint windowId, bool isScrollOnly)
+    {
+        if (_mobileActiveWindowId.HasValue || !_focusedId.HasValue || _focusedId == windowId ||
+            !_engines.TryGetValue(windowId, out var engine) || engine.IsFloatingPopover) return;
+        if (isScrollOnly) _boostUntil[windowId] = Environment.TickCount64 + 2000;
+        else
+        {
+            _focusedId = windowId;
+            _occluded.Remove(windowId);
+        }
+        EvaluateDesktopActivity();
+    }
+
+    private void EvaluateDesktopActivity()
+    {
+        _activityTimer?.Stop();
+        bool enabled = !_mobileActiveWindowId.HasValue && _focusedId.HasValue &&
+                       _engines.Values.Count(e => !e.IsFloatingPopover) >= 2;
+        long now = Environment.TickCount64;
+        long next = long.MaxValue;
+        foreach (var id in _pending.Keys.Where(id => !_engines.ContainsKey(id)).ToArray()) _pending.Remove(id);
+        foreach (var id in _boostUntil.Keys.Where(id => !_engines.ContainsKey(id)).ToArray()) _boostUntil.Remove(id);
+        foreach (var (id, engine) in _engines)
+        {
+            if (!enabled || engine.IsFloatingPopover || _focusedId == id)
+            {
+                _pending.Remove(id);
+                _boostUntil.Remove(id);
+                engine.SetDesktopActivity(Activity.Active);
+                continue;
+            }
+            var target = _occluded.Contains(id) ? Activity.Paused : Activity.Background;
+            if (!_pending.TryGetValue(id, out var pending) || pending.Target != target)
+            {
+                if (target == Activity.Background) engine.SetDesktopActivity(Activity.Active);
+                pending = (target, now + (target == Activity.Paused ? 500 : 1500));
+                _pending[id] = pending;
+            }
+            if (_boostUntil.TryGetValue(id, out long until) && until > now)
+            {
+                engine.SetDesktopActivity(Activity.Active);
+                next = Math.Min(next, until);
+            }
+            else if (pending.Due <= now) engine.SetDesktopActivity(target);
+            else next = Math.Min(next, pending.Due);
+        }
+        if (next == long.MaxValue) return;
+        if (_activityTimer == null)
+        {
+            var disp = UiDispatcher ?? System.Windows.Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher;
+            _activityTimer = new DispatcherTimer(DispatcherPriority.Background, disp);
+            _activityTimer.Tick += (_, _) => EvaluateDesktopActivity();
+        }
+        _activityTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(1, next - now));
+        _activityTimer.Start();
+    }
+
     public void SetMobileActiveWindow(uint? windowId)
     {
         if (_mobileActiveWindowId == windowId) return;
         _mobileActiveWindowId = windowId;
         ApplyMobileWindowPauseState();
+        if (windowId.HasValue) { _focusedId = null; _occluded.Clear(); }
+        EvaluateDesktopActivity();
     }
 
     public void OnMobileViewportTargetReceived(bool enabled, uint targetWindowId)
@@ -432,6 +507,7 @@ public sealed class MultiWindowCaptureManager : IDisposable
 
         _isSharingFullDesktop = true;
         _engines[FullDesktopWindowId] = eng;
+        EvaluateDesktopActivity();
         if (_mobileActiveWindowId.HasValue)
         {
             _mobileActiveWindowId = FullDesktopWindowId;
@@ -449,6 +525,7 @@ public sealed class MultiWindowCaptureManager : IDisposable
             _isSharingFullDesktop = false;
             if (_engines.Remove(FullDesktopWindowId, out var dEng))
                 dEng.Dispose();
+            EvaluateDesktopActivity();
             PublishTopology(_lastTrackedWindows, force: true);
             OnStatus?.Invoke(L10n.T("host.cap_stop_desktop"));
             return;
@@ -505,6 +582,7 @@ public sealed class MultiWindowCaptureManager : IDisposable
             }
         }
 
+        EvaluateDesktopActivity();
         if (_sharedAppIds.Count == 0)
         {
             _pollTimer?.Stop();
@@ -557,6 +635,12 @@ public sealed class MultiWindowCaptureManager : IDisposable
 
     public void StopAll()
     {
+        _activityTimer?.Stop();
+        _activityTimer = null;
+        _focusedId = null;
+        _occluded.Clear();
+        _pending.Clear();
+        _boostUntil.Clear();
         _pollTimer?.Stop();
         _pollTimer = null;
         _fastSyncCts?.Cancel();
@@ -707,6 +791,8 @@ public sealed class MultiWindowCaptureManager : IDisposable
             _windowIconCache.Remove(closedId);
         }
 
+        if (trackedIds.Any(id => !currentIds.Contains(id))) EvaluateDesktopActivity();
+
         foreach (var w in appWindows.Where(w => !w.IsPopup && !_windowIconCache.ContainsKey(w.WindowId)))
         {
             string b64 = IconCompositor.ExtractWindowOrExeIconBase64(
@@ -754,6 +840,7 @@ public sealed class MultiWindowCaptureManager : IDisposable
             {
                 newEng.SetStreamPaused(activeId == 0 || w.WindowId != activeId);
             }
+            EvaluateDesktopActivity();
             startedAny = true;
             OpenUULogger.Shared.Info("CAPTURE", $"started win={w.WindowId} app={w.AppName} popup={w.IsPopup} size={(int)w.LogicalWidth}x{(int)w.LogicalHeight}");
             OnStatus?.Invoke(L10n.F("host.cap_start_win", w.AppName, w.Title));

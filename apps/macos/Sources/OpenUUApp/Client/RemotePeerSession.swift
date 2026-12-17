@@ -1,6 +1,21 @@
 import AppKit
 import Foundation
 
+struct RemoteWindowVisibility: Equatable {
+    private(set) var focusedID: UInt32 = 0
+    private(set) var occluded = Set<UInt32>()
+
+    mutating func update(id: UInt32, focused: Bool, hidden: Bool, closed: Bool = false) {
+        if hidden && !closed { occluded.insert(id) } else { occluded.remove(id) }
+        // Switching to a local app leaves the last visible remote window at full rate.
+        if closed || hidden {
+            if focusedID == id { focusedID = 0 }
+        } else if focused {
+            focusedID = id
+        }
+    }
+}
+
 enum RemoteSessionPhase: Equatable {
     case idle
     case connecting
@@ -136,7 +151,9 @@ final class RemotePeerSession: ObservableObject, Identifiable {
     var onRemoteClipboard: ((_ session: RemotePeerSession, _ hash: String, _ kind: Int32, _ text: String?, _ blobID: String?, _ mime: String?, _ imgB64: String?) -> Void)?
     var onRemoteClipboardFile: ((_ url: URL, _ blobID: String?) -> Void)?
     var onRemoteClipboardFileProgress: ((_ blobID: String, _ filename: String?, _ received: UInt64, _ total: UInt64, _ state: UInt32) -> Void)?
-    var onBeforePasteShortcut: (() -> Void)?
+    var onBeforePasteShortcut: (() async -> Void)?
+    private var pasteTask: Task<Void, Never>?
+    private var deferredKeys: [(String, ProxyToParentControl)] = []
     var onPresentNotification: ((_ session: RemotePeerSession, _ bundleID: String, _ appName: String, _ title: String, _ subtitle: String, _ body: String, _ icon: NSImage?) -> Void)?
     var onUpdateDockBadge: ((_ dockKey: String, _ badge: String) -> Void)?
 
@@ -267,6 +284,10 @@ final class RemotePeerSession: ObservableObject, Identifiable {
                         self.broadcastToSessionProxies(ParentToProxyControl(kind: .setRemoteHostOS, stringValue: os))
                     }
                     let newLink = SessionLink(tier: tier, transport: evt.link_transport, rtt: rtt)
+                    if self.lastFocus != nil && (self.link?.tier != tier || self.link?.transport != newLink.transport) {
+                        self.lastFocus = nil
+                        self.sendVisibility()
+                    }
                     self.link = newLink
                     self.broadcastToSessionProxies(Self.linkControl(newLink))
                     self.onStateMutated?()
@@ -497,8 +518,26 @@ final class RemotePeerSession: ObservableObject, Identifiable {
         }
     }
 
+    private var visibility = RemoteWindowVisibility()
+    private var lastFocus: RemoteWindowVisibility?
+
+    private func sendVisibility() {
+        guard lastFocus != visibility else { return }
+        if bridge.sendFocusWindow(windowID: visibility.focusedID, occludedWindowIDs: visibility.occluded.sorted(), hasVisibilityState: true) {
+            lastFocus = visibility
+        }
+    }
+
     func handleProxyControlMessage(appKey: String, msg: ProxyToParentControl) {
+        if pasteTask != nil && (msg.kind == .key || msg.kind == .textCommit || msg.kind == .beforePasteShortcut) {
+            deferredKeys.append((appKey, msg))
+            return
+        }
         switch msg.kind {
+        case .windowFocusState:
+            guard let id = msg.windowID, windowToDockKey[id] == appKey else { return }
+            visibility.update(id: id, focused: msg.boolValue == true, hidden: msg.secondBoolValue == true, closed: msg.windowClosed == true)
+            sendVisibility()
         case .mouse:
             guard let winID = msg.windowID, let mType = msg.mouseType else { return }
             if mType == 1 {
@@ -553,7 +592,16 @@ final class RemotePeerSession: ObservableObject, Identifiable {
             }
 
         case .beforePasteShortcut:
-            onBeforePasteShortcut?()
+            pasteTask = Task { [weak self] in
+                guard let self else { return }
+                await onBeforePasteShortcut?()
+                guard !Task.isCancelled else { return }
+                pasteTask = nil
+                let keys = deferredKeys
+                deferredKeys.removeAll()
+                guard phase.isConnected else { return }
+                for (key, message) in keys { handleProxyControlMessage(appKey: key, msg: message) }
+            }
 
         case .toggleAudioMute:
             isAudioMuted.toggle()
@@ -727,6 +775,10 @@ final class RemotePeerSession: ObservableObject, Identifiable {
     }
 
     private func unbindWindow(_ windowID: UInt32, sendCloseToChild: Bool) {
+        if visibility.focusedID == windowID || visibility.occluded.contains(windowID) {
+            visibility.update(id: windowID, focused: false, hidden: false, closed: true)
+            sendVisibility()
+        }
         earlyFallbackTasks.removeValue(forKey: windowID)?.cancel()
         earlyUnroutedVideo.removeValue(forKey: windowID)
         dockProxyManager.ipcServer.unbindWindowRoute(sessionID: id, windowID: windowID)
@@ -756,6 +808,9 @@ final class RemotePeerSession: ObservableObject, Identifiable {
     }
 
     func disconnect() {
+        pasteTask?.cancel()
+        pasteTask = nil
+        deferredKeys.removeAll()
         bridge.disconnect()
         cleanupSessionWindows()
         connectingStartedAt = nil
@@ -1065,6 +1120,8 @@ final class RemotePeerSession: ObservableObject, Identifiable {
     }
 
     func cleanupSessionWindows() {
+        visibility = RemoteWindowVisibility()
+        lastFocus = nil
         audioPlayer.stop()
         resetAppIcons()
         latestVideoTelemetryByWindow.removeAll()

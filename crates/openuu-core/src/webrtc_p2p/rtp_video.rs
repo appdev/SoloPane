@@ -334,6 +334,7 @@ impl SlotTable {
 #[derive(Debug, Default)]
 struct RecvWindowState {
     awaiting_idr: bool,
+    last_seen_at: Option<Instant>,
     last_timestamp_us: u64,
     last_idr_timestamp_us: u64,
     last_idr_from_rtp: bool,
@@ -350,6 +351,7 @@ struct RecvWindowState {
 pub struct RtpVideoReceiver {
     windows: HashMap<u32, RecvWindowState>,
     last_pli_by_mid: HashMap<Mid, Instant>,
+    last_window: HashMap<Mid, u32>,
 }
 
 impl RtpVideoReceiver {
@@ -363,14 +365,14 @@ impl RtpVideoReceiver {
         from_rtp: bool,
         now: Instant,
     ) -> (bool, bool) {
-        if self.windows.len() > 256 {
-            self.windows.retain(|_, s| {
-                s.awaiting_idr
-                    || s.last_ask_at
-                        .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(60))
-            });
+        if self.windows.len() >= 256 && !self.windows.contains_key(&window_id) {
+            if let Some(old) = self.windows.iter().min_by_key(|(_, s)| s.last_seen_at).map(|(&id, _)| id) {
+                self.windows.remove(&old);
+                self.last_window.retain(|_, w| *w != old);
+            }
         }
         let state = self.windows.entry(window_id).or_default();
+        state.last_seen_at = Some(now);
         if broken {
             state.awaiting_idr = true;
         }
@@ -431,13 +433,14 @@ impl RtpVideoReceiver {
     /// send a PLI on `mid`.
     pub fn on_media_data(
         &mut self,
-        _mid: Mid,
+        mid: Mid,
         codec: VideoCodec,
         contiguous: bool,
         meta: FrameMeta,
-        data: Vec<u8>,
+        data: impl Into<Bytes>,
         now: Instant,
     ) -> (Option<VideoFrame>, bool) {
+        self.last_window.insert(mid, meta.window_id);
         let (deliver, ask) = self.gate(
             meta.window_id,
             meta.is_keyframe(),
@@ -453,14 +456,21 @@ impl RtpVideoReceiver {
             timestamp_us: meta.timestamp_us,
             width: meta.width,
             height: meta.height,
-            payload: Bytes::from(data),
+            payload: data.into(),
         });
         (frame, ask)
+    }
+
+    pub(super) fn dropped(&mut self, id: u32, now: Instant) -> bool {
+        self.gate(id, false, 0, true, false, now).1
     }
 
     /// An RTP frame without a decodable `FrameMeta` cannot be attributed to a window. It is
     /// dropped; returns whether to PLI the media section (throttled per `mid`).
     pub fn on_media_without_meta(&mut self, mid: Mid, now: Instant) -> bool {
+        if let Some(&id) = self.last_window.get(&mid) {
+            return self.dropped(id, now);
+        }
         let allowed = self
             .last_pli_by_mid
             .get(&mid)

@@ -152,6 +152,7 @@ function compileProgram(gl, fragmentSrc) {
     gl.attachShader(prog, sh);
   }
   gl.linkProgram(prog);
+  for (const shader of gl.getAttachedShaders(prog) || []) gl.deleteShader(shader);
   if (!gl.getProgramParameter(prog, gl.LINK_STATUS) && !gl.isContextLost()) {
     throw new Error(`program link error: ${gl.getProgramInfoLog(prog)}`);
   }
@@ -238,7 +239,13 @@ class WebGL2Enhancer {
     }
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.srcTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, frameSource);
+    if (this.srcW === fw && this.srcH === fh) {
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, frameSource);
+    } else {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, frameSource);
+      this.srcW = fw;
+      this.srcH = fh;
+    }
 
     let passInput = this.srcTex;
     if (targetW !== fw || targetH !== fh) {
@@ -290,19 +297,52 @@ class WebGL2Enhancer {
 }
 
 const MAX_WEBGL_FAILURES = 3;
-let sharedEnhancer = null;
+const enhancers = new WeakMap();
+const sizes = new WeakMap();
+
+export function displaySize(element) {
+  if (!sizes.has(element)) {
+    sizes.set(element, element.getBoundingClientRect());
+    if (typeof ResizeObserver !== "undefined") {
+      new ResizeObserver(([entry]) => sizes.set(element, entry.contentRect)).observe(element);
+    }
+  }
+  return sizes.get(element);
+}
+
+export function coalesceMoves(element, send) {
+  let pending;
+  let timer;
+  function flush() {
+    if (!pending) return;
+    clearTimeout(timer);
+    const event = pending;
+    pending = null;
+    if (element.isConnected) send(event);
+  }
+  element.addEventListener("pointermove", (event) => {
+    if (!pending) timer = setTimeout(flush, 8);
+    pending = event;
+  });
+  for (const type of ["pointerdown", "pointerup", "pointercancel"]) {
+    element.addEventListener(type, flush, true);
+  }
+}
 let enhancerFailures = 0;
 
-function enhanceOnGpu(frameSource, fw, fh, targetW, targetH, level) {
+function enhanceOnGpu(canvas, frameSource, fw, fh, targetW, targetH, level) {
   if (enhancerFailures >= MAX_WEBGL_FAILURES) return null;
-  if (sharedEnhancer?.lost) sharedEnhancer = null;
+  let enhancer = enhancers.get(canvas);
   try {
-    sharedEnhancer ??= new WebGL2Enhancer();
-    const out = sharedEnhancer.render(frameSource, fw, fh, targetW, targetH, level);
+    if (!enhancer || enhancer.lost) {
+      enhancer = new WebGL2Enhancer();
+      enhancers.set(canvas, enhancer);
+    }
+    const out = enhancer.render(frameSource, fw, fh, targetW, targetH, level);
     enhancerFailures = 0;
     return out;
   } catch (err) {
-    sharedEnhancer = null;
+    enhancers.delete(canvas);
     enhancerFailures += 1;
     if (enhancerFailures === 1) {
       console.warn("[OpenUU Enhance] WebGL2 unavailable, falling back to 2D canvas:", err);
@@ -337,7 +377,7 @@ export function paintVideoSource(
 
   const plan = computeRenderPlan(srcW, srcH, displayCssW, displayCssH, dpr, level);
   if (plan.enhance) {
-    const glSurface = enhanceOnGpu(frameSource, srcW, srcH, plan.w, plan.h, plan.level);
+    const glSurface = enhanceOnGpu(canvas, frameSource, srcW, srcH, plan.w, plan.h, plan.level);
     if (glSurface) {
       try {
         if (canvas.width !== plan.w || canvas.height !== plan.h) {

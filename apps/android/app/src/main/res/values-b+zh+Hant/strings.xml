@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">OpenUU</string>
-    <string name="accessibility_service_label">OpenUU 遠端觸控服務</string>
-    <string name="accessibility_service_description">僅於您主動開啟「允許控制本機」期間，用於接收已授權遠端裝置的點擊、滑動、返回鍵與文字輸入指令。OpenUU 不會讀取或上傳任何螢幕隱私資訊。</string>
+    <string name="app_name">串門</string>
+    <string name="accessibility_service_label">串門 遠端觸控服務</string>
+    <string name="accessibility_service_description">僅於您主動開啟「允許控制本機」期間，用於接收已授權遠端裝置的點擊、滑動、返回鍵與文字輸入指令。串門 不會讀取或上傳任何螢幕隱私資訊。</string>
 </resources>

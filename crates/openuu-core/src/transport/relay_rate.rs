@@ -327,6 +327,7 @@ pub(super) struct RelayRate {
     queued_since: Option<Instant>,
     slow_resize: Option<Instant>,
     windows: HashMap<u32, Instant>,
+    pub(super) focused_window_id: Option<u32>,
     last_poll: Option<Instant>,
     last_change: Option<Instant>,
     last_report: Option<Instant>,
@@ -383,6 +384,7 @@ impl RelayRate {
 
     pub(super) fn reset_path(&mut self) {
         *self = Self {
+            focused_window_id: self.focused_window_id,
             prefer_detail: self.prefer_detail,
             locked_original: self.locked_original,
             ..Self::default()
@@ -499,6 +501,11 @@ impl RelayRate {
         TIERS[tier].1
     }
 
+    fn window_budget(&self, total: u32) -> u32 {
+        let focused = self.focused_window_id.is_some_and(|id| id != 0 && self.windows.contains_key(&id));
+        super::window_share(total, self.windows.len(), focused).max(TIERS[0].3)
+    }
+
     pub fn submitted(&mut self, now: Instant, id: u32, bytes: usize, keyframe: bool) {
         if matches!(self.original_ramp, OriginalRamp::Waiting) {
             self.original_ramp = OriginalRamp::Streaming(now);
@@ -555,7 +562,7 @@ impl RelayRate {
             // Do not mix full round trips with forward queue samples.
             self.progress = FrameProgress::default();
         }
-        // Flight discounts an IDR to zero bytes. A large cost even at
+        // The delivery sink discounts an IDR to zero bytes. A large cost even at
         // 540p argues against another blind resize on a quiet desktop.
         if bytes == 0 && extra > Duration::from_millis(300) {
             self.slow_resize = Some(now);
@@ -790,6 +797,7 @@ impl RelayRate {
         };
         let emergency = std::mem::take(&mut self.emergency);
         if !self.active(now) {
+            // A focus snapshot can precede the first budget poll on the selected path.
             self.reset_path();
             // Propagation delay does not measure relay throughput. Start at
             // a modest bitrate and wait for actual delivery or queue data.
@@ -1473,7 +1481,7 @@ impl RelayRate {
             self.direct_progress = DirectProgress::default();
             return RelayBudget::default();
         }
-        let kbps = (TIERS[self.tier].3 / self.windows.len().max(1) as u32).max(TIERS[0].3);
+        let kbps = self.window_budget(TIERS[self.tier].3);
         // A 128 KiB resize IDR alone takes 105 ms on a 10 Mbps relay.
         // Keep a confirmed size through that one burst. It cannot prove
         // additional headroom or mask a queue of subsequent deltas.
@@ -1518,7 +1526,9 @@ impl RelayRate {
                 self.headroom.extreme_echo = None;
             }
         }
-        let tier = TIERS.iter().rposition(|t| t.3 <= kbps).unwrap();
+        // Keep the capture shape stable when switching between focus and explicit blur.
+        let shape_kbps = (TIERS[self.tier].3 / self.windows.len().max(1) as u32).max(TIERS[0].3);
+        let tier = TIERS.iter().rposition(|t| t.3 <= shape_kbps).unwrap();
         let max_long_edge = self.probe_edge.unwrap_or(u32::MAX).min(self.edge(tier));
         let max_fps = if direct && self.prefer_detail && self.windows.len() == 1 {
             match TIERS[tier].3 {
@@ -1556,6 +1566,25 @@ impl RelayRate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_weights_live_windows_until_path_reset() {
+        let mut rate = RelayRate::default();
+        rate.focused_window_id = Some(1);
+        rate.poll(Instant::now(), Some(80));
+        assert_eq!(rate.focused_window_id, Some(1));
+        for id in 1..=3 {
+            rate.submitted(Instant::now(), id, 100, false);
+        }
+        for focus in [None, Some(0), Some(4)] {
+            rate.focused_window_id = focus;
+            assert_eq!(rate.window_budget(12_000), 4_000);
+        }
+        rate.focused_window_id = Some(2);
+        assert_eq!(rate.window_budget(12_000), 7_500);
+        rate.reset_path();
+        assert_eq!(rate.focused_window_id, Some(2));
+    }
 
     struct Path {
         start: Instant,

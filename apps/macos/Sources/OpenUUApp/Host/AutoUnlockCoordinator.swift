@@ -715,7 +715,7 @@ final class AutoUnlockCoordinator: ObservableObject {
     private func postCircuitBreakerNotification() {
         guard Bundle.main.bundleIdentifier != nil else { return }
         let content = UNMutableNotificationContent()
-        content.title = "OpenUU"
+        content.title = L10n.t("brand.name")
         content.body = L10n.t("unlock.status_circuit_tripped")
         let req = UNNotificationRequest(
             identifier: "openuu.autounlock.circuitbreaker",

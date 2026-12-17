@@ -110,46 +110,46 @@ if [ -f "$ROOT_DIR/apps/macos/Resources/BrandMark.png" ]; then
 fi
 
 cat > "$APP_DIR/Contents/Resources/zh-Hans.lproj/InfoPlist.strings" << 'EOF'
-"CFBundleDisplayName" = "OpenUU";
-"CFBundleName" = "OpenUU";
-"NSLocalNetworkUsageDescription" = "OpenUU 需要在局域网内自动发现并连接你的另一台 Mac。";
-"NSScreenCaptureUsageDescription" = "OpenUU 需要屏幕录制权限以实时捕获你选择的单个应用窗口。";
-"NSAudioCaptureUsageDescription" = "OpenUU 需要系统音频采集权限，以便在远控时将应用声音传到控制端并自动静音被控电脑外放。";
-"NSDesktopFolderUsageDescription" = "OpenUU 需要访问桌面文件夹以完成远程复制粘贴文件。";
-"NSDocumentsFolderUsageDescription" = "OpenUU 需要访问文稿文件夹以完成远程复制粘贴文件。";
-"NSDownloadsFolderUsageDescription" = "OpenUU 需要访问下载文件夹以完成远程复制粘贴文件。";
-"NSRemovableVolumesUsageDescription" = "OpenUU 需要访问可移动宗卷以完成远程复制粘贴文件。";
+"CFBundleDisplayName" = "串门";
+"CFBundleName" = "串门";
+"NSLocalNetworkUsageDescription" = "串门 需要在局域网内自动发现并连接你的另一台 Mac。";
+"NSScreenCaptureUsageDescription" = "串门 需要屏幕录制权限以实时捕获你选择的单个应用窗口。";
+"NSAudioCaptureUsageDescription" = "串门 需要系统音频采集权限，以便在远控时将应用声音传到控制端并自动静音被控电脑外放。";
+"NSDesktopFolderUsageDescription" = "串门 需要访问桌面文件夹以完成远程复制粘贴文件。";
+"NSDocumentsFolderUsageDescription" = "串门 需要访问文稿文件夹以完成远程复制粘贴文件。";
+"NSDownloadsFolderUsageDescription" = "串门 需要访问下载文件夹以完成远程复制粘贴文件。";
+"NSRemovableVolumesUsageDescription" = "串门 需要访问可移动宗卷以完成远程复制粘贴文件。";
 EOF
 
 cat > "$APP_DIR/Contents/Resources/zh-Hant.lproj/InfoPlist.strings" << 'EOF'
-"CFBundleDisplayName" = "OpenUU";
-"CFBundleName" = "OpenUU";
-"NSLocalNetworkUsageDescription" = "OpenUU 需要在區域網路內自動發現並連接你的另一台 Mac。";
-"NSScreenCaptureUsageDescription" = "OpenUU 需要螢幕錄製權限以即時擷取你選擇的單個應用程式視窗。";
-"NSAudioCaptureUsageDescription" = "OpenUU 需要系統音訊擷取權限，以便在遠端控制時將應用程式聲音傳至控制端並自動靜音被控電腦喇叭。";
-"NSDesktopFolderUsageDescription" = "OpenUU 需要存取桌面檔案夾以完成遠端複製貼上檔案。";
-"NSDocumentsFolderUsageDescription" = "OpenUU 需要存取文件檔案夾以完成遠端複製貼上檔案。";
-"NSDownloadsFolderUsageDescription" = "OpenUU 需要存取下載檔案夾以完成遠端複製貼上檔案。";
-"NSRemovableVolumesUsageDescription" = "OpenUU 需要存取卸除式磁碟區以完成遠端複製貼上檔案。";
+"CFBundleDisplayName" = "串門";
+"CFBundleName" = "串門";
+"NSLocalNetworkUsageDescription" = "串門 需要在區域網路內自動發現並連接你的另一台 Mac。";
+"NSScreenCaptureUsageDescription" = "串門 需要螢幕錄製權限以即時擷取你選擇的單個應用程式視窗。";
+"NSAudioCaptureUsageDescription" = "串門 需要系統音訊擷取權限，以便在遠端控制時將應用程式聲音傳至控制端並自動靜音被控電腦喇叭。";
+"NSDesktopFolderUsageDescription" = "串門 需要存取桌面檔案夾以完成遠端複製貼上檔案。";
+"NSDocumentsFolderUsageDescription" = "串門 需要存取文件檔案夾以完成遠端複製貼上檔案。";
+"NSDownloadsFolderUsageDescription" = "串門 需要存取下載檔案夾以完成遠端複製貼上檔案。";
+"NSRemovableVolumesUsageDescription" = "串門 需要存取卸除式磁碟區以完成遠端複製貼上檔案。";
 EOF
 
 cat > "$APP_DIR/Contents/Resources/en.lproj/InfoPlist.strings" << 'EOF'
-"CFBundleDisplayName" = "OpenUU";
-"CFBundleName" = "OpenUU";
-"NSLocalNetworkUsageDescription" = "OpenUU needs local network access to discover and connect to your other Mac.";
-"NSScreenCaptureUsageDescription" = "OpenUU needs Screen Recording permission to stream the application windows you select.";
-"NSAudioCaptureUsageDescription" = "OpenUU needs System Audio Recording permission to stream remote app audio and mute the host speaker while connected.";
-"NSDesktopFolderUsageDescription" = "OpenUU needs access to your Desktop folder to complete remote clipboard file transfers.";
-"NSDocumentsFolderUsageDescription" = "OpenUU needs access to your Documents folder to complete remote clipboard file transfers.";
-"NSDownloadsFolderUsageDescription" = "OpenUU needs access to your Downloads folder to complete remote clipboard file transfers.";
-"NSRemovableVolumesUsageDescription" = "OpenUU needs access to removable volumes to complete remote clipboard file transfers.";
+"CFBundleDisplayName" = "SoloPane";
+"CFBundleName" = "SoloPane";
+"NSLocalNetworkUsageDescription" = "SoloPane needs local network access to discover and connect to your other Mac.";
+"NSScreenCaptureUsageDescription" = "SoloPane needs Screen Recording permission to stream the application windows you select.";
+"NSAudioCaptureUsageDescription" = "SoloPane needs System Audio Recording permission to stream remote app audio and mute the host speaker while connected.";
+"NSDesktopFolderUsageDescription" = "SoloPane needs access to your Desktop folder to complete remote clipboard file transfers.";
+"NSDocumentsFolderUsageDescription" = "SoloPane needs access to your Documents folder to complete remote clipboard file transfers.";
+"NSDownloadsFolderUsageDescription" = "SoloPane needs access to your Downloads folder to complete remote clipboard file transfers.";
+"NSRemovableVolumesUsageDescription" = "SoloPane needs access to removable volumes to complete remote clipboard file transfers.";
 EOF
 
 cat > "$APP_DIR/Contents/Resources/ja.lproj/InfoPlist.strings" << 'EOF'
-"CFBundleDisplayName" = "OpenUU";
-"CFBundleName" = "OpenUU";
-"NSLocalNetworkUsageDescription" = "OpenUU が同一ネットワーク上の他の Mac を自動検出し接続するために、ローカルネットワークへのアクセスが必要です。";
-"NSScreenCaptureUsageDescription" = "OpenUU が選択した単一アプリウィンドウをリアルタイムにキャプチャするため、画面収録権限が必要です。";
+"CFBundleDisplayName" = "SoloPane";
+"CFBundleName" = "SoloPane";
+"NSLocalNetworkUsageDescription" = "SoloPane が同一ネットワーク上の他の Mac を自動検出し接続するために、ローカルネットワークへのアクセスが必要です。";
+"NSScreenCaptureUsageDescription" = "SoloPane が選択した単一アプリウィンドウをリアルタイムにキャプチャするため、画面収録権限が必要です。";
 "NSAudioCaptureUsageDescription" = "リモート操作中にアプリの音声を操作側へ送信し、ホスト側のスピーカーを自動ミュートするため、システムオーディオ録音権限が必要です。";
 "NSDesktopFolderUsageDescription" = "リモートのクリップボードからファイルを貼り付けるため、デスクトップフォルダへのアクセスが必要です。";
 "NSDocumentsFolderUsageDescription" = "リモートのクリップボードからファイルを貼り付けるため、書類フォルダへのアクセスが必要です。";
@@ -158,10 +158,10 @@ cat > "$APP_DIR/Contents/Resources/ja.lproj/InfoPlist.strings" << 'EOF'
 EOF
 
 cat > "$APP_DIR/Contents/Resources/ko.lproj/InfoPlist.strings" << 'EOF'
-"CFBundleDisplayName" = "OpenUU";
-"CFBundleName" = "OpenUU";
-"NSLocalNetworkUsageDescription" = "OpenUU가 로컬 네트워크에서 다른 Mac을 자동으로 찾고 연결하려면 로컬 네트워크 접근 권한이 필요합니다.";
-"NSScreenCaptureUsageDescription" = "OpenUU가 선택한 개별 앱 창을 실시간으로 전송하려면 화면 기록 권한이 필요합니다.";
+"CFBundleDisplayName" = "SoloPane";
+"CFBundleName" = "SoloPane";
+"NSLocalNetworkUsageDescription" = "SoloPane가 로컬 네트워크에서 다른 Mac을 자동으로 찾고 연결하려면 로컬 네트워크 접근 권한이 필요합니다.";
+"NSScreenCaptureUsageDescription" = "SoloPane가 선택한 개별 앱 창을 실시간으로 전송하려면 화면 기록 권한이 필요합니다.";
 "NSAudioCaptureUsageDescription" = "원격 제어 중 앱 오디오를 컨트롤러로 전송하고 호스트 스피커를 자동 음소거하려면 시스템 오디오 녹음 권한이 필요합니다.";
 "NSDesktopFolderUsageDescription" = "원격 클립보드 파일 붙여넣기를 완료하려면 데스크탑 폴더 접근 권한이 필요합니다.";
 "NSDocumentsFolderUsageDescription" = "원격 클립보드 파일 붙여넣기를 완료하려면 문서 폴더 접근 권한이 필요합니다.";
@@ -170,63 +170,63 @@ cat > "$APP_DIR/Contents/Resources/ko.lproj/InfoPlist.strings" << 'EOF'
 EOF
 
 cat > "$APP_DIR/Contents/Resources/de.lproj/InfoPlist.strings" << 'EOF'
-"CFBundleDisplayName" = "OpenUU";
-"CFBundleName" = "OpenUU";
-"NSLocalNetworkUsageDescription" = "OpenUU benötigt Zugriff auf das lokale Netzwerk, um deinen anderen Mac zu finden und zu verbinden.";
-"NSScreenCaptureUsageDescription" = "OpenUU benötigt die Berechtigung „Bildschirmaufnahme“, um ausgewählte App-Fenster live zu übertragen.";
-"NSAudioCaptureUsageDescription" = "OpenUU benötigt die Berechtigung „Systemaudioaufnahme“, um App-Audio zu übertragen und den Host-Lautsprecher während der Verbindung stummzuschalten.";
-"NSDesktopFolderUsageDescription" = "OpenUU benötigt Zugriff auf den Schreibtisch-Ordner, um Dateien über die Remote-Zwischenablage einzufügen.";
-"NSDocumentsFolderUsageDescription" = "OpenUU benötigt Zugriff auf den Dokumente-Ordner, um Dateien über die Remote-Zwischenablage einzufügen.";
-"NSDownloadsFolderUsageDescription" = "OpenUU benötigt Zugriff auf den Downloads-Ordner, um Dateien über die Remote-Zwischenablage einzufügen.";
-"NSRemovableVolumesUsageDescription" = "OpenUU benötigt Zugriff auf Wechselmedien, um Dateien über die Remote-Zwischenablage einzufügen.";
+"CFBundleDisplayName" = "SoloPane";
+"CFBundleName" = "SoloPane";
+"NSLocalNetworkUsageDescription" = "SoloPane benötigt Zugriff auf das lokale Netzwerk, um deinen anderen Mac zu finden und zu verbinden.";
+"NSScreenCaptureUsageDescription" = "SoloPane benötigt die Berechtigung „Bildschirmaufnahme“, um ausgewählte App-Fenster live zu übertragen.";
+"NSAudioCaptureUsageDescription" = "SoloPane benötigt die Berechtigung „Systemaudioaufnahme“, um App-Audio zu übertragen und den Host-Lautsprecher während der Verbindung stummzuschalten.";
+"NSDesktopFolderUsageDescription" = "SoloPane benötigt Zugriff auf den Schreibtisch-Ordner, um Dateien über die Remote-Zwischenablage einzufügen.";
+"NSDocumentsFolderUsageDescription" = "SoloPane benötigt Zugriff auf den Dokumente-Ordner, um Dateien über die Remote-Zwischenablage einzufügen.";
+"NSDownloadsFolderUsageDescription" = "SoloPane benötigt Zugriff auf den Downloads-Ordner, um Dateien über die Remote-Zwischenablage einzufügen.";
+"NSRemovableVolumesUsageDescription" = "SoloPane benötigt Zugriff auf Wechselmedien, um Dateien über die Remote-Zwischenablage einzufügen.";
 EOF
 
 cat > "$APP_DIR/Contents/Resources/es.lproj/InfoPlist.strings" << 'EOF'
-"CFBundleDisplayName" = "OpenUU";
-"CFBundleName" = "OpenUU";
-"NSLocalNetworkUsageDescription" = "OpenUU necesita acceso a la red local para detectar y conectarse a tu otro Mac.";
-"NSScreenCaptureUsageDescription" = "OpenUU necesita permiso de Grabación de pantalla para transmitir las ventanas de aplicaciones que selecciones.";
-"NSAudioCaptureUsageDescription" = "OpenUU necesita permiso de Grabación de audio del sistema para transmitir el sonido remoto y silenciar el altavoz del anfitrión mientras está conectado.";
-"NSDesktopFolderUsageDescription" = "OpenUU necesita acceso a tu carpeta Escritorio para completar la transferencia de archivos del portapapeles remoto.";
-"NSDocumentsFolderUsageDescription" = "OpenUU necesita acceso a tu carpeta Documentos para completar la transferencia de archivos del portapapeles remoto.";
-"NSDownloadsFolderUsageDescription" = "OpenUU necesita acceso a tu carpeta Descargas para completar la transferencia de archivos del portapapeles remoto.";
-"NSRemovableVolumesUsageDescription" = "OpenUU necesita acceso a volúmenes extraíbles para completar la transferencia de archivos del portapapeles remoto.";
+"CFBundleDisplayName" = "SoloPane";
+"CFBundleName" = "SoloPane";
+"NSLocalNetworkUsageDescription" = "SoloPane necesita acceso a la red local para detectar y conectarse a tu otro Mac.";
+"NSScreenCaptureUsageDescription" = "SoloPane necesita permiso de Grabación de pantalla para transmitir las ventanas de aplicaciones que selecciones.";
+"NSAudioCaptureUsageDescription" = "SoloPane necesita permiso de Grabación de audio del sistema para transmitir el sonido remoto y silenciar el altavoz del anfitrión mientras está conectado.";
+"NSDesktopFolderUsageDescription" = "SoloPane necesita acceso a tu carpeta Escritorio para completar la transferencia de archivos del portapapeles remoto.";
+"NSDocumentsFolderUsageDescription" = "SoloPane necesita acceso a tu carpeta Documentos para completar la transferencia de archivos del portapapeles remoto.";
+"NSDownloadsFolderUsageDescription" = "SoloPane necesita acceso a tu carpeta Descargas para completar la transferencia de archivos del portapapeles remoto.";
+"NSRemovableVolumesUsageDescription" = "SoloPane necesita acceso a volúmenes extraíbles para completar la transferencia de archivos del portapapeles remoto.";
 EOF
 
 cat > "$APP_DIR/Contents/Resources/fr.lproj/InfoPlist.strings" << 'EOF'
-"CFBundleDisplayName" = "OpenUU";
-"CFBundleName" = "OpenUU";
-"NSLocalNetworkUsageDescription" = "OpenUU a besoin d'accéder au réseau local pour découvrir et se connecter à votre autre Mac.";
-"NSScreenCaptureUsageDescription" = "OpenUU a besoin de l'autorisation d'enregistrement de l'écran pour diffuser les fenêtres d'applications que vous sélectionnez.";
-"NSAudioCaptureUsageDescription" = "OpenUU a besoin de l'autorisation d'enregistrement audio système pour diffuser le son des applications à distance et couper le haut-parleur de l'hôte pendant la connexion.";
-"NSDesktopFolderUsageDescription" = "OpenUU a besoin d'accéder au dossier Bureau pour terminer le transfert de fichiers du presse-papiers distant.";
-"NSDocumentsFolderUsageDescription" = "OpenUU a besoin d'accéder au dossier Documents pour terminer le transfert de fichiers du presse-papiers distant.";
-"NSDownloadsFolderUsageDescription" = "OpenUU a besoin d'accéder au dossier Téléchargements pour terminer le transfert de fichiers du presse-papiers distant.";
-"NSRemovableVolumesUsageDescription" = "OpenUU a besoin d'accéder aux volumes amovibles pour terminer le transfert de fichiers du presse-papiers distant.";
+"CFBundleDisplayName" = "SoloPane";
+"CFBundleName" = "SoloPane";
+"NSLocalNetworkUsageDescription" = "SoloPane a besoin d'accéder au réseau local pour découvrir et se connecter à votre autre Mac.";
+"NSScreenCaptureUsageDescription" = "SoloPane a besoin de l'autorisation d'enregistrement de l'écran pour diffuser les fenêtres d'applications que vous sélectionnez.";
+"NSAudioCaptureUsageDescription" = "SoloPane a besoin de l'autorisation d'enregistrement audio système pour diffuser le son des applications à distance et couper le haut-parleur de l'hôte pendant la connexion.";
+"NSDesktopFolderUsageDescription" = "SoloPane a besoin d'accéder au dossier Bureau pour terminer le transfert de fichiers du presse-papiers distant.";
+"NSDocumentsFolderUsageDescription" = "SoloPane a besoin d'accéder au dossier Documents pour terminer le transfert de fichiers du presse-papiers distant.";
+"NSDownloadsFolderUsageDescription" = "SoloPane a besoin d'accéder au dossier Téléchargements pour terminer le transfert de fichiers du presse-papiers distant.";
+"NSRemovableVolumesUsageDescription" = "SoloPane a besoin d'accéder aux volumes amovibles pour terminer le transfert de fichiers du presse-papiers distant.";
 EOF
 
 cat > "$APP_DIR/Contents/Resources/pt-BR.lproj/InfoPlist.strings" << 'EOF'
-"CFBundleDisplayName" = "OpenUU";
-"CFBundleName" = "OpenUU";
-"NSLocalNetworkUsageDescription" = "O OpenUU precisa de acesso à rede local para descobrir e conectar-se ao seu outro Mac.";
-"NSScreenCaptureUsageDescription" = "O OpenUU precisa da permissão de Gravação de Tela para transmitir as janelas de aplicativos selecionadas.";
-"NSAudioCaptureUsageDescription" = "O OpenUU precisa da permissão de Gravação de Áudio do Sistema para transmitir o áudio remoto do app e silenciar o alto-falante do host durante a conexão.";
-"NSDesktopFolderUsageDescription" = "O OpenUU precisa de acesso à pasta Mesa para concluir a transferência de arquivos da área de transferência remota.";
-"NSDocumentsFolderUsageDescription" = "O OpenUU precisa de acesso à pasta Documentos para concluir a transferência de arquivos da área de transferência remota.";
-"NSDownloadsFolderUsageDescription" = "O OpenUU precisa de acesso à pasta Transferências para concluir a transferência de arquivos da área de transferência remota.";
-"NSRemovableVolumesUsageDescription" = "O OpenUU precisa de acesso a volumes removíveis para concluir a transferência de arquivos da área de transferência remota.";
+"CFBundleDisplayName" = "SoloPane";
+"CFBundleName" = "SoloPane";
+"NSLocalNetworkUsageDescription" = "O SoloPane precisa de acesso à rede local para descobrir e conectar-se ao seu outro Mac.";
+"NSScreenCaptureUsageDescription" = "O SoloPane precisa da permissão de Gravação de Tela para transmitir as janelas de aplicativos selecionadas.";
+"NSAudioCaptureUsageDescription" = "O SoloPane precisa da permissão de Gravação de Áudio do Sistema para transmitir o áudio remoto do app e silenciar o alto-falante do host durante a conexão.";
+"NSDesktopFolderUsageDescription" = "O SoloPane precisa de acesso à pasta Mesa para concluir a transferência de arquivos da área de transferência remota.";
+"NSDocumentsFolderUsageDescription" = "O SoloPane precisa de acesso à pasta Documentos para concluir a transferência de arquivos da área de transferência remota.";
+"NSDownloadsFolderUsageDescription" = "O SoloPane precisa de acesso à pasta Transferências para concluir a transferência de arquivos da área de transferência remota.";
+"NSRemovableVolumesUsageDescription" = "O SoloPane precisa de acesso a volumes removíveis para concluir a transferência de arquivos da área de transferência remota.";
 EOF
 
 cat > "$APP_DIR/Contents/Resources/ru.lproj/InfoPlist.strings" << 'EOF'
-"CFBundleDisplayName" = "OpenUU";
-"CFBundleName" = "OpenUU";
-"NSLocalNetworkUsageDescription" = "OpenUU требуется доступ к локальной сети для обнаружения и подключения к другим вашим Mac.";
-"NSScreenCaptureUsageDescription" = "OpenUU требуется разрешение на запись экрана для трансляции выбранных окон приложений.";
-"NSAudioCaptureUsageDescription" = "OpenUU требуется доступ к системному аудио, чтобы передавать звук приложений и отключать динамики хоста во время сеанса.";
-"NSDesktopFolderUsageDescription" = "OpenUU требуется доступ к папке «Рабочий стол» для завершения передачи файлов через удалённый буфер обмена.";
-"NSDocumentsFolderUsageDescription" = "OpenUU требуется доступ к папке «Документы» для завершения передачи файлов через удалённый буфер обмена.";
-"NSDownloadsFolderUsageDescription" = "OpenUU требуется доступ к папке «Загрузки» для завершения передачи файлов через удалённый буфер обмена.";
-"NSRemovableVolumesUsageDescription" = "OpenUU требуется доступ к съёмным томам для завершения передачи файлов через удалённый буфер обмена.";
+"CFBundleDisplayName" = "SoloPane";
+"CFBundleName" = "SoloPane";
+"NSLocalNetworkUsageDescription" = "SoloPane требуется доступ к локальной сети для обнаружения и подключения к другим вашим Mac.";
+"NSScreenCaptureUsageDescription" = "SoloPane требуется разрешение на запись экрана для трансляции выбранных окон приложений.";
+"NSAudioCaptureUsageDescription" = "SoloPane требуется доступ к системному аудио, чтобы передавать звук приложений и отключать динамики хоста во время сеанса.";
+"NSDesktopFolderUsageDescription" = "SoloPane требуется доступ к папке «Рабочий стол» для завершения передачи файлов через удалённый буфер обмена.";
+"NSDocumentsFolderUsageDescription" = "SoloPane требуется доступ к папке «Документы» для завершения передачи файлов через удалённый буфер обмена.";
+"NSDownloadsFolderUsageDescription" = "SoloPane требуется доступ к папке «Загрузки» для завершения передачи файлов через удалённый буфер обмена.";
+"NSRemovableVolumesUsageDescription" = "SoloPane требуется доступ к съёмным томам для завершения передачи файлов через удалённый буфер обмена.";
 EOF
 
 cat > "$APP_DIR/Contents/Info.plist" << EOF
@@ -260,9 +260,9 @@ cat > "$APP_DIR/Contents/Info.plist" << EOF
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>OpenUU</string>
+    <string>SoloPane</string>
     <key>CFBundleDisplayName</key>
-    <string>OpenUU</string>
+    <string>SoloPane</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -274,23 +274,23 @@ cat > "$APP_DIR/Contents/Info.plist" << EOF
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>OpenUU needs local network access to discover and connect to your other Mac.</string>
+    <string>SoloPane needs local network access to discover and connect to your other Mac.</string>
     <key>NSBonjourServices</key>
     <array>
         <string>_openuu._udp</string>
     </array>
     <key>NSScreenCaptureUsageDescription</key>
-    <string>OpenUU needs Screen Recording permission to stream the application windows you select.</string>
+    <string>SoloPane needs Screen Recording permission to stream the application windows you select.</string>
     <key>NSAudioCaptureUsageDescription</key>
-    <string>OpenUU needs System Audio Recording permission to stream remote app audio and mute the host speaker while connected.</string>
+    <string>SoloPane needs System Audio Recording permission to stream remote app audio and mute the host speaker while connected.</string>
     <key>NSDesktopFolderUsageDescription</key>
-    <string>OpenUU needs access to your Desktop folder to complete remote clipboard file transfers.</string>
+    <string>SoloPane needs access to your Desktop folder to complete remote clipboard file transfers.</string>
     <key>NSDocumentsFolderUsageDescription</key>
-    <string>OpenUU needs access to your Documents folder to complete remote clipboard file transfers.</string>
+    <string>SoloPane needs access to your Documents folder to complete remote clipboard file transfers.</string>
     <key>NSDownloadsFolderUsageDescription</key>
-    <string>OpenUU needs access to your Downloads folder to complete remote clipboard file transfers.</string>
+    <string>SoloPane needs access to your Downloads folder to complete remote clipboard file transfers.</string>
     <key>NSRemovableVolumesUsageDescription</key>
-    <string>OpenUU needs access to removable volumes to complete remote clipboard file transfers.</string>
+    <string>SoloPane needs access to removable volumes to complete remote clipboard file transfers.</string>
 </dict>
 </plist>
 EOF

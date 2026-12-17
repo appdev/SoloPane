@@ -1,3 +1,3 @@
-"CFBundleDisplayName" = "OpenUU";
-"CFBundleName" = "OpenUU";
-"NSLocalNetworkUsageDescription" = "OpenUU needs local network access to discover and connect to your remote devices.";
+"CFBundleDisplayName" = "SoloPane";
+"CFBundleName" = "SoloPane";
+"NSLocalNetworkUsageDescription" = "SoloPane needs local network access to discover and connect to your remote devices.";

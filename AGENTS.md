@@ -1,4 +1,4 @@
-# Repository Guidelines for OpenUU
+# Repository Guidelines for SoloPane
 
 ## Semantic Versioning & Release Policy (Required)
 
@@ -14,7 +14,7 @@
    - Immediately after the new Beta Pre-release is published and verified, **remove older Beta Pre-releases** (`gh release delete <old-beta-tag> --yes --cleanup-tag`) so GitHub Releases retains **only the single latest Beta Pre-release** alongside all Stable releases (never delete or modify Stable `Latest` releases).
 
 3. **macOS Dual-Architecture Packaging (Required — Apple Silicon + Intel)**:
-   - Every macOS release (both Stable and Beta) **must build and publish both** Apple Silicon (`OpenUU-vX.Y.Z-macOS-arm64.dmg`) and Intel (`OpenUU-vX.Y.Z-macOS-x86_64.dmg`) packages, and sync both to Cloudflare R2.
+   - Every macOS release (both Stable and Beta) **must build and publish both** Apple Silicon (`SoloPane-vX.Y.Z-macOS-arm64.dmg`) and Intel (`SoloPane-vX.Y.Z-macOS-x86_64.dmg`) packages, and sync both to Cloudflare R2.
    - `./scripts/build-macos.sh` builds both architectures by default (`MACOS_ARCH=all` → `build/OpenUU.app` and `build/OpenUU-x86_64.app`), and `./scripts/package-release.sh` packages both DMGs automatically.
 
 ## Bilingual Documentation & Release Notes (Required)
@@ -25,7 +25,7 @@
    - Both files must keep a prominent top switcher linking to each other (`English · 简体中文`) and stay in sync whenever features, installation steps, supported platforms, or build commands change.
 
 2. **All future release notes and `CHANGELOG.md` entries must include both English and Simplified Chinese**:
-   - **GitHub Release title**: Include both English and Simplified Chinese summaries (e.g., `OpenUU vX.Y.Z — <English summary> / <简体中文摘要>`).
+   - **GitHub Release title**: Include both English and Simplified Chinese summaries (e.g., `SoloPane (串门) vX.Y.Z — <English summary> / <简体中文摘要>`).
    - **GitHub Release body & `CHANGELOG.md`**: Include a clear `### English` section and a clear `### 简体中文` section covering the same changes accurately.
    - Keep `CHANGELOG.md` and the published GitHub Release notes in sync.
 
