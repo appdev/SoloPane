@@ -71,19 +71,23 @@ struct RelayStreamBudget: Equatable, Sendable {
     let maxLongEdge: Int
     let maxFPS: Int
     let maxBitrateKbps: Int
+    /// When `true`, this budget is a hard congestion-control constraint (e.g. RTP BWE):
+    /// honor bitrate across all quality modes without prematurely shrinking resolution/FPS.
+    let cc: Bool
 
     // Rust owns the 1.5 s / 3.5 s ramp. These are average bitrate ceilings
     // for a full-size Original stream, separate from adaptive recovery tiers.
     var isOriginalRamp: Bool {
-        maxLongEdge == 2560 && maxFPS == 30 &&
+        !cc && maxLongEdge == 2560 && maxFPS == 30 &&
             (maxBitrateKbps == 1200 || maxBitrateKbps == 2600 || maxBitrateKbps == 4900)
     }
 
-    init?(maxLongEdge: Int, maxFPS: Int, maxBitrateKbps: Int) {
+    init?(maxLongEdge: Int, maxFPS: Int, maxBitrateKbps: Int, cc: Bool = false) {
         guard maxLongEdge >= 2, maxFPS > 0, maxBitrateKbps > 0 else { return nil }
         self.maxLongEdge = maxLongEdge
         self.maxFPS = maxFPS
         self.maxBitrateKbps = maxBitrateKbps
+        self.cc = cc
     }
 }
 
@@ -259,6 +263,9 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     private var forceNextKeyframe = true
     private var currentFilter: SCContentFilter?
     private var currentConfig: SCStreamConfiguration?
+    private var desktopDisplayID: CGDirectDisplayID?
+    private var desktopExcludeInputHUDs: Bool = true
+    private var lastEncodedWallTime: CFAbsoluteTime = 0
     private var updatingConfig = false
     private var configDirty = false
     private var wanStatsStart: TimeInterval = 0
@@ -283,9 +290,53 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     }
     var linkRTTMs: UInt32 = 0
     var clientQuality: ClientStreamQualityConfig = .default
-    var relayBudget: RelayStreamBudget?
+    var relayBudget: RelayStreamBudget? {
+        didSet { if relayBudget?.cc != true { ccBelowFloorSince = nil } }
+    }
+    /// When a `cc` budget first fell below `ccResolutionDegradeFloorKbps` (1.5 Mbps). Written
+    /// only by `refreshCCFloorState()`; dimension getters read it without side effects.
+    private var ccBelowFloorSince: TimeInterval?
+    private var pendingCCFloorCheck: DispatchWorkItem?
     // Direct paths can have a temporary startup or congestion budget.
     private var activeTransportBudget: RelayStreamBudget? { networkTier == .lan ? nil : relayBudget }
+
+    /// A `cc == true` budget adjusts bitrate only and never reduces FPS. Resolution may step
+    /// down only after severe congestion (< 1.5 Mbps) persists for 3 s. Non-cc budgets always apply.
+    private static let ccResolutionDegradeFloorKbps = 1_500
+
+    private func ccAllowsDegrade(_ budget: RelayStreamBudget) -> Bool {
+        guard budget.cc else { return true }
+        guard let since = ccBelowFloorSince else { return false }
+        return CFAbsoluteTimeGetCurrent() - since >= 3.0
+    }
+
+    /// Single writer of `ccBelowFloorSince`. Runs on `captureQueue` before parameters are
+    /// recomputed. Triggers only when a `cc == true` budget stays below 1.5 Mbps for 3 s.
+    private func refreshCCFloorState() {
+        guard let budget = activeTransportBudget, budget.cc else {
+            ccBelowFloorSince = nil
+            pendingCCFloorCheck?.cancel()
+            pendingCCFloorCheck = nil
+            return
+        }
+        guard budget.maxBitrateKbps < Self.ccResolutionDegradeFloorKbps else {
+            ccBelowFloorSince = nil
+            pendingCCFloorCheck?.cancel()
+            pendingCCFloorCheck = nil
+            return
+        }
+        guard ccBelowFloorSince == nil else { return }
+        ccBelowFloorSince = CFAbsoluteTimeGetCurrent()
+        // No further event may arrive while the budget stays low; re-evaluate after 3 s.
+        let check = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pendingCCFloorCheck = nil
+            self.reconcileLiveStreamParameters()
+        }
+        pendingCCFloorCheck?.cancel()
+        pendingCCFloorCheck = check
+        captureQueue.asyncAfter(deadline: .now() + .milliseconds(3_050), execute: check)
+    }
     private var directRTT: DirectRTTProfile?
     private var directProfile: DirectRTTProfile { directRTT ?? .resolve(linkRTTMs) }
     private var pendingDirectResize: DispatchWorkItem?
@@ -314,6 +365,64 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     private var expectedCaptureWidth: Int = 0
     private var expectedCaptureHeight: Int = 0
     private var idleRefineWorkItem: DispatchWorkItem?
+    private var idleRefineRemaining: Int = 0
+    private var lastEncodedOutputBytes: Int = 0
+    private static let idleRefineMaxPasses = 8
+    private static let idleRefineInitialDelay: TimeInterval = 0.200
+    private static let idleRefineStepInterval: TimeInterval = 0.045
+    private static let idleRefineDoneBytes = 512
+    // Phase 0 latency instrumentation: map CMTime PTS (microseconds) -> capture Unix epoch microseconds.
+    private let captureTimestampLock = NSLock()
+    private var captureEpochByPTSUS: [Int64: UInt64] = [:]
+    private var capturePTSOrder: [Int64] = []
+    private var lastMonotonicEpochUS: UInt64 = 0
+    private var latencyWindowStart: TimeInterval = 0
+    private var encodeLatencySamplesMs: [Double] = []
+
+    private func nextMonotonicEpochUS() -> UInt64 {
+        let raw = UInt64(max(0, Date().timeIntervalSince1970 * 1_000_000.0))
+        captureTimestampLock.lock()
+        let mono = max(raw, lastMonotonicEpochUS &+ 1)
+        lastMonotonicEpochUS = mono
+        captureTimestampLock.unlock()
+        return mono
+    }
+
+    private static func ptsKeyUS(_ pts: CMTime) -> Int64 {
+        guard pts.isValid, pts.timescale > 0 else { return -1 }
+        return CMTimeConvertScale(pts, timescale: 1_000_000, method: .roundHalfAwayFromZero).value
+    }
+
+    private func recordCaptureTimestamp(for pts: CMTime, epochUS: UInt64) {
+        let key = Self.ptsKeyUS(pts)
+        captureTimestampLock.lock()
+        if captureEpochByPTSUS[key] == nil {
+            capturePTSOrder.append(key)
+        }
+        captureEpochByPTSUS[key] = epochUS
+        while capturePTSOrder.count > 48 {
+            let oldest = capturePTSOrder.removeFirst()
+            captureEpochByPTSUS.removeValue(forKey: oldest)
+        }
+        captureTimestampLock.unlock()
+    }
+
+    private func consumeCaptureTimestamp(for pts: CMTime) -> UInt64? {
+        let key = Self.ptsKeyUS(pts)
+        captureTimestampLock.lock()
+        let val = captureEpochByPTSUS.removeValue(forKey: key)
+        if val != nil, let idx = capturePTSOrder.firstIndex(of: key) {
+            capturePTSOrder.remove(at: idx)
+        }
+        captureTimestampLock.unlock()
+        return val
+    }
+
+    private static func percentileMs(_ sorted: [Double], pct: Int) -> Double {
+        guard !sorted.isEmpty else { return 0 }
+        let idx = (sorted.count - 1) * pct / 100
+        return sorted[idx]
+    }
 
     var onEncodedFrame: ((_ codec: UInt8, _ flags: UInt8, _ windowID: UInt32, _ ptsUS: UInt64, _ width: UInt16, _ height: UInt16, _ data: Data) -> Void)?
     var onContentInsetDetected: ((_ windowID: UInt32, _ insetOrigin: CGPoint, _ croppedLogicalSize: CGSize) -> Void)?
@@ -328,11 +437,16 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             w = max(128, Int(ceil(CGFloat(w) * scale)) & ~1)
             h = max(128, Int(ceil(CGFloat(h) * scale)) & ~1)
         }
-        if clientQuality.mode != .locked, let cap = activeTransportBudget?.maxLongEdge, max(w, h) > cap {
-            let scale = CGFloat(cap) / CGFloat(max(w, h))
-            let minimum = isPopover ? min(128, cap & ~1) : 2
-            w = max(minimum, Int((CGFloat(w) * scale).rounded()) & ~1)
-            h = max(minimum, Int((CGFloat(h) * scale).rounded()) & ~1)
+        if clientQuality.mode != .locked, let budget = activeTransportBudget, ccAllowsDegrade(budget) {
+            let cap = budget.cc
+                ? min(budget.maxLongEdge, budget.maxBitrateKbps < 1_200 ? 1280 : 1600)
+                : budget.maxLongEdge
+            if max(w, h) > cap {
+                let scale = CGFloat(cap) / CGFloat(max(w, h))
+                let minimum = isPopover ? min(128, cap & ~1) : 2
+                w = max(minimum, Int((CGFloat(w) * scale).rounded()) & ~1)
+                h = max(minimum, Int((CGFloat(h) * scale).rounded()) & ~1)
+            }
         }
         return (w, h)
     }
@@ -465,8 +579,11 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
 
         if clientQuality.mode == .locked {
             if clientQuality.maxFPS > 0 { tierCap = min(tierCap, clientQuality.maxFPS) }
-            if let budget = activeTransportBudget { tierCap = min(tierCap, budget.maxFPS) }
-            if !isFloatingPopover && networkTier != .lan && encodedPixels > 0 {
+            if let budget = activeTransportBudget, !budget.cc { tierCap = min(tierCap, budget.maxFPS) }
+            // A cc=true congestion-control budget never trades away FPS; keep smooth cadence and
+            // let the encoder adapt quantization instead of locking to 8-12 fps.
+            let allowFPSDrop = activeTransportBudget?.cc != true
+            if allowFPSDrop && !isFloatingPopover && networkTier != .lan && encodedPixels > 0 {
                 // Estimate the cadence from the available bits per frame, never
                 // feeding the reduced cadence back into the bitrate calculation.
                 let bps = targetBitrate(pixels: encodedPixels, fps: tierCap)
@@ -484,8 +601,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             tierCap = min(tierCap, max(activeTransportBudget == nil ? 15 : 6, clientQuality.maxFPS))
         }
         if let budget = activeTransportBudget {
-            if directDetail && encodedPixels >= 960 * 540 {
-                // Preserve the negotiated pixel count. At HD resolutions
+            if directDetail && encodedPixels >= 960 * 540 && !budget.cc {
+                // Preserve the negotiated pixel count on non-CC paths. At HD resolutions
                 // reduce cadence first, without reducing the bitrate again.
                 let clientCap = clientQuality.maxBitrateKbps
                 let kbps = min(budget.maxBitrateKbps, clientCap > 0 ? clientCap : budget.maxBitrateKbps)
@@ -498,7 +615,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 // Keep the full cadence at 1440p and on smaller windows.
                 let largeDesktop = encodedPixels > 1600 * 900
                 if bps >= 6_900_000 || (!largeDesktop && bps == 3_500_000 && budget.maxFPS == 24) {
-                    return min(tierCap, budget.maxFPS)
+                    return budget.cc ? tierCap : min(tierCap, budget.maxFPS)
                 }
                 // Spend more bits per frame on text over moving video. Keep
                 // small windows and bitrate probes at the old size responsive.
@@ -522,7 +639,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                     tierCap = min(tierCap, max(floorFPS, budget.maxFPS * 3 / 4, detailFPS))
                 }
             }
-            return min(tierCap, budget.maxFPS)
+            return budget.cc ? tierCap : min(tierCap, budget.maxFPS)
         }
         return max(15, tierCap)
     }
@@ -532,11 +649,11 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         if clientQuality.mode == .high, let bps = originalRelayBitrate, bps >= 1_100_000 {
             // At 6 fps the next capture is already 167 ms away. Allow for
             // scheduling jitter so a moving desktop does not get duplicate frames.
-            return max(0.180, frameInterval * 1.5)
+            return max(Self.idleRefineInitialDelay, frameInterval * 1.5)
         }
         guard (activeTransportBudget?.maxFPS ?? 60) > 10,
               clientQuality.mode != .locked || frameInterval < 0.1 else { return nil }
-        return 0.180
+        return Self.idleRefineInitialDelay
     }
 
     func startCapture(
@@ -670,6 +787,26 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         }
     }
 
+    /// Builds the list of windows to exclude from Full Remote Desktop capture:
+    /// optional macOS input HUDs plus any active OpenUU privacy black-screen overlays.
+    private static func buildDesktopExcludedWindows(
+        excludeInputHUDs: Bool,
+        content: SCShareableContent
+    ) -> [SCWindow] {
+        let privacyOverlayIDs = PrivacyScreenManager.currentOverlayWindowIDs()
+        return content.windows.filter { win in
+            if privacyOverlayIDs.contains(win.windowID) {
+                return true
+            }
+            guard excludeInputHUDs else { return false }
+            let bid = (win.owningApplication?.bundleIdentifier ?? "").lowercased()
+            return bid.contains("cursoruiviewservice") ||
+                bid == "com.apple.textinputswitcher" ||
+                bid == "com.apple.textinputmenuagent" ||
+                bid.contains(".inputmethod.")
+        }
+    }
+
     /// Captures an entire macOS display (Full Remote Desktop mode) using `SCContentFilter(display:excludingWindows:)`.
     func startDesktopCapture(
         display: SCDisplay,
@@ -680,18 +817,17 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     ) async throws {
         await stopCapture()
         var excludedWindows: [SCWindow] = []
-        if excludeInputHUDs,
-           let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) {
-            excludedWindows = content.windows.filter { win in
-                let bid = (win.owningApplication?.bundleIdentifier ?? "").lowercased()
-                return bid.contains("cursoruiviewservice") ||
-                    bid == "com.apple.textinputswitcher" ||
-                    bid == "com.apple.textinputmenuagent" ||
-                    bid.contains(".inputmethod.")
-            }
+        if let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) {
+            excludedWindows = Self.buildDesktopExcludedWindows(
+                excludeInputHUDs: excludeInputHUDs,
+                content: content
+            )
         }
         let filter = SCContentFilter(display: display, excludingWindows: excludedWindows)
         let filterScale = CGFloat(max(1.0, filter.pointPixelScale))
+
+        self.desktopDisplayID = display.displayID
+        self.desktopExcludeInputHUDs = excludeInputHUDs
 
         self.targetWindowID = windowID
         self.currentFPS = fps
@@ -758,6 +894,37 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         scheduleInitialScreenshotFallbacks(scStream: scStream, filter: filter, config: config)
     }
 
+    /// Live-updates the active desktop `SCStream`'s `SCContentFilter` so newly created or rebuilt
+    /// privacy black-screen overlays are excluded without restarting the stream.
+    func refreshDesktopExcludedWindows() async {
+        let snapshot: (SCStream, CGDirectDisplayID, Bool)? = captureQueue.sync {
+            guard let activeStream = self.stream, let did = self.desktopDisplayID else { return nil }
+            return (activeStream, did, self.desktopExcludeInputHUDs)
+        }
+        guard let (activeStream, displayID, excludeHUDs) = snapshot else { return }
+        guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
+              let display = content.displays.first(where: { $0.displayID == displayID }) ?? content.displays.first
+        else {
+            return
+        }
+        let excludedWindows = Self.buildDesktopExcludedWindows(excludeInputHUDs: excludeHUDs, content: content)
+        let newFilter = SCContentFilter(display: display, excludingWindows: excludedWindows)
+        do {
+            try await activeStream.updateContentFilter(newFilter)
+            captureQueue.sync {
+                guard self.stream === activeStream else { return }
+                self.currentFilter = newFilter
+                self.forceNextKeyframe = true
+            }
+            OpenUULogger.shared.info(
+                "PRIVACY",
+                "updated desktop SCContentFilter excluded=\(excludedWindows.count) privacyOverlays=\(PrivacyScreenManager.currentOverlayWindowIDs().count)"
+            )
+        } catch {
+            OpenUULogger.shared.warn("PRIVACY", "updateContentFilter failed error=\(error.localizedDescription)")
+        }
+    }
+
     func checkWindowSizeNow() {
         captureQueue.async { [weak self] in
             guard let self, self.targetWindowID != 0, !self.isFloatingPopover else { return }
@@ -811,6 +978,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             lastEncodedPixelBuffer = nil
             idleRefineWorkItem?.cancel()
             idleRefineWorkItem = nil
+            idleRefineRemaining = 0
+            lastEncodedOutputBytes = 0
             resizeDropBudget = networkTier == .wanRelay || activeTransportBudget != nil ? max(1, fps / 6) : 6
         }
         if isFloatingPopover {
@@ -948,6 +1117,9 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         pendingResize?.cancel()
         pendingResize = nil
         relayResize = RelayResizePolicy()
+        pendingCCFloorCheck?.cancel()
+        pendingCCFloorCheck = nil
+        ccBelowFloorSince = nil
         wanStatsStart = 0
         wanStatsBytes = 0
         wanStatsFrames = 0
@@ -1038,6 +1210,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     }
 
     private func reconcileLiveStreamParameters(allowDirectUpgrade: Bool = false) {
+        refreshCCFloorState()
         var (encW, encH) = effectiveEncodeDimensions(for: lastTrackedSize)
         let previousEdge = max(expectedCaptureWidth, expectedCaptureHeight)
         if networkTier == .wanDirect, clientQuality.mode != .locked, !allowDirectUpgrade, !isFloatingPopover,
@@ -1131,9 +1304,28 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             max(activeTransportBudget == nil ? 50_000 : 12_500, Int(Double(targetBitrate) / 8.0 * burstMultiplier)),
             peakCap ?? Int.max
         )
-        let dataRateLimits = [peakBytesPerSec as CFNumber, 1 as CFNumber] as CFArray
+        // Pair a short 200 ms burst cap with the 1 s window on direct/LAN paths so sudden scene cuts
+        // don't emit oversized single frames. Keep 1 s only on WAN Relay so low-bitrate relay IDRs
+        // retain their keyframe allowance and are not crushed.
+        let dataRateLimits: CFArray
+        if networkTier == .wanRelay {
+            dataRateLimits = [peakBytesPerSec as CFNumber, 1.0 as CFNumber] as CFArray
+        } else {
+            let shortWindowBytes = min(peakBytesPerSec, max(4_096, Int(Double(peakBytesPerSec) * 0.24)))
+            dataRateLimits = [
+                shortWindowBytes as CFNumber,
+                0.2 as CFNumber,
+                peakBytesPerSec as CFNumber,
+                1.0 as CFNumber,
+            ] as CFArray
+        }
         let fpsStatus = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: fps as CFNumber)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: (fps * 60) as CFNumber)
+        // Ultra-long GOP: never inject periodic 60s IDR spikes that cause text breathing or waste WAN budget;
+        // keyframes are emitted strictly on stream start, encoder resize/codec switch, or explicit client recovery.
+        if VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: Int32.max as CFNumber) != noErr {
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: 100_000 as CFNumber)
+        }
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: 0.0 as CFNumber)
         let rateStatus = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: targetBitrate as CFNumber)
         let peakStatus = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: dataRateLimits)
         if fpsStatus != noErr || rateStatus != noErr || peakStatus != noErr {
@@ -1359,6 +1551,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             self.stream = nil
             self.currentFilter = nil
             self.currentConfig = nil
+            self.desktopDisplayID = nil
             self.updatingConfig = false
             self.configDirty = false
             self.rateUpdate?.cancel()
@@ -1368,6 +1561,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             self.directRTT = nil
             self.idleRefineWorkItem?.cancel()
             self.idleRefineWorkItem = nil
+            self.idleRefineRemaining = 0
+            self.lastEncodedOutputBytes = 0
             self.lastEncodedPixelBuffer = nil
             self.croppedPixelBuffer = nil
             self.invalidateAllEncoders()
@@ -1396,7 +1591,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
 
         var session: VTCompressionSession?
         let encoderSpec: [CFString: Any] = [
-            kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true
+            kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true,
+            kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true,
         ]
         let preferredCodec: CMVideoCodecType = wantHEVC ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264
         var usingHEVC = wantHEVC
@@ -1413,21 +1609,56 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             refcon: nil,
             compressionSessionOut: &session
         )
-        if status != noErr || session == nil {
-            // Graceful fallback to H.264 if HEVC or hardware encoder is unavailable
-            usingHEVC = false
+        if wantHEVC && (status != noErr || session == nil) {
+            // Some Intel / older macOS GPUs reject low-latency rate control on HEVC; retry hardware HEVC without it.
+            let hevcFallbackSpec: [CFString: Any] = [
+                kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true
+            ]
             status = VTCompressionSessionCreate(
                 allocator: kCFAllocatorDefault,
                 width: width,
                 height: height,
-                codecType: kCMVideoCodecType_H264,
-                encoderSpecification: nil,
+                codecType: kCMVideoCodecType_HEVC,
+                encoderSpecification: hevcFallbackSpec as CFDictionary,
                 imageBufferAttributes: nil,
                 compressedDataAllocator: nil,
                 outputCallback: nil,
                 refcon: nil,
                 compressionSessionOut: &session
             )
+        }
+        if status != noErr || session == nil {
+            // Graceful fallback to H.264 if HEVC or hardware encoder is unavailable
+            usingHEVC = false
+            let h264FallbackSpec: [CFString: Any] = [
+                kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true
+            ]
+            status = VTCompressionSessionCreate(
+                allocator: kCFAllocatorDefault,
+                width: width,
+                height: height,
+                codecType: kCMVideoCodecType_H264,
+                encoderSpecification: h264FallbackSpec as CFDictionary,
+                imageBufferAttributes: nil,
+                compressedDataAllocator: nil,
+                outputCallback: nil,
+                refcon: nil,
+                compressionSessionOut: &session
+            )
+            if status != noErr || session == nil {
+                status = VTCompressionSessionCreate(
+                    allocator: kCFAllocatorDefault,
+                    width: width,
+                    height: height,
+                    codecType: kCMVideoCodecType_H264,
+                    encoderSpecification: nil,
+                    imageBufferAttributes: nil,
+                    compressedDataAllocator: nil,
+                    outputCallback: nil,
+                    refcon: nil,
+                    compressionSessionOut: &session
+                )
+            }
         }
         guard status == noErr, let session else {
             throw NSError(domain: "OpenUUEncoder", code: Int(status))
@@ -1446,7 +1677,6 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         } else {
             VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_High_AutoLevel)
         }
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: 60.0 as CFNumber)
         applyDynamicBitrateProperties(session: session, width: width, height: height, fps: effFPS)
         VTCompressionSessionPrepareToEncodeFrames(session)
         let actualKey = "\(usingHEVC ? "hevc" : "h264")-\(width)x\(height)"
@@ -1459,10 +1689,15 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .screen, self.stream === stream else { return }
-        encodeCapturedSampleBuffer(sampleBuffer, ignoreIdleStatus: false)
+        let deliveredEpochUS = nextMonotonicEpochUS()
+        encodeCapturedSampleBuffer(sampleBuffer, ignoreIdleStatus: false, captureEpochUS: deliveredEpochUS)
     }
 
-    private func encodeCapturedSampleBuffer(_ sampleBuffer: CMSampleBuffer, ignoreIdleStatus: Bool) {
+    private func encodeCapturedSampleBuffer(
+        _ sampleBuffer: CMSampleBuffer,
+        ignoreIdleStatus: Bool,
+        captureEpochUS: UInt64? = nil
+    ) {
         guard !streamPaused else { return }
         guard let imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
               compressionSession != nil else {
@@ -1471,13 +1706,21 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]]
 
         // Skip idle/unchanged frames (unless a keyframe was explicitly requested) to save CPU & LAN bandwidth.
+        // While a full-screen privacy black-screen overlay is active on macOS, WindowServer may
+        // occasionally mark valid desktop updates as `.idle`; allow a periodic refresh so the
+        // remote viewer never freezes on a stale frame.
+        let nowWall = CFAbsoluteTimeGetCurrent()
+        let privacyOverlayActive = desktopDisplayID != nil && !PrivacyScreenManager.currentOverlayWindowIDs().isEmpty
         if !ignoreIdleStatus,
            !forceNextKeyframe,
            let statusRaw = attachments?.first?[.status] as? Int,
            let status = SCFrameStatus(rawValue: statusRaw),
            status == .idle {
-            return
+            if !privacyOverlayActive || (nowWall - lastEncodedWallTime) < 0.12 {
+                return
+            }
         }
+        lastEncodedWallTime = nowWall
 
         // Briefly skip old-size frames right after a live capture reconfiguration,
         // but NEVER drop indefinitely on 1x external monitors where SCStream delivers native 1x buffers!
@@ -1514,6 +1757,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         Self.tagBufferWithCanonicalSRGB(bufferToEncode)
 
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        let effectiveCaptureEpochUS = captureEpochUS ?? nextMonotonicEpochUS()
+        recordCaptureTimestamp(for: pts, epochUS: effectiveCaptureEpochUS)
         self.lastEncodedPixelBuffer = bufferToEncode
         self.lastEncodedPTS = pts
         let wasFirstFrame = (self.encodedFrameCount == 0)
@@ -1560,34 +1805,54 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             }
         }
 
-        // Give text one refinement frame after scrolling stops.
-        scheduleIdleRefinement()
+        // Give text multi-pass residual refinement after scrolling/motion stops.
+        scheduleIdleRefinement(resetPasses: true)
     }
 
-    private func scheduleIdleRefinement() {
+    private func scheduleIdleRefinement(resetPasses: Bool = false) {
         idleRefineWorkItem?.cancel()
-        if let delay = idleRefinementDelay(frameInterval: currentConfig?.minimumFrameInterval.seconds ?? 0) {
-            let generation = encoderGeneration
-            let item = DispatchWorkItem { [weak self] in
-                guard let self, !self.streamPaused, self.encoderGeneration == generation,
-                      self.idleRefinementDelay(frameInterval: self.currentConfig?.minimumFrameInterval.seconds ?? 0) != nil,
-                      let session = self.compressionSession,
-                      let buf = self.lastEncodedPixelBuffer else { return }
-                let baseSec = (self.lastEncodedPTS.isValid && self.lastEncodedPTS.timescale > 0)
-                    ? self.lastEncodedPTS.seconds
-                    : CFAbsoluteTimeGetCurrent()
-                let nextPTS = CMTime(seconds: baseSec + 0.016, preferredTimescale: 1_000_000)
-                self.lastEncodedPTS = nextPTS
-                self.encodeFrame(
-                    session: session,
-                    imageBuffer: buf,
-                    presentationTimeStamp: nextPTS,
-                    frameProperties: nil
-                )
-            }
-            idleRefineWorkItem = item
-            captureQueue.asyncAfter(deadline: .now() + delay, execute: item)
+        idleRefineWorkItem = nil
+        if resetPasses {
+            idleRefineRemaining = Self.idleRefineMaxPasses
         }
+        guard idleRefineRemaining > 0 else { return }
+        guard let initialDelay = idleRefinementDelay(frameInterval: currentConfig?.minimumFrameInterval.seconds ?? 0) else {
+            idleRefineRemaining = 0
+            return
+        }
+        let isFirstPass = (idleRefineRemaining == Self.idleRefineMaxPasses)
+        let delay = isFirstPass ? initialDelay : Self.idleRefineStepInterval
+        let generation = encoderGeneration
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, !self.streamPaused, self.encoderGeneration == generation,
+                  self.idleRefineRemaining > 0,
+                  self.idleRefinementDelay(frameInterval: self.currentConfig?.minimumFrameInterval.seconds ?? 0) != nil,
+                  let session = self.compressionSession,
+                  let buf = self.lastEncodedPixelBuffer else { return }
+            // Stop early once residual frame drops below 512 bytes (encoder converged to near-lossless).
+            if !isFirstPass && self.lastEncodedOutputBytes > 0 && self.lastEncodedOutputBytes < Self.idleRefineDoneBytes {
+                self.idleRefineRemaining = 0
+                return
+            }
+            self.idleRefineRemaining -= 1
+            let baseSec = (self.lastEncodedPTS.isValid && self.lastEncodedPTS.timescale > 0)
+                ? self.lastEncodedPTS.seconds
+                : CFAbsoluteTimeGetCurrent()
+            let nextPTS = CMTime(seconds: baseSec + 0.016, preferredTimescale: 1_000_000)
+            self.lastEncodedPTS = nextPTS
+            self.recordCaptureTimestamp(for: nextPTS, epochUS: self.nextMonotonicEpochUS())
+            self.encodeFrame(
+                session: session,
+                imageBuffer: buf,
+                presentationTimeStamp: nextPTS,
+                frameProperties: nil
+            )
+            if self.idleRefineRemaining > 0 {
+                self.scheduleIdleRefinement(resetPasses: false)
+            }
+        }
+        idleRefineWorkItem = item
+        captureQueue.asyncAfter(deadline: .now() + delay, execute: item)
     }
 
     private static func hasVisibleBGRAPixels(_ pixelBuffer: CVPixelBuffer) -> Bool {
@@ -1872,7 +2137,31 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         }
 
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-        let ptsUS = pts.isValid && pts.timescale > 0 ? UInt64(max(0, pts.seconds * 1_000_000)) : 0
+        let encodeDoneEpochUS = UInt64(max(0, Date().timeIntervalSince1970 * 1_000_000.0))
+        let matchedCaptureEpochUS = consumeCaptureTimestamp(for: pts)
+        let ptsUS = matchedCaptureEpochUS ?? nextMonotonicEpochUS()
+        if let captureEpochUS = matchedCaptureEpochUS, encodeDoneEpochUS >= captureEpochUS {
+            let encodeMs = Double(encodeDoneEpochUS - captureEpochUS) / 1000.0
+            if encodeMs < 5000.0 {
+                let nowUptime = ProcessInfo.processInfo.systemUptime
+                if latencyWindowStart == 0 { latencyWindowStart = nowUptime }
+                if encodeLatencySamplesMs.count < 512 {
+                    encodeLatencySamplesMs.append(encodeMs)
+                }
+                if nowUptime - latencyWindowStart >= 5.0, !encodeLatencySamplesMs.isEmpty {
+                    let sorted = encodeLatencySamplesMs.sorted()
+                    let p50 = Self.percentileMs(sorted, pct: 50)
+                    let p95 = Self.percentileMs(sorted, pct: 95)
+                    let codecLabel = isHEVC ? "HEVC" : "H.264"
+                    OpenUULogger.shared.info(
+                        "LATENCY",
+                        "host_encode win=\(targetWindowID) codec=\(codecLabel) tier=\(networkTier.rawValue) frames=\(sorted.count) encode_p50_ms=\(String(format: "%.2f", p50)) encode_p95_ms=\(String(format: "%.2f", p95))"
+                    )
+                    encodeLatencySamplesMs.removeAll(keepingCapacity: true)
+                    latencyWindowStart = nowUptime
+                }
+            }
+        }
         let flags: UInt8 = isKeyframe ? 0x01 : 0x00
         let wireCodec: UInt8 = isHEVC ? 2 : 1
         if networkTier != .lan, !isFloatingPopover, let formatDesc {
@@ -1901,6 +2190,10 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 wanStatsBytes = 0
                 wanStatsIDRs = 0
             }
+        }
+        let encodedCount = annexB.count
+        captureQueue.async { [weak self] in
+            self?.lastEncodedOutputBytes = encodedCount
         }
         onEncodedFrame?(wireCodec, flags, targetWindowID, ptsUS, encodedWidth, encodedHeight, annexB)
     }

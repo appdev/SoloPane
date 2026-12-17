@@ -77,6 +77,13 @@ uint16_t openuu_start_host(
 /// Start browsing for OpenUU Hosts on the LAN via mDNS.
 int32_t openuu_start_discovery(OpenUURuntime *rt);
 
+/// Toggle background UI-idle state (e.g. when all desktop user windows are closed).
+/// When `is_idle == true`, active LAN mDNS query browsing stops (shutting down the user-space
+/// mDNS daemon completely if Host advertisement is not active) and any unused prewarmed
+/// relay `iroh::Endpoint` sleeps after a 60s grace period (#55). Active Host listeners and
+/// live Client sessions are never interrupted.
+int32_t openuu_set_background_idle(OpenUURuntime *rt, bool is_idle);
+
 /// Returns a newly allocated JSON array of discovered peers. Caller must free with `openuu_free_string`.
 char *openuu_list_peers_json(OpenUURuntime *rt);
 
@@ -336,6 +343,18 @@ int32_t openuu_send_clipboard_image(
     size_t image_len
 );
 
+/// Send lazy clipboard file metadata (offer or pull request) over the reliable control stream (kind = FILES).
+int32_t openuu_send_clipboard_files_meta(
+    OpenUURuntime *rt,
+    const char *content_hash,
+    const char *blob_id,
+    const char *mime_type,
+    const char *meta_json
+);
+
+/// Returns true if the connected peer advertised `CAP_LAZY_CLIPBOARD_FILES` (0x08).
+bool openuu_peer_supports_lazy_clipboard_files(OpenUURuntime *rt);
+
 /// Forward a remote app notification banner (Host -> Client).
 int32_t openuu_send_notification(
     OpenUURuntime *rt,
@@ -438,6 +457,22 @@ int32_t openuu_send_host_screen_power_state(
     bool screen_off_active,
     const char *status_hint
 );
+
+/// Report Host's screen lock state & whether on-host auto-unlock is available for the active peer (Host -> Client).
+/// `phase`: 0=UNKNOWN, 1=UNLOCKED, 2=LOCKED, 3=UNLOCKING, 4=FAILED.
+int32_t openuu_send_host_lock_state(
+    OpenUURuntime *rt,
+    uint32_t phase,
+    bool auto_unlock_available,
+    const char *status_hint
+);
+
+/// Request Host to trigger its locally configured auto-unlock flow (Client -> Host; carries no credentials).
+int32_t openuu_send_host_unlock_req(OpenUURuntime *rt);
+
+/// Returns 1 if the host's active peer was already trusted before this session's handshake,
+/// 0 if it was freshly paired via PIN during this session, or -1 if there is no active host session.
+int32_t openuu_host_active_peer_trusted(OpenUURuntime *rt);
 
 /// Returns the compiled OpenUU Core semantic version string (e.g. "0.7.0").
 /// Caller must free with `openuu_free_string`.

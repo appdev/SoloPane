@@ -1,3 +1,4 @@
+pub mod auto_unlock;
 pub mod desktop_catalog;
 pub mod manager;
 pub mod mobile_viewport;

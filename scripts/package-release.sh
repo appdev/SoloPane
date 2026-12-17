@@ -19,6 +19,38 @@ do
   fi
 done
 
+# Validate macOS release signing for both architectures before packaging DMGs.
+verify_macos_release_bundle() {
+  local app="$1"
+  local helper="$app/Contents/MacOS/OpenUUUnlockHelper"
+  echo "==> Verifying macOS release signature for $app ..."
+  codesign --verify --strict "$app"
+  local info
+  info="$(codesign -dvv "$app" 2>&1)"
+  if ! printf '%s\n' "$info" | grep -q '^Authority=OpenUU Release Signer$'; then
+    echo "ERROR: $app must be signed with 'OpenUU Release Signer' (found neither release signer nor valid authority)." >&2
+    printf '%s\n' "$info" | grep -E '^(Authority|Signature)=' >&2 || true
+    exit 1
+  fi
+  if [ ! -x "$helper" ]; then
+    echo "ERROR: Missing OpenUUUnlockHelper in $app" >&2
+    exit 1
+  fi
+  local cert_dir app_sha1
+  cert_dir="$(mktemp -d "/tmp/openuu-cert-verify.XXXXXX")"
+  if ! codesign -d --extract-certificates="$cert_dir/cert" "$app" 2>/dev/null || [ ! -f "$cert_dir/cert0" ]; then
+    rm -rf "$cert_dir"
+    echo "ERROR: Could not extract signing certificate from $app" >&2
+    exit 1
+  fi
+  app_sha1="$(/usr/bin/openssl x509 -inform DER -in "$cert_dir/cert0" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+  rm -rf "$cert_dir"
+  codesign --verify --strict -R "=identifier \"ren.onekb.openuu.unlockd\" and certificate leaf = H\"${app_sha1}\"" "$helper"
+}
+
+verify_macos_release_bundle "$ROOT_DIR/build/OpenUU.app"
+verify_macos_release_bundle "$ROOT_DIR/build/OpenUU-x86_64.app"
+
 rm -rf "$REL_DIR"
 mkdir -p "$REL_DIR"
 

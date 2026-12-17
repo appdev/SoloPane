@@ -1,5 +1,6 @@
 /target
 crates/openuu-web/target/
+crates/openuu-linux/target/
 /build
 apps/macos/.build
 apps/macos/.swiftpm

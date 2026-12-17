@@ -1699,6 +1699,10 @@ private struct MultiHostAppDrawerView: View {
                                             .font(.system(size: 10))
                                             .foregroundStyle(selected ? .white.opacity(0.9) : .secondary)
                                     }
+                                    if sess.hostLockState.isLockedOrFailing {
+                                        Text("🔒")
+                                            .font(.system(size: 10))
+                                    }
                                 }
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)

@@ -12,7 +12,8 @@ let package = Package(
         .macOS(.v14)
     ],
     products: [
-        .executable(name: "OpenUUApp", targets: ["OpenUUApp"])
+        .executable(name: "OpenUUApp", targets: ["OpenUUApp"]),
+        .executable(name: "OpenUUUnlockHelper", targets: ["OpenUUUnlockHelper"]),
     ],
     targets: [
         .systemLibrary(
@@ -38,7 +39,20 @@ let package = Package(
                 .linkedFramework("ServiceManagement"),
                 .linkedFramework("SystemConfiguration"),
                 .linkedFramework("IOKit"),
+                .linkedFramework("Carbon"),
             ]
-        )
+        ),
+        .executableTarget(
+            name: "OpenUUUnlockHelper",
+            path: "Sources/OpenUUUnlockHelper",
+            linkerSettings: [
+                .linkedFramework("Security"),
+                .linkedFramework("OpenDirectory"),
+                .linkedFramework("SystemConfiguration"),
+                .linkedFramework("IOKit"),
+                .linkedFramework("CoreGraphics"),
+                .linkedFramework("Carbon"),
+            ]
+        ),
     ]
 )

@@ -638,4 +638,7 @@ internal val l10nStrings_fr: Map<String, String> = buildMap(520) {
     put("core.tpl.update_list_req_fail", "Échec de la récupération de la liste des mises à jour : %s")
     put("core.tpl.update_list_parse_fail", "Échec de l'analyse de la liste des versions : %s")
     put("core.tpl.http_client_init_fail", "Échec de l'initialisation du client HTTP : %s")
+    put("display.primary", "Principal")
+    put("display.secondary", "Secondaire")
+    put("display.switch_title", "Changer d'écran")
 }

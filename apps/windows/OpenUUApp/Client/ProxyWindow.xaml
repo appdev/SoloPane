@@ -153,14 +153,24 @@
                           Stretch="Uniform" />
                 </Button>
 
-                <Button x:Name="QualityBtn"
-                        Grid.Column="3"
-                        Click="QualityBtn_Click"
-                        Padding="7,3"
-                        Margin="0,0,4,0"
-                        FontSize="11"
-                        Foreground="#E2E8F0"
-                        Style="{StaticResource DarkCapsuleButtonStyle}" />
+                <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="DisplayBtn"
+                            Click="DisplayBtn_Click"
+                            Padding="7,3"
+                            Margin="0,0,4,0"
+                            FontSize="11"
+                            Foreground="#E2E8F0"
+                            Visibility="Collapsed"
+                            Style="{StaticResource DarkCapsuleButtonStyle}" />
+
+                    <Button x:Name="QualityBtn"
+                            Click="QualityBtn_Click"
+                            Padding="7,3"
+                            Margin="0,0,4,0"
+                            FontSize="11"
+                            Foreground="#E2E8F0"
+                            Style="{StaticResource DarkCapsuleButtonStyle}" />
+                </StackPanel>
 
                 <Button x:Name="HostScreenBtn"
                         Grid.Column="4"
@@ -196,7 +206,7 @@
             </Grid>
         </Border>
 
-        <!-- Bottom-Left Click-Through Live Video Debug HUD -->
+        <!-- Draggable Live Video Debug HUD (defaults to bottom-left; sibling outside InteractiveSurface so drag never leaks into remote mouse injection) -->
         <Border x:Name="DebugHudBox"
                 VerticalAlignment="Bottom"
                 HorizontalAlignment="Left"
@@ -206,14 +216,23 @@
                 Background="#BE09090B"
                 BorderBrush="#38FFFFFF"
                 BorderThickness="1"
+                Cursor="SizeAll"
                 Visibility="Collapsed"
-                IsHitTestVisible="False">
+                MouseLeftButtonDown="DebugHudBox_MouseLeftButtonDown"
+                MouseMove="DebugHudBox_MouseMove"
+                MouseLeftButtonUp="DebugHudBox_MouseLeftButtonUp"
+                LostMouseCapture="DebugHudBox_LostMouseCapture"
+                SizeChanged="DebugHudBox_SizeChanged">
+            <Border.RenderTransform>
+                <TranslateTransform x:Name="DebugHudTransform" X="0" Y="0" />
+            </Border.RenderTransform>
             <TextBlock x:Name="DebugHudText"
                        Text="{DynamicResource L_proxy_waiting_stream}"
                        FontFamily="Consolas"
                        FontSize="11"
                        Foreground="#73FA9E"
-                       LineHeight="15" />
+                       LineHeight="15"
+                       IsHitTestVisible="False" />
         </Border>
 
         <!-- Drag-and-Drop File Zone Overlay -->
@@ -240,5 +259,48 @@
                            FontWeight="SemiBold" />
             </Border>
         </Border>
+        <!-- Full-Window Frosted Lock-Screen Status Overlay -->
+        <Grid x:Name="HostLockOverlay"
+              Grid.Row="1"
+              Background="#CC0F1117"
+              Visibility="Collapsed">
+            <Border VerticalAlignment="Center"
+                    HorizontalAlignment="Center"
+                    MaxWidth="380"
+                    Margin="24"
+                    Padding="26,20"
+                    CornerRadius="14"
+                    Background="#E618181B"
+                    BorderBrush="#26FFFFFF"
+                    BorderThickness="1">
+                <StackPanel Orientation="Vertical" HorizontalAlignment="Center">
+                    <TextBlock x:Name="HostLockIcon"
+                               Text="🔒"
+                               FontSize="26"
+                               HorizontalAlignment="Center"
+                               Margin="0,0,0,10" />
+                    <TextBlock x:Name="HostLockText"
+                               Text=""
+                               TextAlignment="Center"
+                               TextWrapping="Wrap"
+                               Foreground="#F8FAFC"
+                               FontSize="13.5"
+                               FontWeight="SemiBold" />
+                    <Button x:Name="HostLockRetryBtn"
+                            Content="{DynamicResource L_lock_btn_retry}"
+                            HorizontalAlignment="Center"
+                            Margin="0,12,0,0"
+                            Padding="14,6"
+                            FontSize="12"
+                            FontWeight="SemiBold"
+                            Background="#2563EB"
+                            Foreground="White"
+                            BorderThickness="0"
+                            Cursor="Hand"
+                            Visibility="Collapsed"
+                            Click="HostLockRetryBtn_Click" />
+                </StackPanel>
+            </Border>
+        </Grid>
     </Grid>
 </Window>

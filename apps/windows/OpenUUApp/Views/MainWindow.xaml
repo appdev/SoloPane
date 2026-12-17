@@ -49,7 +49,7 @@
                                    FontWeight="Bold"
                                    Foreground="{StaticResource TextPrimary}" />
                         <TextBlock x:Name="SidebarVersionText"
-                                   Text="v0.12.1"
+                                   Text="v0.13.0"
                                    FontSize="10"
                                    FontFamily="Consolas"
                                    Foreground="{StaticResource TextSecondary}"
@@ -1488,11 +1488,116 @@
                                     <CheckBox x:Name="PreventSleepCheck"
                                               Style="{StaticResource ModernToggleSwitchStyle}"
                                               Content="{DynamicResource L_sec_prevent_sleep}"
+                                              Margin="0,0,26,6"
+                                              FontSize="12.5"
+                                              Checked="QualityCheck_Changed"
+                                              Unchecked="QualityCheck_Changed" />
+                                    <CheckBox x:Name="LockOnDisconnectCheck"
+                                              Style="{StaticResource ModernToggleSwitchStyle}"
+                                              Content="{DynamicResource L_sec_lock_on_disconnect}"
                                               Margin="0,0,0,6"
                                               FontSize="12.5"
                                               Checked="QualityCheck_Changed"
                                               Unchecked="QualityCheck_Changed" />
                                 </WrapPanel>
+
+                                <!-- Lock-Screen Auto-Unlock (On-Host Only, DPAPI SYSTEM-Scoped) -->
+                                <Border Margin="0,12,0,0"
+                                        Padding="14,12"
+                                        CornerRadius="10"
+                                        Background="{StaticResource SubtleSurfaceBg}"
+                                        BorderBrush="{StaticResource CardBorder}"
+                                        BorderThickness="1">
+                                    <StackPanel>
+                                        <DockPanel Margin="0,0,0,6">
+                                            <TextBlock Text="{DynamicResource L_unlock_section_title}"
+                                                       FontSize="13.5"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{StaticResource TextPrimary}"
+                                                       VerticalAlignment="Center" />
+                                            <Button x:Name="ClearUnlockSecretBtn"
+                                                    DockPanel.Dock="Right"
+                                                    Content="{DynamicResource L_unlock_btn_clear}"
+                                                    HorizontalAlignment="Right"
+                                                    Padding="8,3"
+                                                    FontSize="11.5"
+                                                    Foreground="#EF4444"
+                                                    Background="Transparent"
+                                                    BorderThickness="0"
+                                                    Cursor="Hand"
+                                                    Visibility="Collapsed"
+                                                    Click="ClearUnlockSecretBtn_Click" />
+                                        </DockPanel>
+                                        <TextBlock Text="{DynamicResource L_unlock_section_desc}"
+                                                   FontSize="11.5"
+                                                   TextWrapping="Wrap"
+                                                   Foreground="{StaticResource TextSecondary}"
+                                                   Margin="0,0,0,10" />
+
+                                        <TextBlock x:Name="UnlockServiceRequiredHint"
+                                                   Text="{DynamicResource L_unlock_needs_service}"
+                                                   FontSize="11.5"
+                                                   TextWrapping="Wrap"
+                                                   Foreground="#D97706"
+                                                   Margin="0,0,0,8"
+                                                   Visibility="Collapsed" />
+
+                                        <WrapPanel Margin="0,0,0,8">
+                                            <CheckBox x:Name="AutoUnlockEnabledCheck"
+                                                      Style="{StaticResource ModernToggleSwitchStyle}"
+                                                      Content="{DynamicResource L_unlock_enable}"
+                                                      Margin="0,0,22,6"
+                                                      FontSize="12.5"
+                                                      Checked="AutoUnlockCheck_Changed"
+                                                      Unchecked="AutoUnlockCheck_Changed" />
+                                            <CheckBox x:Name="RelockAfterAutoUnlockCheck"
+                                                      Style="{StaticResource ModernToggleSwitchStyle}"
+                                                      Content="{DynamicResource L_unlock_relock_on_disconnect}"
+                                                      Margin="0,0,0,6"
+                                                      FontSize="12.5"
+                                                      Checked="AutoUnlockCheck_Changed"
+                                                      Unchecked="AutoUnlockCheck_Changed" />
+                                        </WrapPanel>
+
+                                        <Grid Margin="0,2,0,4">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <ComboBox x:Name="UnlockCredentialKindCombo"
+                                                      Grid.Column="0"
+                                                      Width="112"
+                                                      Margin="0,0,8,0"
+                                                      VerticalContentAlignment="Center"
+                                                      FontSize="12"
+                                                      SelectionChanged="UnlockCredentialKindCombo_SelectionChanged">
+                                                <ComboBoxItem Tag="password" Content="{DynamicResource L_unlock_kind_password}" />
+                                                <ComboBoxItem Tag="pin" Content="{DynamicResource L_unlock_kind_pin}" />
+                                            </ComboBox>
+                                            <PasswordBox x:Name="UnlockSecretBox"
+                                                         Grid.Column="1"
+                                                         Margin="0,0,8,0"
+                                                         Padding="8,5"
+                                                         FontSize="12.5"
+                                                         VerticalContentAlignment="Center" />
+                                            <Button x:Name="SaveUnlockSecretBtn"
+                                                    Grid.Column="2"
+                                                    Style="{StaticResource PrimaryButtonStyle}"
+                                                    Content="{DynamicResource L_unlock_btn_verify_save}"
+                                                    Padding="12,5"
+                                                    FontSize="12"
+                                                    Click="SaveUnlockSecretBtn_Click" />
+                                        </Grid>
+
+                                        <TextBlock x:Name="UnlockSecretStatusText"
+                                                   Text=""
+                                                   FontSize="11.5"
+                                                   TextWrapping="Wrap"
+                                                   Foreground="{StaticResource TextSecondary}"
+                                                   Margin="0,4,0,0" />
+                                    </StackPanel>
+                                </Border>
                             </StackPanel>
                         </Border>
 
@@ -1619,6 +1724,38 @@
                                           VerticalAlignment="Center" Margin="0,0,16,0" FontSize="12"
                                           Checked="WanFormCheck_Changed" Unchecked="WanFormCheck_Changed" />
                                 <TextBlock Grid.Column="1" Text="{DynamicResource L_net_direct_interface_hint}"
+                                           TextWrapping="Wrap" VerticalAlignment="Center" FontSize="11.5"
+                                           Foreground="{StaticResource TextSecondary}" />
+                            </Grid>
+
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <CheckBox x:Name="WanCrossSubnetCheck"
+                                          Style="{StaticResource ModernToggleSwitchStyle}"
+                                          Content="{DynamicResource L_net_cross_subnet_lan}"
+                                          AutomationProperties.HelpText="{DynamicResource L_net_cross_subnet_lan_hint}"
+                                          VerticalAlignment="Center" Margin="0,0,16,0" FontSize="12"
+                                          Checked="WanFormCheck_Changed" Unchecked="WanFormCheck_Changed" />
+                                <TextBlock Grid.Column="1" Text="{DynamicResource L_net_cross_subnet_lan_hint}"
+                                           TextWrapping="Wrap" VerticalAlignment="Center" FontSize="11.5"
+                                           Foreground="{StaticResource TextSecondary}" />
+                            </Grid>
+
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <CheckBox x:Name="WanCrossSubnetCheck"
+                                          Style="{StaticResource ModernToggleSwitchStyle}"
+                                          Content="{DynamicResource L_net_cross_subnet_lan}"
+                                          AutomationProperties.HelpText="{DynamicResource L_net_cross_subnet_lan_hint}"
+                                          VerticalAlignment="Center" Margin="0,0,16,0" FontSize="12"
+                                          Checked="WanFormCheck_Changed" Unchecked="WanFormCheck_Changed" />
+                                <TextBlock Grid.Column="1" Text="{DynamicResource L_net_cross_subnet_lan_hint}"
                                            TextWrapping="Wrap" VerticalAlignment="Center" FontSize="11.5"
                                            Foreground="{StaticResource TextSecondary}" />
                             </Grid>

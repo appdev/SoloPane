@@ -405,7 +405,7 @@ public sealed unsafe class OpenUUBridge : IDisposable
     )
     {
         if (_disposed || _runtime == IntPtr.Zero) return;
-        OpenUUNativeMethods.openuu_send_stream_quality(
+        int rc = OpenUUNativeMethods.openuu_send_stream_quality(
             _runtime,
             qualityMode,
             maxLongEdge,
@@ -413,6 +413,10 @@ public sealed unsafe class OpenUUBridge : IDisposable
             maxBitrateKbps,
             preferHevc && !hevcUnsupported,
             hevcUnsupported
+        );
+        OpenUULogger.Shared.Debug(
+            "CLIENT",
+            $"stream_quality mode={qualityMode} maxLongEdge={maxLongEdge} maxFps={maxFps} preferHevc={preferHevc} hevcUnsupported={hevcUnsupported} rc={rc}"
         );
     }
 
@@ -631,6 +635,37 @@ public sealed unsafe class OpenUUBridge : IDisposable
                 p
             );
         }
+    }
+
+    public void SendHostLockState(uint phase, bool autoUnlockAvailable, string statusHint = "")
+    {
+        if (_disposed || _runtime == IntPtr.Zero) return;
+        var bytes = ToNullTerminatedUtf8(statusHint ?? "");
+        fixed (byte* p = bytes)
+        {
+            OpenUUNativeMethods.openuu_send_host_lock_state(
+                _runtime,
+                phase,
+                autoUnlockAvailable,
+                p
+            );
+        }
+    }
+
+    public void SendHostUnlockRequest()
+    {
+        if (_disposed || _runtime == IntPtr.Zero) return;
+        OpenUUNativeMethods.openuu_send_host_unlock_req(_runtime);
+    }
+
+    /// <summary>
+    /// Returns 1 if the host's active peer was already trusted before this session's handshake,
+    /// 0 if freshly paired via PIN during this session, or -1 if no active host session.
+    /// </summary>
+    public int GetHostActivePeerTrusted()
+    {
+        if (_disposed || _runtime == IntPtr.Zero) return -1;
+        return OpenUUNativeMethods.openuu_host_active_peer_trusted(_runtime);
     }
 
     public static void CancelIncomingBlob(string blobId)

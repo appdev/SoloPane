@@ -132,6 +132,8 @@ public static class OpenUUServiceConstants
                     cfg.HoverCursorSync = hc.GetBoolean();
                 if (root.TryGetProperty("PreventSleep", out var ps) && (ps.ValueKind == JsonValueKind.True || ps.ValueKind == JsonValueKind.False))
                     cfg.PreventDisplaySleep = ps.GetBoolean();
+                if (root.TryGetProperty("LockOnDisconnect", out var lod) && (lod.ValueKind == JsonValueKind.True || lod.ValueKind == JsonValueKind.False))
+                    cfg.LockScreenOnDisconnect = lod.GetBoolean();
                 if (root.TryGetProperty("AppLanguage", out var lang) && lang.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(lang.GetString()))
                     cfg.AppLanguage = lang.GetString()!.Trim();
 
@@ -172,6 +174,11 @@ public sealed class ServiceHostConfigModel
     public bool SilentClickMode { get; set; } = true;
     public bool HoverCursorSync { get; set; } = true;
     public bool PreventDisplaySleep { get; set; } = true;
+    public bool LockScreenOnDisconnect { get; set; } = false;
+    public bool AutoUnlockEnabled { get; set; } = false;
+    public bool RelockAfterAutoUnlock { get; set; } = true;
+    public string UnlockCredentialKind { get; set; } = "password"; // "password" | "pin"
+    public string UnlockSecretVerifiedAt { get; set; } = "";
     public string AppLanguage { get; set; } = "system";
     public WanConfigModel? WanConfig { get; set; }
 }
@@ -242,6 +249,10 @@ public sealed class ServiceHostConfigPatch
     [JsonPropertyName("silent_click")] public bool? SilentClickMode { get; set; }
     [JsonPropertyName("hover_cursor")] public bool? HoverCursorSync { get; set; }
     [JsonPropertyName("prevent_sleep")] public bool? PreventDisplaySleep { get; set; }
+    [JsonPropertyName("lock_on_disconnect")] public bool? LockScreenOnDisconnect { get; set; }
+    [JsonPropertyName("auto_unlock_enabled")] public bool? AutoUnlockEnabled { get; set; }
+    [JsonPropertyName("relock_after_auto_unlock")] public bool? RelockAfterAutoUnlock { get; set; }
+    [JsonPropertyName("unlock_credential_kind")] public string? UnlockCredentialKind { get; set; }
     [JsonPropertyName("app_language")] public string? AppLanguage { get; set; }
     [JsonPropertyName("wan_config")] public WanConfigModel? WanConfig { get; set; }
 }
@@ -273,6 +284,14 @@ public sealed class ServiceHostStatusDto
     [JsonPropertyName("wan_config")] public WanConfigModel WanConfig { get; set; } = new();
     [JsonPropertyName("trusted_peers")] public List<TrustedPeerModel> TrustedPeers { get; set; } = new();
     [JsonPropertyName("recent_logs")] public List<ServiceLogEntryDto> RecentLogs { get; set; } = new();
+    [JsonPropertyName("auto_unlock_enabled")] public bool AutoUnlockEnabled { get; set; }
+    [JsonPropertyName("relock_after_auto_unlock")] public bool RelockAfterAutoUnlock { get; set; } = true;
+    [JsonPropertyName("unlock_credential_kind")] public string UnlockCredentialKind { get; set; } = "password";
+    [JsonPropertyName("unlock_has_secret")] public bool UnlockHasSecret { get; set; }
+    [JsonPropertyName("unlock_secret_verified_at")] public string UnlockSecretVerifiedAt { get; set; } = "";
+    [JsonPropertyName("unlock_recommended_kind")] public string UnlockRecommendedKind { get; set; } = "password";
+    [JsonPropertyName("unlock_circuit_tripped")] public bool UnlockCircuitTripped { get; set; }
+    [JsonPropertyName("host_session_locked")] public bool HostSessionLocked { get; set; }
 }
 
 public sealed class ServiceIpcRequest
@@ -284,6 +303,9 @@ public sealed class ServiceIpcRequest
     [JsonPropertyName("device_id")] public string? DeviceId { get; set; }
     [JsonPropertyName("since_log_id")] public ulong? SinceLogId { get; set; }
     [JsonPropertyName("config")] public ServiceHostConfigPatch? Config { get; set; }
+    // Used exclusively by local SYSTEM+Admin named pipe command "set_unlock_secret"; never logged or persisted in JSON.
+    [JsonPropertyName("secret")] public string? Secret { get; set; }
+    [JsonPropertyName("credential_kind")] public string? CredentialKind { get; set; }
 }
 
 public sealed class ServiceIpcResponse

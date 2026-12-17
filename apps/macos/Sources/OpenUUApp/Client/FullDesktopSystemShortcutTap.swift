@@ -164,6 +164,15 @@ final class FullDesktopSystemShortcutTap {
             return false
         }
 
+        // Let local Ctrl+Option+Left/Right pass through to ProxyInteractiveView for multi-display switching.
+        if (type == .keyDown || type == .keyUp) && (rawKeyCode == 123 || rawKeyCode == 124) {
+            let hasCtrlOpt = flags.contains(.maskControl) && flags.contains(.maskAlternate)
+            let hasCmdOrShift = flags.contains(.maskCommand) || flags.contains(.maskShift)
+            if hasCtrlOpt && !hasCmdOrShift {
+                return false
+            }
+        }
+
         let modMask = Self.modifierMask(from: flags)
 
         if type == .flagsChanged {

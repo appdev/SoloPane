@@ -1,4 +1,5 @@
 import CoreGraphics
+import Darwin
 import Foundation
 import IOKit.pwr_mgt
 
@@ -184,6 +185,51 @@ final class SleepPreventer: @unchecked Sendable {
 
         recordWakeOutcome(didWake: false)
         OpenUULogger.shared.warn("POWER", "display still reports asleep after \(timeoutMs)ms; proceeding with capture attempt")
+        return false
+    }
+
+    /// Immediately locks the macOS screen using `SACLockScreenImmediate` from the system
+    /// `login.framework` (same mechanism as Ctrl+Cmd+Q, no Accessibility permission required),
+    /// falling back to `CGSession -suspend` or `pmset displaysleepnow` if unavailable.
+    @discardableResult
+    static func lockScreen() -> Bool {
+        typealias SACLockScreenImmediateFn = @convention(c) () -> Void
+        let frameworkPaths = [
+            "/System/Library/PrivateFrameworks/login.framework/Versions/Current/login",
+            "/System/Library/PrivateFrameworks/login.framework/login",
+        ]
+        for path in frameworkPaths {
+            if let handle = dlopen(path, RTLD_LAZY) {
+                defer { dlclose(handle) }
+                if let sym = dlsym(handle, "SACLockScreenImmediate") {
+                    let fn = unsafeBitCast(sym, to: SACLockScreenImmediateFn.self)
+                    fn()
+                    OpenUULogger.shared.info("POWER", "locked host screen via SACLockScreenImmediate")
+                    return true
+                }
+            }
+        }
+
+        let cgSessionPath = "/System/Library/CoreServices/Menu Extras/User.menu/Contents/Resources/CGSession"
+        if FileManager.default.isExecutableFile(atPath: cgSessionPath) {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: cgSessionPath)
+            proc.arguments = ["-suspend"]
+            if (try? proc.run()) != nil {
+                OpenUULogger.shared.info("POWER", "locked host screen via CGSession -suspend")
+                return true
+            }
+        }
+
+        let pmset = Process()
+        pmset.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+        pmset.arguments = ["displaysleepnow"]
+        if (try? pmset.run()) != nil {
+            OpenUULogger.shared.warn("POWER", "SACLockScreenImmediate unavailable; fell back to pmset displaysleepnow")
+            return true
+        }
+
+        OpenUULogger.shared.error("POWER", "failed to lock host screen: all methods unavailable")
         return false
     }
 

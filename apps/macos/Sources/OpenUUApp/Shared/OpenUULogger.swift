@@ -122,6 +122,10 @@ final class OpenUULogger: @unchecked Sendable {
         return Array(filtered.suffix(limit))
     }
 
+    func flush() {
+        ioQueue.sync {}
+    }
+
     func clear() {
         lock.lock()
         ringBuffer.removeAll()

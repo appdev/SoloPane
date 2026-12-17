@@ -30,6 +30,8 @@ public partial class MainWindow : Window
     private bool _isDrawerCollapsed;
     private bool _isDraggingDrawerSplitter;
     private bool _isShowingAntiFraudDialog;
+    private bool _isSavingUnlockSecret;
+    private bool _unlockStatusErrorVisible;
     private string? _lastLanPeersSignature;
     private string? _lastRecentStripSignature;
     private string? _lastGroupFilterSignature;
@@ -407,6 +409,39 @@ public partial class MainWindow : Window
             SilentClickCheck.IsChecked = _state.SilentClickMode;
             HoverCursorCheck.IsChecked = _state.HoverCursorSync;
             PreventSleepCheck.IsChecked = _state.PreventDisplaySleep;
+            LockOnDisconnectCheck.IsChecked = _state.LockScreenOnDisconnect;
+
+            bool svcReady = _state.IsServiceModeActive;
+            UnlockServiceRequiredHint.Visibility = svcReady ? Visibility.Collapsed : Visibility.Visible;
+            AutoUnlockEnabledCheck.IsEnabled = svcReady;
+            RelockAfterAutoUnlockCheck.IsEnabled = svcReady;
+            UnlockCredentialKindCombo.IsEnabled = svcReady && !_isSavingUnlockSecret;
+            UnlockSecretBox.IsEnabled = svcReady && !_isSavingUnlockSecret;
+            SaveUnlockSecretBtn.IsEnabled = svcReady && !_isSavingUnlockSecret;
+            AutoUnlockEnabledCheck.IsChecked = _state.AutoUnlockEnabled;
+            RelockAfterAutoUnlockCheck.IsChecked = _state.RelockAfterAutoUnlock;
+            UnlockCredentialKindCombo.SelectedIndex = string.Equals(_state.UnlockCredentialKind, "pin", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+            ClearUnlockSecretBtn.Visibility = (svcReady && _state.UnlockHasSecret) ? Visibility.Visible : Visibility.Collapsed;
+            if (!_isSavingUnlockSecret && !_unlockStatusErrorVisible)
+            {
+                if (_state.UnlockHasSecret)
+                {
+                    string dateText = string.IsNullOrWhiteSpace(_state.UnlockSecretVerifiedAt) ? "-" : _state.UnlockSecretVerifiedAt;
+                    UnlockSecretStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextSecondary");
+                    UnlockSecretStatusText.Text = _state.UnlockCircuitTripped
+                        ? L10n.T("unlock.status_circuit_tripped")
+                        : L10n.F("unlock.status_saved", dateText);
+                }
+                else if (string.Equals(_state.UnlockCredentialKind, "pin", StringComparison.OrdinalIgnoreCase))
+                {
+                    UnlockSecretStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextSecondary");
+                    UnlockSecretStatusText.Text = L10n.T("unlock.pin_first_verify_hint");
+                }
+                else if (string.IsNullOrEmpty(UnlockSecretStatusText.Text))
+                {
+                    UnlockSecretStatusText.Text = "";
+                }
+            }
 
             if (_state.IsServiceModeActive)
             {
@@ -533,6 +568,7 @@ public partial class MainWindow : Window
                 WanFallbackCheck.IsChecked = _state.WanEnablePublicFallback;
                 WanInsecureCheck.IsChecked = _state.WanAllowInsecureTls;
                 WanDirectInterfaceCheck.IsChecked = _state.WanAllowDirectInterface;
+                WanCrossSubnetCheck.IsChecked = _state.WanAllowCrossSubnetLan;
             }
         }
         finally
@@ -1105,7 +1141,7 @@ public partial class MainWindow : Window
                 refs.StatusLine.Visibility = Visibility.Collapsed;
                 refs.AppsScroller.Visibility = Visibility.Visible;
 
-                string appsSig = string.Join("\n", sess.RemoteApps.Select(a => $"{a.BundleId}\t{a.Name}\t{a.DisplayIcon != null}"));
+                string appsSig = $"{sess.IconRevision}\n" + string.Join("\n", sess.RemoteApps.Select(a => $"{a.BundleId}\t{a.Name}"));
                 if (appsSig != refs.LastAppsSignature)
                 {
                     refs.LastAppsSignature = appsSig;
@@ -1715,9 +1751,9 @@ public partial class MainWindow : Window
             return;
         }
 
-        string appsSig = $"{activeSess.Id}\n" + string.Join(
+        string appsSig = $"{activeSess.Id}\t{activeSess.IconRevision}\n" + string.Join(
             "\n",
-            activeSess.RemoteApps.Select(a => $"{a.BundleId}\t{a.Name}\t{a.WindowCount}\t{a.DisplayIcon != null}")
+            activeSess.RemoteApps.Select(a => $"{a.BundleId}\t{a.Name}\t{a.WindowCount}")
         );
         if (appsSig == _lastDrawerAppsSignature)
             return;
@@ -2270,6 +2306,107 @@ public partial class MainWindow : Window
         _state.SilentClickMode = SilentClickCheck.IsChecked == true;
         _state.HoverCursorSync = HoverCursorCheck.IsChecked == true;
         _state.PreventDisplaySleep = PreventSleepCheck.IsChecked == true;
+        _state.LockScreenOnDisconnect = LockOnDisconnectCheck.IsChecked == true;
+    }
+
+    private void AutoUnlockCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_syncingUi || !IsInitialized) return;
+        bool wantEnable = AutoUnlockEnabledCheck.IsChecked == true;
+        if (wantEnable && !_state.UnlockHasSecret)
+        {
+            _syncingUi = true;
+            AutoUnlockEnabledCheck.IsChecked = false;
+            _syncingUi = false;
+            _unlockStatusErrorVisible = true;
+            UnlockSecretStatusText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(239, 68, 68));
+            UnlockSecretStatusText.Text = L10n.T("unlock.err_need_secret_first");
+            UnlockSecretBox.Focus();
+            return;
+        }
+        _unlockStatusErrorVisible = false;
+        _state.AutoUnlockEnabled = wantEnable;
+        _state.RelockAfterAutoUnlock = RelockAfterAutoUnlockCheck.IsChecked == true;
+    }
+
+    private void UnlockCredentialKindCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncingUi || !IsInitialized) return;
+        _unlockStatusErrorVisible = false;
+        string kind = UnlockCredentialKindCombo.SelectedIndex == 1 ? "pin" : "password";
+        _state.UnlockCredentialKind = kind;
+        if (kind == "pin" && !_state.UnlockHasSecret)
+        {
+            UnlockSecretStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextSecondary");
+            UnlockSecretStatusText.Text = L10n.T("unlock.pin_first_verify_hint");
+        }
+    }
+
+    private async void SaveUnlockSecretBtn_Click(object sender, RoutedEventArgs e)
+    {
+        string raw = UnlockSecretBox.Password;
+        if (string.IsNullOrEmpty(raw))
+        {
+            _unlockStatusErrorVisible = true;
+            UnlockSecretStatusText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(239, 68, 68));
+            UnlockSecretStatusText.Text = L10n.T("unlock.err_empty");
+            return;
+        }
+        string kind = UnlockCredentialKindCombo.SelectedIndex == 1 ? "pin" : "password";
+        _isSavingUnlockSecret = true;
+        _unlockStatusErrorVisible = false;
+        SaveUnlockSecretBtn.IsEnabled = false;
+        UnlockSecretBox.IsEnabled = false;
+        UnlockCredentialKindCombo.IsEnabled = false;
+        UnlockSecretStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextSecondary");
+        UnlockSecretStatusText.Text = L10n.T("unlock.status_verifying");
+        try
+        {
+            var (ok, err) = await _state.SaveUnlockSecretAsync(raw, kind);
+            UnlockSecretBox.Clear();
+            if (ok)
+            {
+                _unlockStatusErrorVisible = false;
+                UnlockSecretStatusText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(16, 185, 129));
+                UnlockSecretStatusText.Text = kind == "pin"
+                    ? L10n.T("unlock.status_saved_pin")
+                    : L10n.F("unlock.status_saved", DateTime.Now.ToString("yyyy-MM-dd"));
+            }
+            else
+            {
+                _unlockStatusErrorVisible = true;
+                UnlockSecretStatusText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(239, 68, 68));
+                UnlockSecretStatusText.Text = err.StartsWith("wrong_secret", StringComparison.Ordinal)
+                    ? L10n.T("unlock.err_wrong_password")
+                    : L10n.F("unlock.err_save_failed", err);
+            }
+        }
+        finally
+        {
+            _isSavingUnlockSecret = false;
+            SaveUnlockSecretBtn.IsEnabled = _state.IsServiceModeActive;
+            UnlockSecretBox.IsEnabled = _state.IsServiceModeActive;
+            UnlockCredentialKindCombo.IsEnabled = _state.IsServiceModeActive;
+        }
+    }
+
+    private async void ClearUnlockSecretBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var confirm = System.Windows.MessageBox.Show(
+            L10n.T("unlock.confirm_clear_body"),
+            L10n.T("unlock.confirm_clear_title"),
+            System.Windows.MessageBoxButton.YesNo,
+            System.Windows.MessageBoxImage.Warning
+        );
+        if (confirm != System.Windows.MessageBoxResult.Yes) return;
+        bool ok = await _state.ClearUnlockSecretAsync();
+        if (ok)
+        {
+            _unlockStatusErrorVisible = false;
+            UnlockSecretBox.Clear();
+            UnlockSecretStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextSecondary");
+            UnlockSecretStatusText.Text = L10n.T("unlock.status_cleared");
+        }
     }
 
     private void RelaunchAdminBtn_Click(object sender, RoutedEventArgs e) => _state.RelaunchAsAdministrator();
@@ -2315,7 +2452,8 @@ public partial class MainWindow : Window
         // Switching servers must not change the user's saved routing consent.
         _wanFormDirty = !_state.SaveWanSettings(new WanConfigModel
         {
-            AllowDirectInterface = _state.WanAllowDirectInterface
+            AllowDirectInterface = _state.WanAllowDirectInterface,
+            AllowCrossSubnetLan = _state.WanAllowCrossSubnetLan
         });
         SyncAllFromState();
     }
@@ -2329,7 +2467,8 @@ public partial class MainWindow : Window
             RelayAuthToken = WanTokenBox.Text.Trim(),
             EnablePublicFallback = WanFallbackCheck.IsChecked == true,
             AllowInsecureTls = WanInsecureCheck.IsChecked == true,
-            AllowDirectInterface = WanDirectInterfaceCheck.IsChecked == true
+            AllowDirectInterface = WanDirectInterfaceCheck.IsChecked == true,
+            AllowCrossSubnetLan = WanCrossSubnetCheck.IsChecked == true
         });
         SyncAllFromState();
     }

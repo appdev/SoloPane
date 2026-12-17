@@ -52,7 +52,7 @@ enum class UpdateCheckPolicy(val code: String, private val labelKey: String) {
 
     companion object {
         fun fromCode(raw: String?): UpdateCheckPolicy =
-            entries.firstOrNull { it.code == raw?.trim() } ?: LAUNCH_AND_DAILY
+            entries.firstOrNull { it.code == raw?.trim() } ?: MANUAL_ONLY
     }
 }
 
@@ -157,7 +157,7 @@ class AppUpdater(
         const val PRERELEASE_TAG = ""
 
         val currentVersion: String
-            get() = BuildConfig.VERSION_NAME.ifBlank { "0.12.1" }
+            get() = BuildConfig.VERSION_NAME.ifBlank { "0.13.0" }
 
         val isBeta: Boolean
             get() = PRERELEASE_TAG.isNotEmpty() || currentVersion.contains('-')

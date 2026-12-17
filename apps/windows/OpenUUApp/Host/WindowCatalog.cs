@@ -518,6 +518,21 @@ public static partial class WindowCatalog
         string deskIcon = "";
         try { deskIcon = IconCompositor.GenerateDesktopIconBase64(); } catch { }
 
+        var monitors = Win32Interop.EnumeratePhysicalMonitors(
+            MultiWindowCaptureManager.FullDesktopWindowId,
+            MultiWindowCaptureManager.MaxFullDesktopDisplays
+        );
+        var desktopWindows = monitors.Count >= 2
+            ? monitors.Select(m => new RemoteAppWindowBrief
+            {
+                WindowId = m.SelectorWindowId,
+                Title = m.DisplayTitle,
+                IsMinimized = false,
+                IsFullscreen = false,
+                LocationHint = m.IsPrimary ? "主屏" : "副屏"
+            }).ToList()
+            : new List<RemoteAppWindowBrief>();
+
         apps.Insert(0, new RemoteAppSummary
         {
             BundleId = MultiWindowCaptureManager.FullDesktopBundleId,
@@ -525,6 +540,7 @@ public static partial class WindowCatalog
             Pid = 0,
             WindowCount = 1,
             IconPngB64 = deskIcon,
+            Windows = desktopWindows,
             CannotQuit = true,
             EnglishName = "Full Desktop"
         });

@@ -380,6 +380,20 @@ internal static unsafe class OpenUUNativeMethods
     );
 
     [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int openuu_send_host_lock_state(
+        IntPtr rt,
+        uint phase,
+        [MarshalAs(UnmanagedType.I1)] bool autoUnlockAvailable,
+        byte* statusHintUtf8
+    );
+
+    [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int openuu_send_host_unlock_req(IntPtr rt);
+
+    [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int openuu_host_active_peer_trusted(IntPtr rt);
+
+    [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
     internal static extern void openuu_free_string(IntPtr ptr);
 
     // ========================================================================
@@ -421,10 +435,27 @@ internal static unsafe class OpenUUNativeMethods
     );
 
     [DllImport(MediaDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int openuu_encoder_attach_dxgi(IntPtr enc, IntPtr cap);
+
+    [DllImport(MediaDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int openuu_encoder_encode_dxgi(
+        IntPtr enc,
+        IntPtr cap,
+        int forceEncodeLast,
+        ulong timestampUs,
+        byte* outBuf,
+        int outBufCapacity,
+        out byte outIsKeyframe
+    );
+
+    [DllImport(MediaDll, CallingConvention = CallingConvention.Cdecl)]
     internal static extern IntPtr openuu_decoder_create(byte codec);
 
     [DllImport(MediaDll, CallingConvention = CallingConvention.Cdecl)]
     internal static extern void openuu_decoder_destroy(IntPtr dec);
+
+    [DllImport(MediaDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void openuu_decoder_set_enhance_level(IntPtr dec, int level);
 
     [DllImport(MediaDll, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int openuu_decoder_decode_annexb(
@@ -448,6 +479,35 @@ internal static unsafe class OpenUUNativeMethods
     );
 
     [DllImport(MediaDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void openuu_decoder_get_last_timing(
+        IntPtr dec,
+        out double mftMs,
+        out double nv12CopyMs,
+        out double convertMs,
+        out int convertUsedAvx2,
+        out int fullRange
+    );
+
+    [DllImport(MediaDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void openuu_decoder_get_last_hw_info(
+        IntPtr dec,
+        out int usedHw,
+        out double hwDecodeMs,
+        out double hwReadbackMs,
+        byte* fallbackReason,
+        int reasonCapacity
+    );
+
+    [DllImport(MediaDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void openuu_decoder_set_hw_mode(IntPtr dec, int mode);
+
+    [DllImport(MediaDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void openuu_media_set_convert_mode(int mode);
+
+    [DllImport(MediaDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int openuu_media_get_convert_mode();
+
+    [DllImport(MediaDll, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int openuu_capture_hwnd_bgra(
         IntPtr hwnd,
         int dstWidth,
@@ -459,6 +519,16 @@ internal static unsafe class OpenUUNativeMethods
 
     [DllImport(MediaDll, CallingConvention = CallingConvention.Cdecl)]
     internal static extern IntPtr openuu_dxgi_capturer_create(out int outScreenW, out int outScreenH);
+
+    [DllImport(MediaDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr openuu_dxgi_capturer_create_for_rect(
+        int left,
+        int top,
+        int width,
+        int height,
+        out int outScreenW,
+        out int outScreenH
+    );
 
     [DllImport(MediaDll, CallingConvention = CallingConvention.Cdecl)]
     internal static extern void openuu_dxgi_capturer_destroy(IntPtr cap);

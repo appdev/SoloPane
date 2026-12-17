@@ -12,7 +12,7 @@ namespace OpenUU.Shared;
 
 public static class AppVersion
 {
-    public const string Fallback = "0.12.1";
+    public const string Fallback = "0.13.0";
     /// Non-empty prerelease suffix (e.g. "exp.1") marks a Beta build and shows the BETA tag.
     /// Leave empty ("") on stable releases.
     public const string PrereleaseTag = "";
@@ -136,21 +136,23 @@ public static class UpdateCheckPolicyExtensions
         UpdateCheckPolicy.LaunchAndDaily => L10n.T("upd.policy.launch_daily"),
         UpdateCheckPolicy.DailyOnly => L10n.T("upd.policy.daily"),
         UpdateCheckPolicy.ManualOnly => L10n.T("upd.policy.manual"),
-        _ => L10n.T("upd.policy.launch_daily")
+        _ => L10n.T("upd.policy.manual")
     };
 
     public static string ToCode(this UpdateCheckPolicy p) => p switch
     {
+        UpdateCheckPolicy.LaunchAndDaily => "launch_and_daily",
         UpdateCheckPolicy.DailyOnly => "daily",
         UpdateCheckPolicy.ManualOnly => "manual",
-        _ => "launch_and_daily"
+        _ => "manual"
     };
 
     public static UpdateCheckPolicy FromCode(string? raw) => (raw ?? "").Trim().ToLowerInvariant() switch
     {
+        "launch_and_daily" => UpdateCheckPolicy.LaunchAndDaily,
         "daily" => UpdateCheckPolicy.DailyOnly,
         "manual" => UpdateCheckPolicy.ManualOnly,
-        _ => UpdateCheckPolicy.LaunchAndDaily
+        _ => UpdateCheckPolicy.ManualOnly
     };
 }
 
@@ -281,7 +283,7 @@ public sealed class AppUpdater : ObservableBase
         Timeout = TimeSpan.FromMinutes(10)
     };
 
-    private UpdateCheckPolicy _policy = UpdateCheckPolicy.LaunchAndDaily;
+    private UpdateCheckPolicy _policy = UpdateCheckPolicy.ManualOnly;
     public UpdateCheckPolicy Policy
     {
         get => _policy;

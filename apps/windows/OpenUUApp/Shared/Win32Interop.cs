@@ -628,11 +628,189 @@ public static class Win32Interop
         public uint dwFlags;
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    internal struct MONITORINFOEX
+    {
+        public int cbSize;
+        public RECT rcMonitor;
+        public RECT rcWork;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string szDevice;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    internal struct DISPLAY_DEVICE
+    {
+        public int cb;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string DeviceName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string DeviceString;
+        public uint StateFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string DeviceID;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string DeviceKey;
+    }
+
+    internal sealed class HostMonitorInfo
+    {
+        public int Index { get; init; }
+        public uint SelectorWindowId { get; init; }
+        public IntPtr HMonitor { get; init; }
+        public string DeviceName { get; init; } = "";
+        public string FriendlyName { get; init; } = "";
+        public int Left { get; init; }
+        public int Top { get; init; }
+        public int Width { get; init; }
+        public int Height { get; init; }
+        public double DpiScale { get; init; } = 1.0;
+        public bool IsPrimary { get; init; }
+
+        public string DisplayTitle => $"{FriendlyName} · {Width}×{Height}";
+    }
+
+    private delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc lpfnEnum, IntPtr dwData);
+
     [DllImport("user32.dll")]
     internal static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
 
     [DllImport("user32.dll", CharSet = CharSet.Auto)]
     internal static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+    [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW", CharSet = CharSet.Unicode)]
+    private static extern bool GetMonitorInfoEx(IntPtr hMonitor, ref MONITORINFOEX lpmi);
+
+    [DllImport("user32.dll", EntryPoint = "EnumDisplayDevicesW", CharSet = CharSet.Unicode)]
+    private static extern bool EnumDisplayDevices(string? lpDevice, uint iDevNum, ref DISPLAY_DEVICE lpDisplayDevice, uint dwFlags);
+
+    internal static double GetDpiScaleForMonitor(IntPtr hMon)
+    {
+        try
+        {
+            if (hMon != IntPtr.Zero && GetDpiForMonitor(hMon, 0 /* MDT_EFFECTIVE_DPI */, out uint dpiX, out _) == 0 && dpiX >= 72)
+            {
+                return dpiX / 96.0;
+            }
+        }
+        catch
+        {
+        }
+        return 1.0;
+    }
+
+    internal static List<HostMonitorInfo> EnumeratePhysicalMonitors(uint baseSelectorWindowId = 0x7FFF_FF00, int maxCount = 16)
+    {
+        var raw = new List<(IntPtr HMon, string DeviceName, string FriendlyName, RECT Rect, double Dpi, bool IsPrimary)>();
+        try
+        {
+            EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr hMon, IntPtr _, ref RECT _, IntPtr _) =>
+            {
+                var mi = new MONITORINFOEX { cbSize = Marshal.SizeOf<MONITORINFOEX>() };
+                if (!GetMonitorInfoEx(hMon, ref mi))
+                    return true;
+                int w = mi.rcMonitor.Width;
+                int h = mi.rcMonitor.Height;
+                if (w <= 0 || h <= 0)
+                    return true;
+
+                bool isPrimary = (mi.dwFlags & 1u /* MONITORINFOF_PRIMARY */) != 0 ||
+                                 (mi.rcMonitor.Left == 0 && mi.rcMonitor.Top == 0);
+                string devName = mi.szDevice ?? "";
+                string friendly = "";
+                try
+                {
+                    if (!string.IsNullOrEmpty(devName))
+                    {
+                        var dd = new DISPLAY_DEVICE { cb = Marshal.SizeOf<DISPLAY_DEVICE>() };
+                        if (EnumDisplayDevices(devName, 0, ref dd, 0) && !string.IsNullOrWhiteSpace(dd.DeviceString))
+                        {
+                            friendly = dd.DeviceString.Trim();
+                        }
+                    }
+                }
+                catch
+                {
+                }
+                if (string.IsNullOrWhiteSpace(friendly) ||
+                    friendly.Equals("Generic PnP Monitor", StringComparison.OrdinalIgnoreCase) ||
+                    friendly.Equals("Generic Non-PnP Monitor", StringComparison.OrdinalIgnoreCase))
+                {
+                    friendly = "";
+                }
+
+                double dpi = GetDpiScaleForMonitor(hMon);
+                raw.Add((hMon, devName, friendly, mi.rcMonitor, dpi, isPrimary));
+                return true;
+            }, IntPtr.Zero);
+        }
+        catch
+        {
+        }
+
+        if (raw.Count == 0)
+        {
+            int w = Math.Max(640, GetSystemMetrics(SM_CXSCREEN));
+            int h = Math.Max(480, GetSystemMetrics(SM_CYSCREEN));
+            double dpi = GetDpiScale(IntPtr.Zero);
+            return new List<HostMonitorInfo>
+            {
+                new HostMonitorInfo
+                {
+                    Index = 0,
+                    SelectorWindowId = baseSelectorWindowId,
+                    HMonitor = IntPtr.Zero,
+                    DeviceName = @"\\.\DISPLAY1",
+                    FriendlyName = L10n.F("display.fallback_name", 1),
+                    Left = 0,
+                    Top = 0,
+                    Width = w,
+                    Height = h,
+                    DpiScale = dpi > 0.1 ? dpi : 1.0,
+                    IsPrimary = true
+                }
+            };
+        }
+
+        raw.Sort((a, b) =>
+        {
+            if (a.IsPrimary != b.IsPrimary) return a.IsPrimary ? -1 : 1;
+            int cmpX = a.Rect.Left.CompareTo(b.Rect.Left);
+            if (cmpX != 0) return cmpX;
+            int cmpY = a.Rect.Top.CompareTo(b.Rect.Top);
+            if (cmpY != 0) return cmpY;
+            return string.Compare(a.DeviceName, b.DeviceName, StringComparison.OrdinalIgnoreCase);
+        });
+
+        int take = Math.Min(raw.Count, Math.Max(1, maxCount));
+        var result = new List<HostMonitorInfo>(take);
+        for (int i = 0; i < take; i++)
+        {
+            var item = raw[i];
+            string label = !string.IsNullOrEmpty(item.FriendlyName)
+                ? item.FriendlyName
+                : L10n.F("display.fallback_name", i + 1);
+            result.Add(new HostMonitorInfo
+            {
+                Index = i,
+                SelectorWindowId = baseSelectorWindowId + (uint)i,
+                HMonitor = item.HMon,
+                DeviceName = item.DeviceName,
+                FriendlyName = label,
+                Left = item.Rect.Left,
+                Top = item.Rect.Top,
+                Width = item.Rect.Width,
+                Height = item.Rect.Height,
+                DpiScale = item.Dpi > 0.1 ? item.Dpi : 1.0,
+                IsPrimary = item.IsPrimary
+            });
+        }
+        return result;
+    }
 
     internal static RECT GetMonitorWorkArea(IntPtr hwnd)
     {
@@ -884,6 +1062,184 @@ public static class Win32Interop
             return false;
         }
     }
+
+    // WTS Session Lock Detection & Local Credential Verification (On-Host Auto-Unlock)
+    private const int WTS_CURRENT_SERVER_HANDLE = 0;
+    private const int WTSSessionInfoEx = 25;
+    private const int WTSUserName = 5;
+    private const int WTSDomainName = 7;
+    private const int WTS_SESSIONSTATE_LOCK = 0;
+    private const int WTS_SESSIONSTATE_UNLOCK = 1;
+
+    [DllImport("wtsapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool WTSQuerySessionInformationW(
+        IntPtr hServer,
+        uint sessionId,
+        int wtsInfoClass,
+        out IntPtr ppBuffer,
+        out uint pBytesReturned
+    );
+
+    [DllImport("wtsapi32.dll")]
+    private static extern void WTSFreeMemory(IntPtr memory);
+
+    /// <summary>
+    /// Queries WTS session lock state for <paramref name="sessionId"/>.
+    /// Returns true when the session is explicitly locked (Win10+ WTS_SESSIONSTATE_LOCK == 0).
+    /// Note: UAC secure desktop has Winlogon active while SessionFlags == WTS_SESSIONSTATE_UNLOCK,
+    /// so this distinguishes real lock screen from UAC prompts.
+    /// </summary>
+    internal static bool IsSessionLocked(uint sessionId)
+    {
+        IntPtr buffer = IntPtr.Zero;
+        try
+        {
+            if (!WTSQuerySessionInformationW(IntPtr.Zero, sessionId, WTSSessionInfoEx, out buffer, out uint bytesReturned)
+                || buffer == IntPtr.Zero
+                || bytesReturned < 20)
+            {
+                return false;
+            }
+            // WTSINFOEXW layout in wtsapi32.h (8-byte aligned due to LARGE_INTEGER in WTSINFOEX_LEVEL1_W
+            // on both x86 and x64 MSVC):
+            //   DWORD Level (offset 0) + 4 bytes padding
+            //   WTSINFOEX_LEVEL1_W Data (offset 8):
+            //     ULONG SessionId (+0)
+            //     WTS_CONNECTSTATE_CLASS SessionState (+4)
+            //     LONG SessionFlags (+8) -> offset 16
+            int level = Marshal.ReadInt32(buffer, 0);
+            if (level != 1)
+                return false;
+            int sessionFlags = Marshal.ReadInt32(buffer, 16);
+            return sessionFlags == WTS_SESSIONSTATE_LOCK;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (buffer != IntPtr.Zero)
+                WTSFreeMemory(buffer);
+        }
+    }
+
+    internal static (string UserName, string DomainName) GetSessionUserAndDomain(uint sessionId)
+    {
+        string user = QueryWtsString(sessionId, WTSUserName);
+        string domain = QueryWtsString(sessionId, WTSDomainName);
+        return (user, domain);
+    }
+
+    private static string QueryWtsString(uint sessionId, int infoClass)
+    {
+        IntPtr buffer = IntPtr.Zero;
+        try
+        {
+            if (!WTSQuerySessionInformationW(IntPtr.Zero, sessionId, infoClass, out buffer, out uint bytes)
+                || buffer == IntPtr.Zero
+                || bytes == 0)
+            {
+                return "";
+            }
+            return Marshal.PtrToStringUni(buffer)?.Trim() ?? "";
+        }
+        catch
+        {
+            return "";
+        }
+        finally
+        {
+            if (buffer != IntPtr.Zero)
+                WTSFreeMemory(buffer);
+        }
+    }
+
+    private const uint LOGON32_LOGON_INTERACTIVE = 2;
+    private const uint LOGON32_LOGON_NETWORK = 3;
+    private const uint LOGON32_PROVIDER_DEFAULT = 0;
+
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool LogonUserW(
+        string lpszUsername,
+        string? lpszDomain,
+        string lpszPassword,
+        uint dwLogonType,
+        uint dwLogonProvider,
+        out IntPtr phToken
+    );
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    /// <summary>
+    /// Verifies a Windows account password locally via LogonUserW without storing or logging it.
+    /// </summary>
+    internal static bool VerifyLocalUserPassword(string username, string? domain, string password, out int win32Error)
+    {
+        win32Error = 0;
+        if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(password))
+        {
+            win32Error = 87; // ERROR_INVALID_PARAMETER
+            return false;
+        }
+        IntPtr token = IntPtr.Zero;
+        try
+        {
+            string? effectiveDomain = string.IsNullOrWhiteSpace(domain) ? "." : domain;
+            bool ok = LogonUserW(username, effectiveDomain, password, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, out token);
+            if (!ok)
+            {
+                win32Error = Marshal.GetLastWin32Error();
+                // Fallback to network logon for some Microsoft Account / domain configurations.
+                ok = LogonUserW(username, effectiveDomain, password, LOGON32_LOGON_NETWORK, LOGON32_PROVIDER_DEFAULT, out token);
+                if (ok) win32Error = 0;
+            }
+            return ok;
+        }
+        catch
+        {
+            win32Error = -1;
+            return false;
+        }
+        finally
+        {
+            if (token != IntPtr.Zero)
+                CloseHandle(token);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct DATA_BLOB
+    {
+        public int cbData;
+        public IntPtr pbData;
+    }
+
+    [DllImport("crypt32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    internal static extern bool CryptProtectData(
+        ref DATA_BLOB pDataIn,
+        string? szDataDescr,
+        ref DATA_BLOB pOptionalEntropy,
+        IntPtr pvReserved,
+        IntPtr pPromptStruct,
+        uint dwFlags,
+        out DATA_BLOB pDataOut
+    );
+
+    [DllImport("crypt32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    internal static extern bool CryptUnprotectData(
+        ref DATA_BLOB pDataIn,
+        IntPtr ppszDataDescr,
+        ref DATA_BLOB pOptionalEntropy,
+        IntPtr pvReserved,
+        IntPtr pPromptStruct,
+        uint dwFlags,
+        out DATA_BLOB pDataOut
+    );
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    internal static extern IntPtr LocalFree(IntPtr hMem);
 
     /// <summary>
     /// Attaches the calling worker thread (which must own no windows or hooks) to the currently active

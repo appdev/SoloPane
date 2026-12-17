@@ -14,9 +14,12 @@ use crate::protocol::{pb, VideoFrame};
 
 const CAPACITY: usize = 12;
 const KEYFRAME_RESERVE: usize = 4;
-// About six frames at 30 Hz. Measure local queue residence, not capture PTS
-// (which can reset when an encoder is recreated) or the network's base RTT.
+// About six frames at 30 Hz on relay; tightened to 100 ms on direct paths so
+// congestion sheds stale P-frames earlier without hurting high-RTT relays.
+// Measure local queue residence, not capture PTS (which can reset when an
+// encoder is recreated) or the network's base RTT.
 const WAN_MAX_WAIT: Duration = Duration::from_millis(200);
+const WAN_DIRECT_MAX_WAIT: Duration = Duration::from_millis(100);
 const HINT_INTERVAL: Duration = Duration::from_millis(1500);
 
 // QUIC may accept hundreds of KiB before the application sees backpressure.
@@ -71,7 +74,7 @@ impl RelayPressure {
 pub(super) struct Pending {
     pub frame: VideoFrame,
     pub reset_stream: bool,
-    queued_at: Instant,
+    pub(super) queued_at: Instant,
     adaptive: bool,
 }
 
@@ -196,12 +199,16 @@ impl State {
                 return false;
             }
             // A slow initial IDR alone is not evidence of a P-frame backlog.
+            let max_wait = match self.path {
+                Some(LinkMode::WanDirect) => WAN_DIRECT_MAX_WAIT,
+                _ => WAN_MAX_WAIT,
+            };
             if realtime
                 && managed_wan
                 && self.frames.iter().any(|p| {
                     p.frame.window_id == id
                         && !p.frame.is_keyframe()
-                        && now.saturating_duration_since(p.queued_at) >= WAN_MAX_WAIT
+                        && now.saturating_duration_since(p.queued_at) >= max_wait
                 })
             {
                 return false;
@@ -1233,6 +1240,25 @@ mod tests {
         assert!(q.push(&frame(1, 3, false), later, true, true));
         assert!(!q.push(&frame(2, 4, false), later, true, true));
         assert!(q.push(&frame(2, 5, false), later, true, false));
+    }
+
+    #[test]
+    fn wan_direct_tightens_local_queue_wait_while_relay_keeps_200ms() {
+        let now = Instant::now();
+        let at_direct_limit = now + WAN_DIRECT_MAX_WAIT;
+
+        // Direct path drops stale P-frames at 100 ms.
+        let mut direct_q = State::default();
+        direct_q.select(VideoPath::Direct { rtt_ms: 25, sent_bytes: 0 });
+        assert!(direct_q.push(&frame(1, 1, false), now, true, true));
+        assert!(!direct_q.push(&frame(1, 2, false), at_direct_limit, true, true));
+
+        // Relay path still allows up to 200 ms.
+        let mut relay_q = State::default();
+        relay_q.select(VideoPath::Relay(80));
+        assert!(relay_q.push(&frame(1, 1, false), now, true, true));
+        assert!(relay_q.push(&frame(1, 2, false), at_direct_limit, true, true));
+        assert!(!relay_q.push(&frame(1, 3, false), now + WAN_MAX_WAIT, true, true));
     }
 
     #[tokio::test]

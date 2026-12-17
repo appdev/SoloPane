@@ -1,5 +1,6 @@
 using System.IO;
 using System.Windows.Threading;
+using Microsoft.Win32;
 
 namespace OpenUU.Host;
 
@@ -14,6 +15,10 @@ public sealed class MultiWindowCaptureManager : IDisposable
 {
     public const string FullDesktopBundleId = "__openuu_full_desktop__";
     public const uint FullDesktopWindowId = 0x7FFF_FF00;
+    public const int MaxFullDesktopDisplays = 16;
+
+    public static bool IsFullDesktopDisplaySelector(uint windowId) =>
+        windowId == 0 || (windowId >= FullDesktopWindowId && windowId < FullDesktopWindowId + (uint)MaxFullDesktopDisplays);
 
     private sealed class SuppressedWindowState
     {
@@ -39,6 +44,11 @@ public sealed class MultiWindowCaptureManager : IDisposable
 
     private bool _isSharingFullDesktop;
     private (int W, int H) _fullDesktopLogicalSize = (1920, 1080);
+    private string _selectedMonitorDeviceName = "";
+    private uint _selectedDisplaySelector = FullDesktopWindowId;
+    private string _selectedDisplayTitle = "";
+    private CancellationTokenSource? _displayChangeDebounceCts;
+    private bool _displayEventsSubscribed;
     private DispatcherTimer? _pollTimer;
     private CancellationTokenSource? _fastSyncCts;
     private ulong _interactionSeq;
@@ -64,6 +74,72 @@ public sealed class MultiWindowCaptureManager : IDisposable
     public Action<IReadOnlyList<WindowTopologyItem>>? OnTopologyChanged { get; set; }
     public Action<string>? OnStatus { get; set; }
     public Action? OnSecureDesktopBlocked { get; set; }
+    public Action<Win32Interop.HostMonitorInfo?>? OnFullDesktopMonitorChanged { get; set; }
+    public Action? OnDisplaysTopologyChanged { get; set; }
+
+    public MultiWindowCaptureManager()
+    {
+        try
+        {
+            SystemEvents.DisplaySettingsChanged += HandleDisplaySettingsChanged;
+            _displayEventsSubscribed = true;
+        }
+        catch
+        {
+        }
+    }
+
+    private void HandleDisplaySettingsChanged(object? sender, EventArgs e)
+    {
+        _displayChangeDebounceCts?.Cancel();
+        var cts = new CancellationTokenSource();
+        _displayChangeDebounceCts = cts;
+        var token = cts.Token;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(350, token);
+                if (token.IsCancellationRequested) return;
+                void apply()
+                {
+                    var monitors = Win32Interop.EnumeratePhysicalMonitors(FullDesktopWindowId, MaxFullDesktopDisplays);
+                    OnDisplaysTopologyChanged?.Invoke();
+                    if (!_isSharingFullDesktop) return;
+
+                    var matched = !string.IsNullOrEmpty(_selectedMonitorDeviceName)
+                        ? monitors.FirstOrDefault(m => string.Equals(m.DeviceName, _selectedMonitorDeviceName, StringComparison.OrdinalIgnoreCase))
+                        : monitors.FirstOrDefault();
+
+                    if (matched == null)
+                    {
+                        OpenUULogger.Shared.Warn("CAPTURE", $"selected full_desktop monitor '{_selectedMonitorDeviceName}' disconnected; falling back to primary monitor");
+                        _selectedMonitorDeviceName = "";
+                        _selectedDisplaySelector = FullDesktopWindowId;
+                        _selectedDisplayTitle = "";
+                        StartFullDesktopSharing(FullDesktopWindowId);
+                    }
+                    else
+                    {
+                        _selectedDisplaySelector = matched.SelectorWindowId;
+                        _selectedDisplayTitle = monitors.Count > 1 ? matched.DisplayTitle : "";
+                        OnFullDesktopMonitorChanged?.Invoke(matched);
+                        PublishTopology(_lastTrackedWindows, force: true);
+                    }
+                }
+                if (UiDispatcher != null && !UiDispatcher.HasShutdownStarted)
+                    _ = UiDispatcher.BeginInvoke(apply);
+                else
+                    apply();
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch
+            {
+            }
+        }, token);
+    }
 
     public int ActiveStreamCount => _engines.Count;
 
@@ -200,13 +276,13 @@ public sealed class MultiWindowCaptureManager : IDisposable
             eng.HandleCongestion();
     }
 
-    public void AddSharedApp(string appId)
+    public void AddSharedApp(string appId, uint windowId = 0)
     {
         if (string.IsNullOrWhiteSpace(appId)) return;
         Interlocked.Increment(ref _mobileSessionOrderSeq);
         if (appId == FullDesktopBundleId)
         {
-            StartFullDesktopSharing();
+            StartFullDesktopSharing(windowId);
             return;
         }
 
@@ -268,6 +344,11 @@ public sealed class MultiWindowCaptureManager : IDisposable
 
     public void FocusAndShareSpecificWindow(string appId, uint windowId)
     {
+        if (string.Equals(appId, FullDesktopBundleId, StringComparison.OrdinalIgnoreCase))
+        {
+            AddSharedApp(appId, windowId);
+            return;
+        }
         if (windowId != 0)
             _suppressedWindows.Remove(windowId);
         AddSharedApp(appId);
@@ -288,10 +369,45 @@ public sealed class MultiWindowCaptureManager : IDisposable
 
     public void SyncNow() => SyncAppWindows(forcePublish: true);
 
-    private void StartFullDesktopSharing()
+    private (Win32Interop.HostMonitorInfo? Monitor, int TotalMonitors) ResolveTargetMonitor(uint? displaySelector)
+    {
+        var monitors = Win32Interop.EnumeratePhysicalMonitors(FullDesktopWindowId, MaxFullDesktopDisplays);
+        if (monitors.Count == 0) return (null, 0);
+
+        if (displaySelector.HasValue)
+        {
+            uint sel = displaySelector.Value;
+            if (sel == 0 || sel == FullDesktopWindowId)
+                return (monitors[0], monitors.Count);
+            if (sel > FullDesktopWindowId && sel < FullDesktopWindowId + (uint)MaxFullDesktopDisplays)
+            {
+                int idx = (int)(sel - FullDesktopWindowId);
+                if (idx < monitors.Count)
+                    return (monitors[idx], monitors.Count);
+                return (monitors[0], monitors.Count);
+            }
+        }
+
+        if (!string.IsNullOrEmpty(_selectedMonitorDeviceName))
+        {
+            var matched = monitors.FirstOrDefault(m =>
+                string.Equals(m.DeviceName, _selectedMonitorDeviceName, StringComparison.OrdinalIgnoreCase));
+            if (matched != null)
+                return (matched, monitors.Count);
+        }
+
+        return (monitors[0], monitors.Count);
+    }
+
+    private void StartFullDesktopSharing(uint? displaySelector = null)
     {
         if (_engines.Remove(FullDesktopWindowId, out var old))
             old.Dispose();
+
+        // Secure desktop (Winlogon / UAC) stays pinned to the primary monitor.
+        bool onSecureDesktop = Win32Interop.GetInputDesktopState(out _) != 0;
+        var resolved = onSecureDesktop ? (Monitor: (Win32Interop.HostMonitorInfo?)null, TotalMonitors: 1) : ResolveTargetMonitor(displaySelector);
+        var targetMonitor = resolved.Monitor;
 
         var eng = new ScreenCaptureEngine
         {
@@ -308,7 +424,12 @@ public sealed class MultiWindowCaptureManager : IDisposable
                 OnStatus?.Invoke(L10n.T("host.secure_desktop_blocked"));
             }
         };
-        _fullDesktopLogicalSize = eng.StartDesktopCapture(FullDesktopWindowId, _targetFps);
+        _fullDesktopLogicalSize = eng.StartDesktopCapture(FullDesktopWindowId, _targetFps, targetMonitor);
+        _selectedMonitorDeviceName = targetMonitor?.DeviceName ?? "";
+        _selectedDisplaySelector = targetMonitor?.SelectorWindowId ?? FullDesktopWindowId;
+        _selectedDisplayTitle = (targetMonitor != null && resolved.TotalMonitors > 1) ? targetMonitor.DisplayTitle : "";
+        OnFullDesktopMonitorChanged?.Invoke(targetMonitor);
+
         _isSharingFullDesktop = true;
         _engines[FullDesktopWindowId] = eng;
         if (_mobileActiveWindowId.HasValue)
@@ -317,7 +438,7 @@ public sealed class MultiWindowCaptureManager : IDisposable
             ApplyMobileWindowPauseState();
         }
         PublishTopology(_lastTrackedWindows, force: true);
-        OpenUULogger.Shared.Info("CAPTURE", $"started full_desktop res={_fullDesktopLogicalSize.W}x{_fullDesktopLogicalSize.H} fps={_targetFps}");
+        OpenUULogger.Shared.Info("CAPTURE", $"started full_desktop monitor='{_selectedMonitorDeviceName}' selector=0x{_selectedDisplaySelector:X} res={_fullDesktopLogicalSize.W}x{_fullDesktopLogicalSize.H} fps={_targetFps}");
         OnStatus?.Invoke(L10n.F("host.cap_start_desktop", _fullDesktopLogicalSize.W, _fullDesktopLogicalSize.H));
     }
 
@@ -456,7 +577,17 @@ public sealed class MultiWindowCaptureManager : IDisposable
         _lastTopology.Clear();
     }
 
-    public void Dispose() => StopAll();
+    public void Dispose()
+    {
+        _displayChangeDebounceCts?.Cancel();
+        _displayChangeDebounceCts = null;
+        if (_displayEventsSubscribed)
+        {
+            _displayEventsSubscribed = false;
+            try { SystemEvents.DisplaySettingsChanged -= HandleDisplaySettingsChanged; } catch { }
+        }
+        StopAll();
+    }
 
     private void EnsurePolling()
     {
@@ -691,6 +822,8 @@ public sealed class MultiWindowCaptureManager : IDisposable
 
         if (_isSharingFullDesktop)
         {
+            string baseTitle = L10n.F("host.cap_desktop_title", Environment.MachineName);
+            string fullTitle = string.IsNullOrEmpty(_selectedDisplayTitle) ? baseTitle : $"{baseTitle} · {_selectedDisplayTitle}";
             items.Add(new WindowTopologyItem
             {
                 WindowId = FullDesktopWindowId,
@@ -700,7 +833,7 @@ public sealed class MultiWindowCaptureManager : IDisposable
                 RelY = 0,
                 Width = _fullDesktopLogicalSize.W,
                 Height = _fullDesktopLogicalSize.H,
-                Title = L10n.F("host.cap_desktop_title", Environment.MachineName),
+                Title = fullTitle,
                 IconPngB64 = null
             });
         }

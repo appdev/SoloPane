@@ -32,6 +32,16 @@ pub trait HostUiController: Send + Sync {
     fn set_enabled(&self, enabled: bool) -> Result<(), String>;
     fn regenerate_pin(&self, strong: bool) -> String;
     fn set_stream_tuning(&self, target_fps: u32, dynamic_res: bool);
+    fn set_lock_on_disconnect(&self, enabled: bool);
+    fn set_auto_unlock_prefs(
+        &self,
+        enabled: bool,
+        method: crate::models::AutoUnlockMethod,
+        relock: bool,
+    );
+    fn save_unlock_secret(&self, password: &str) -> Result<(), String>;
+    fn clear_unlock_secret(&self);
+    fn has_unlock_secret(&self) -> bool;
 }
 
 pub struct MainWindow {
@@ -666,6 +676,12 @@ impl MainWindow {
         ));
         clip_chk.set_active(self.prefs.borrow().clipboard_sync);
 
+        let lock_chk = gtk4::CheckButton::with_label(tr(
+            "断开远程连接后自动锁屏（被控端）",
+            "Auto-lock host screen when remote session disconnects",
+        ));
+        lock_chk.set_active(self.prefs.borrow().lock_screen_on_disconnect);
+
         {
             let prefs = self.prefs.clone();
             let hc = self.host_ctrl.clone();
@@ -706,6 +722,16 @@ impl MainWindow {
                 prefs.borrow().save();
             });
         }
+        {
+            let prefs = self.prefs.clone();
+            let hc = self.host_ctrl.clone();
+            lock_chk.connect_toggled(move |chk| {
+                let active = chk.is_active();
+                prefs.borrow_mut().lock_screen_on_disconnect = active;
+                prefs.borrow().save();
+                hc.set_lock_on_disconnect(active);
+            });
+        }
 
         let kb_mode_dd = gtk4::DropDown::from_strings(&[
             tr(
@@ -743,6 +769,146 @@ impl MainWindow {
         pref_grid.attach(&dyn_res_chk, 0, 3, 2, 1);
         pref_grid.attach(&mac_cmd_chk, 0, 4, 2, 1);
         pref_grid.attach(&clip_chk, 0, 5, 2, 1);
+        pref_grid.attach(&lock_chk, 0, 6, 2, 1);
+
+        // Lock-Screen Auto-Unlock (Host-Only)
+        let auto_unlock_chk = gtk4::CheckButton::with_label(tr(
+            "启用锁屏自动解锁（仅信任的老设备打开远程应用时触发）",
+            "Enable Lock-Screen Auto-Unlock (previously trusted peers only)",
+        ));
+        auto_unlock_chk.set_active(self.prefs.borrow().auto_unlock_enabled);
+
+        let relock_auto_chk = gtk4::CheckButton::with_label(tr(
+            "由自动解锁打开的会话，断开后重新锁屏",
+            "Re-lock screen on disconnect after auto-unlock",
+        ));
+        relock_auto_chk.set_active(self.prefs.borrow().relock_after_auto_unlock);
+
+        let unlock_method_dd = gtk4::DropDown::from_strings(&[
+            tr("systemd-logind 解锁（推荐，无需存密码）", "systemd-logind (Recommended, no password stored)"),
+            tr("键盘注入密码（Secret Service 存储）", "Keyboard Injection (Secret Service)"),
+        ]);
+        unlock_method_dd.set_selected(match self.prefs.borrow().auto_unlock_method {
+            crate::models::AutoUnlockMethod::Logind => 0,
+            crate::models::AutoUnlockMethod::KeyInject => 1,
+        });
+
+        let secret_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let secret_entry = gtk4::PasswordEntry::new();
+        secret_entry.set_hexpand(true);
+        secret_entry.set_placeholder_text(Some(tr("输入本机登录密码", "Enter login password")));
+        let save_secret_btn = gtk4::Button::with_label(tr("验证并保存", "Verify & Save"));
+        let clear_secret_btn = gtk4::Button::with_label(tr("清除凭据", "Clear"));
+        clear_secret_btn.add_css_class("destructive-action");
+        secret_row.append(&secret_entry);
+        secret_row.append(&save_secret_btn);
+        secret_row.append(&clear_secret_btn);
+        secret_row.set_visible(
+            self.prefs.borrow().auto_unlock_method == crate::models::AutoUnlockMethod::KeyInject,
+        );
+
+        let unlock_status_lbl = gtk4::Label::new(Some(if self.host_ctrl.has_unlock_secret() {
+            tr("已保存凭据 ✓", "Credential saved ✓")
+        } else {
+            ""
+        }));
+        unlock_status_lbl.set_xalign(0.0);
+        unlock_status_lbl.add_css_class("dim-label");
+
+        {
+            let prefs = self.prefs.clone();
+            let hc = self.host_ctrl.clone();
+            let relock = relock_auto_chk.clone();
+            let method_dd = unlock_method_dd.clone();
+            auto_unlock_chk.connect_toggled(move |chk| {
+                let enabled = chk.is_active();
+                let method = if method_dd.selected() == 1 {
+                    crate::models::AutoUnlockMethod::KeyInject
+                } else {
+                    crate::models::AutoUnlockMethod::Logind
+                };
+                prefs.borrow_mut().auto_unlock_enabled = enabled;
+                prefs.borrow().save();
+                hc.set_auto_unlock_prefs(enabled, method, relock.is_active());
+            });
+        }
+        {
+            let prefs = self.prefs.clone();
+            let hc = self.host_ctrl.clone();
+            let enabled_chk = auto_unlock_chk.clone();
+            let method_dd = unlock_method_dd.clone();
+            relock_auto_chk.connect_toggled(move |chk| {
+                let relock = chk.is_active();
+                let method = if method_dd.selected() == 1 {
+                    crate::models::AutoUnlockMethod::KeyInject
+                } else {
+                    crate::models::AutoUnlockMethod::Logind
+                };
+                prefs.borrow_mut().relock_after_auto_unlock = relock;
+                prefs.borrow().save();
+                hc.set_auto_unlock_prefs(enabled_chk.is_active(), method, relock);
+            });
+        }
+        {
+            let prefs = self.prefs.clone();
+            let hc = self.host_ctrl.clone();
+            let enabled_chk = auto_unlock_chk.clone();
+            let relock = relock_auto_chk.clone();
+            let srow = secret_row.clone();
+            unlock_method_dd.connect_selected_notify(move |dd| {
+                let method = if dd.selected() == 1 {
+                    crate::models::AutoUnlockMethod::KeyInject
+                } else {
+                    crate::models::AutoUnlockMethod::Logind
+                };
+                srow.set_visible(method == crate::models::AutoUnlockMethod::KeyInject);
+                prefs.borrow_mut().auto_unlock_method = method;
+                prefs.borrow().save();
+                hc.set_auto_unlock_prefs(enabled_chk.is_active(), method, relock.is_active());
+            });
+        }
+        {
+            let hc = self.host_ctrl.clone();
+            let entry = secret_entry.clone();
+            let st_lbl = unlock_status_lbl.clone();
+            save_secret_btn.connect_clicked(move |_| {
+                let raw = entry.text().to_string();
+                entry.set_text("");
+                match hc.save_unlock_secret(&raw) {
+                    Ok(()) => st_lbl.set_text(tr("凭据验证并保存成功 ✓", "Credential verified & saved ✓")),
+                    Err(e) => st_lbl.set_text(&format!(
+                        "{}: {e}",
+                        tr("校验或保存失败", "Verification/save failed")
+                    )),
+                }
+            });
+        }
+        {
+            let hc = self.host_ctrl.clone();
+            let prefs = self.prefs.clone();
+            let enabled_chk = auto_unlock_chk.clone();
+            let st_lbl = unlock_status_lbl.clone();
+            clear_secret_btn.connect_clicked(move |_| {
+                hc.clear_unlock_secret();
+                enabled_chk.set_active(false);
+                prefs.borrow_mut().auto_unlock_enabled = false;
+                prefs.borrow().save();
+                st_lbl.set_text(tr("已清除保存的凭据", "Stored credential cleared"));
+            });
+        }
+
+        pref_grid.attach(&auto_unlock_chk, 0, 7, 2, 1);
+        pref_grid.attach(&relock_auto_chk, 0, 8, 2, 1);
+        pref_grid.attach(
+            &gtk4::Label::new(Some(tr("自动解锁方式:", "Unlock Method:"))),
+            0,
+            9,
+            1,
+            1,
+        );
+        pref_grid.attach(&unlock_method_dd, 1, 9, 1, 1);
+        pref_grid.attach(&secret_row, 0, 10, 2, 1);
+        pref_grid.attach(&unlock_status_lbl, 0, 11, 2, 1);
         pref_frame.set_child(Some(&pref_grid));
 
         // WAN Server Configuration
@@ -768,6 +934,12 @@ impl MainWindow {
         ));
         fallback_chk.set_active(wan_snap.enable_public_fallback);
 
+        let cross_subnet_chk = gtk4::CheckButton::with_label(tr(
+            "允许跨子网私网直连探测（多 VLAN / Site-to-Site 组网）",
+            "Allow cross-subnet private IP direct probing (multi-VLAN / Site-to-Site VPN)",
+        ));
+        cross_subnet_chk.set_active(wan_snap.allow_cross_subnet_lan);
+
         let save_wan_btn = gtk4::Button::with_label(tr("保存网络配置", "Save WAN Config"));
         let wan_status = gtk4::Label::new(None);
         wan_status.set_xalign(0.0);
@@ -778,15 +950,20 @@ impl MainWindow {
             let ce = coord_entry.clone();
             let re = relay_entry.clone();
             let fc = fallback_chk.clone();
+            let csc = cross_subnet_chk.clone();
             let ws = wan_status.clone();
             let tok = wan_snap.relay_auth_token.clone();
+            let allow_insecure = wan_snap.allow_insecure_tls;
+            let allow_direct_iface = wan_snap.allow_direct_interface;
             save_wan_btn.connect_clicked(move |_| {
                 let model = WanConfigModel {
                     coord_url: ce.text().trim().to_string(),
                     relay_url: re.text().trim().to_string(),
                     relay_auth_token: tok.clone(),
                     enable_public_fallback: fc.is_active(),
-                    allow_insecure_tls: false,
+                    allow_insecure_tls: allow_insecure,
+                    allow_direct_interface: allow_direct_iface,
+                    allow_cross_subnet_lan: csc.is_active(),
                 };
                 match core.set_wan_config(&model) {
                     Ok(()) => ws.set_text(tr("网络配置已保存并生效。", "WAN config saved.")),
@@ -798,6 +975,7 @@ impl MainWindow {
         wan_box.append(&coord_entry);
         wan_box.append(&relay_entry);
         wan_box.append(&fallback_chk);
+        wan_box.append(&cross_subnet_chk);
         wan_box.append(&save_wan_btn);
         wan_box.append(&wan_status);
         wan_frame.set_child(Some(&wan_box));

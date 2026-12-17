@@ -7,11 +7,11 @@
   <meta name="theme-color" content="#0e0e10" />
   <meta name="color-scheme" content="dark" />
   <meta name="description" content="OpenUU Web Client — zero-install browser remote control with WebRTC P2P direct upgrade, WebCodecs hardware decoding, and independent pop-out windows." />
-  <link rel="manifest" href="./manifest.webmanifest?v=0.12.1" />
+  <link rel="manifest" href="./manifest.webmanifest?v=0.13.0" />
   <link rel="icon" href="/favicon.ico" sizes="48x48" />
   <link rel="icon" type="image/png" sizes="64x64" href="/favicon.png" />
   <link rel="apple-touch-icon" sizes="192x192" href="/assets/logo-192.png" />
-  <link rel="stylesheet" href="./styles.css?v=0.12.1" />
+  <link rel="stylesheet" href="./styles.css?v=0.13.0" />
 </head>
 <body>
   <!-- ======================================================================
@@ -24,7 +24,7 @@
         <span>OpenUU Web</span>
       </a>
       <span class="ver-badge-group">
-        <span class="ver-num">v0.12.1</span>
+        <span class="ver-num">v0.13.0</span>
         <span class="beta-tag">BETA</span>
       </span>
     </div>
@@ -298,6 +298,8 @@
           <button type="button" class="keycap" data-shortcut="cmd_tab">⌘Tab</button>
           <button type="button" class="keycap" data-shortcut="cmd_space">⌘Space</button>
           <button type="button" class="keycap" data-shortcut="esc">Esc</button>
+          <button type="button" class="keycap" data-shortcut="type_clipboard" data-i18n="typeClipboard">键入剪贴板</button>
+          <button type="button" id="btn-enhance" class="keycap" data-shortcut="toggle_enhance" data-i18n="enhanceOff">锐化: 关</button>
         </div>
         <div class="shortcut-group">
           <button type="button" id="btn-focus-ime" class="btn btn-ghost btn-xs ime-btn">
@@ -344,6 +346,6 @@
 
   <div id="toast-container" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=0.12.1"></script>
+  <script type="module" src="./app.js?v=0.13.0"></script>
 </body>
 </html>

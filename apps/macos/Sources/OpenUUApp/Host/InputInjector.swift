@@ -10,6 +10,7 @@ final class InputInjector: @unchecked Sendable {
     private var targetPID: pid_t = 0
     private var fallbackFrame: CGRect = .zero
     private var virtualDisplayID: CGDirectDisplayID = 0
+    private var fullDesktopDisplayID: CGDirectDisplayID = 0
     private var mobileOnlyVirtualDisplay: Bool = false
     private var mobileTargetWindowID: CGWindowID = 0
     private var scrollRemainderX: Double = 0
@@ -32,6 +33,10 @@ final class InputInjector: @unchecked Sendable {
     private var suppressedCmdWKeyUpWindowID: CGWindowID = 0
     private var lastHoverTime: CFAbsoluteTime = 0
     private var lastCursorKind: String = ""
+    private let clipboardCommitLock = NSLock()
+    private let pendingClipboardGroup = DispatchGroup()
+    private var pendingClipboardCount: Int = 0
+    private var lastClipboardCommittedAt: CFAbsoluteTime = 0
     var silentMode: Bool = true
     var hoverCursorSync: Bool = true
     var onDebugLog: ((String) -> Void)?
@@ -42,6 +47,52 @@ final class InputInjector: @unchecked Sendable {
     var onWindowLeftClickReleased: ((_ windowID: UInt32, _ relX: CGFloat, _ relY: CGFloat, _ winSize: CGSize) -> Void)?
     var onDragOutFilesDetected: (([URL]) -> Void)?
     var onUserInputActivity: (() -> Void)?
+
+    private let clipboardFileCondition = NSCondition()
+    private var inFlightClipboardBlobIDs: Set<String> = []
+
+    /// Called synchronously on the control-event thread when a clipboard file transfer (`window_id == 0`) begins.
+    func noteClipboardFileTransferStarted(blobID: String) {
+        let key = blobID.isEmpty ? "__anon__" : blobID
+        clipboardFileCondition.lock()
+        inFlightClipboardBlobIDs.insert(key)
+        clipboardFileCondition.unlock()
+    }
+
+    /// Called after the received clipboard file has been applied to `NSPasteboard.general` (or failed/cancelled).
+    func noteClipboardFileTransferFinished(blobID: String?) {
+        clipboardFileCondition.lock()
+        if let blobID, !blobID.isEmpty {
+            inFlightClipboardBlobIDs.remove(blobID)
+        } else {
+            inFlightClipboardBlobIDs.removeAll()
+        }
+        if inFlightClipboardBlobIDs.isEmpty {
+            clipboardFileCondition.broadcast()
+        }
+        clipboardFileCondition.unlock()
+    }
+
+    func clearInFlightClipboardFileTransfers() {
+        clipboardFileCondition.lock()
+        inFlightClipboardBlobIDs.removeAll()
+        clipboardFileCondition.broadcast()
+        clipboardFileCondition.unlock()
+    }
+
+    private func waitForInFlightClipboardFilesIfNeeded(timeout: TimeInterval = 1.5) {
+        // Give a just-sent pre-paste ClipboardSync or Blob stream header 25ms to arrive & register.
+        usleep(25_000)
+        clipboardFileCondition.lock()
+        defer { clipboardFileCondition.unlock() }
+        guard !inFlightClipboardBlobIDs.isEmpty else { return }
+        let deadline = Date().addingTimeInterval(timeout)
+        while !inFlightClipboardBlobIDs.isEmpty {
+            if !clipboardFileCondition.wait(until: deadline) {
+                break
+            }
+        }
+    }
 
     static func hasAccessibilityPermission(prompt: Bool = false) -> Bool {
         if prompt {
@@ -54,6 +105,12 @@ final class InputInjector: @unchecked Sendable {
     func setVirtualDisplayID(_ displayID: CGDirectDisplayID) {
         injectQueue.async { [weak self] in
             self?.virtualDisplayID = displayID
+        }
+    }
+
+    func setFullDesktopDisplayID(_ displayID: CGDirectDisplayID) {
+        injectQueue.async { [weak self] in
+            self?.fullDesktopDisplayID = displayID
         }
     }
 
@@ -180,6 +237,68 @@ final class InputInjector: @unchecked Sendable {
         }
         pendingCursorRestore = item
         injectQueue.asyncAfter(deadline: .now() + .milliseconds(delayMs), execute: item)
+    }
+
+    final class ClipboardCommitToken: @unchecked Sendable {
+        private let onComplete: () -> Void
+        private let lock = NSLock()
+        private var completed = false
+
+        init(_ onComplete: @escaping () -> Void) {
+            self.onComplete = onComplete
+        }
+
+        func complete() {
+            lock.lock()
+            let shouldRun = !completed
+            completed = true
+            lock.unlock()
+            if shouldRun {
+                onComplete()
+            }
+        }
+    }
+
+    /// Registers an incoming `clipboard_sync` write before its main-actor task runs so any immediately
+    /// following paste shortcut (`⌘V`) on `injectQueue` waits deterministically for `NSPasteboard` commit.
+    func beginPendingClipboardCommit() -> ClipboardCommitToken {
+        clipboardCommitLock.lock()
+        pendingClipboardCount += 1
+        pendingClipboardGroup.enter()
+        clipboardCommitLock.unlock()
+        return ClipboardCommitToken { [weak self] in
+            guard let self else { return }
+            self.clipboardCommitLock.lock()
+            self.pendingClipboardCount = max(0, self.pendingClipboardCount - 1)
+            self.lastClipboardCommittedAt = CFAbsoluteTimeGetCurrent()
+            self.pendingClipboardGroup.leave()
+            self.clipboardCommitLock.unlock()
+        }
+    }
+
+    func awaitPendingClipboardCommits(timeoutMs: Int = 250) {
+        clipboardCommitLock.lock()
+        let hasPending = pendingClipboardCount > 0
+        clipboardCommitLock.unlock()
+
+        if hasPending {
+            _ = pendingClipboardGroup.wait(timeout: .now() + .milliseconds(timeoutMs))
+        }
+
+        clipboardCommitLock.lock()
+        let committedAt = lastClipboardCommittedAt
+        clipboardCommitLock.unlock()
+
+        if committedAt > 0 {
+            let elapsed = CFAbsoluteTimeGetCurrent() - committedAt
+            // Give macOS `pboard` daemon ~8ms after `NSPasteboard` write so target app reads the new generation.
+            if elapsed >= 0 && elapsed < 0.008 {
+                let remainUS = useconds_t(((0.008 - elapsed) * 1_000_000).rounded())
+                if remainUS > 0 {
+                    usleep(remainUS)
+                }
+            }
+        }
     }
 
     func handleControlEvent(_ msg: ControlEventMessage) {
@@ -427,16 +546,23 @@ final class InputInjector: @unchecked Sendable {
                 return
             }
 
-            // Give a just-arrived pre-paste ClipboardSync 15ms to commit to NSPasteboard on main thread.
+            // Wait deterministically for any in-flight `clipboard_sync` commit and clipboard file transfer before injecting `⌘V`.
             if isDown && keyCode == 9 /* V */ && flags.contains(.maskCommand) {
-                usleep(15_000)
+                awaitPendingClipboardCommits(timeoutMs: 1500)
+                waitForInFlightClipboardFilesIfNeeded()
+                awaitPendingClipboardCommits(timeoutMs: 1500)
             }
             let isSystemGlobalShortcut =
                 (flags.contains(.maskCommand) && (keyCode == 49 /* Space */ || keyCode == 48 /* Tab */)) ||
                 (flags.contains(.maskControl) && (keyCode == 123 || keyCode == 124 || keyCode == 125 || keyCode == 126)) ||
                 (flags.contains(.maskCommand) && flags.contains(.maskShift) && (keyCode == 20 || keyCode == 21 || keyCode == 23))
+            // Native macOS AppKit menu-bar shortcuts (`⌘C`, `⌘V`, `⌘X`, `⌘A`, `⌘Z`, `⌘F`, etc.) are
+            // ignored when delivered via `postToPid` to an inactive app. Route Command shortcuts through
+            // foreground activation + `.cghidEventTap` just like `⌘W` so copy/paste/undo always fire.
+            let isCommandShortcut = flags.contains(.maskCommand)
             let requiresHIDTap =
                 isSystemGlobalShortcut ||
+                isCommandShortcut ||
                 (keyCode == 53 && (isRemoteMouseButtonDown || targetAppHasOpenFloatingPopover()))
             let useHIDTap = !silentMode || requiresHIDTap
             if !useHIDTap {
@@ -448,9 +574,9 @@ final class InputInjector: @unchecked Sendable {
                         windowLayer: resolved.layer
                     )
                 }
-            } else if !isRemoteMouseButtonDown && !isSystemGlobalShortcut {
+            } else if isDown && !isRepeat && !isRemoteMouseButtonDown && !isSystemGlobalShortcut {
                 let changed = bringTargetWindowToFront(windowID: effectiveWinID, rawFrame: resolved.frame, windowLayer: resolved.layer, clickPoint: nil)
-                if changed && isDown {
+                if changed {
                     usleep(35_000)
                 }
             }
@@ -491,9 +617,18 @@ final class InputInjector: @unchecked Sendable {
         }
     }
 
-    /// Direct full-screen desktop input injection (mouse, scroll, keyboard, Unicode IME) onto the Host main display.
+    /// Direct full-screen desktop input injection (mouse, scroll, keyboard, Unicode IME) onto the selected Host display.
     private func processFullDesktopControlEvent(_ msg: ControlEventMessage) {
-        let mainBounds = CGDisplayBounds(CGMainDisplayID())
+        let targetDisplayID: CGDirectDisplayID = {
+            if fullDesktopDisplayID != 0 {
+                let b = CGDisplayBounds(fullDesktopDisplayID)
+                if b.width > 0 && b.height > 0 {
+                    return fullDesktopDisplayID
+                }
+            }
+            return CGMainDisplayID()
+        }()
+        let mainBounds = CGDisplayBounds(targetDisplayID)
         let flags = cgFlags(from: msg.modifiers ?? 0)
 
         switch msg.type {
@@ -547,6 +682,11 @@ final class InputInjector: @unchecked Sendable {
                     }
                 }
             }
+            if type == 0 || type == 1 {
+                if let curPos = CGEvent(source: nil)?.location, !mainBounds.contains(curPos) {
+                    CGWarpMouseCursorPosition(point)
+                }
+            }
             if type == 1 && !flags.isEmpty {
                 transitionInjectedModifiers(to: flags, useHIDTap: true, pid: 0)
             }
@@ -584,7 +724,7 @@ final class InputInjector: @unchecked Sendable {
             let isDown = msg.is_down ?? true
             let isRepeat = msg.is_repeat ?? false
             if isDown && keyCode == 9 && flags.contains(.maskCommand) {
-                usleep(15_000)
+                awaitPendingClipboardCommits()
             }
             postInjectedKeyEvent(
                 keyCode: keyCode,

@@ -1,9 +1,76 @@
+mod audio_red;
+mod cursor_cache;
 mod delivery;
 mod flight;
+mod input_clock;
+pub(crate) mod latency;
 mod relay_rate;
 mod video_queue;
 
 pub use relay_rate::{RelayBudget, RELAY_POLL_MS};
+
+/// Capability bitmask advertised in `Hello.capabilities` / `HelloAck.capabilities`.
+pub const CAP_AUDIO_DATAGRAM_RED: u32 = 1 << 0;
+pub const CAP_CURSOR_SLOT_CACHE: u32 = 1 << 1;
+pub const CAP_INPUT_CLOCK: u32 = 1 << 2;
+pub const CAP_LAZY_CLIPBOARD_FILES: u32 = 1 << 3;
+pub const CAP_BLOB_OVER_DC: u32 = 1 << 4;
+#[cfg(target_os = "macos")]
+pub const LOCAL_CAPABILITIES: u32 = CAP_AUDIO_DATAGRAM_RED
+    | CAP_CURSOR_SLOT_CACHE
+    | CAP_INPUT_CLOCK
+    | CAP_LAZY_CLIPBOARD_FILES
+    | CAP_BLOB_OVER_DC;
+#[cfg(not(target_os = "macos"))]
+pub const LOCAL_CAPABILITIES: u32 =
+    CAP_AUDIO_DATAGRAM_RED | CAP_CURSOR_SLOT_CACHE | CAP_INPUT_CLOCK | CAP_BLOB_OVER_DC;
+
+/// Shared ingress filter applied to control envelopes arriving on EITHER the QUIC control stream
+/// or an upgraded WebRTC P2P control DataChannel so cursor slot caching and `InputClock`
+/// stale-input protection remain 100% consistent across transport switches.
+#[derive(Default)]
+pub(crate) struct ControlIngressFilter {
+    stale_guard: input_clock::InputStaleGuard,
+    cursor_receiver: cursor_cache::CursorSlotReceiver,
+}
+
+impl ControlIngressFilter {
+    pub(crate) fn observe_ping(&mut self, client_sent_us: Option<u64>, now: Instant) {
+        self.stale_guard.observe_ping(client_sent_us, now);
+    }
+
+    /// Resolves cached cursor slots and drops >2s stale inputs (returning synthetic key/button releases).
+    pub(crate) fn filter(
+        &mut self,
+        env: pb::ControlEnvelope,
+        now: Instant,
+    ) -> Vec<pb::ControlEnvelope> {
+        self.filter_with_path(env, now, "quic")
+    }
+
+    pub(crate) fn filter_with_path(
+        &mut self,
+        mut env: pb::ControlEnvelope,
+        now: Instant,
+        path: &'static str,
+    ) -> Vec<pb::ControlEnvelope> {
+        if let Some(pb::control_envelope::Payload::CursorUpdate(ref mut cursor)) = env.payload {
+            if !self.cursor_receiver.resolve_incoming(cursor) {
+                return Vec::new();
+            }
+        }
+        match self.stale_guard.filter_with_path(env, now, path) {
+            input_clock::InputDecision::Pass(e) => vec![e],
+            input_clock::InputDecision::DropWithReleases(releases) => {
+                debug!(
+                    releases = releases.len(),
+                    "dropped stale input event (>2s late); releasing held keys/buttons"
+                );
+                releases
+            }
+        }
+    }
+}
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr, UdpSocket};
@@ -118,13 +185,21 @@ fn lan_transport_config() -> Arc<TransportConfig> {
     cfg.stream_receive_window(VarInt::from_u32(16 * 1024 * 1024));
     cfg.receive_window(VarInt::from_u32(32 * 1024 * 1024));
     cfg.send_window(32 * 1024 * 1024);
+    cfg.datagram_receive_buffer_size(Some(64 * 1024));
+    cfg.datagram_send_buffer_size(16 * 1024);
     cfg.initial_rtt(Duration::from_millis(4));
     cfg.initial_mtu(1200);
     cfg.min_mtu(1200);
     cfg.mtu_discovery_config(None);
-    let mut cubic = quinn::congestion::CubicConfig::default();
-    cubic.initial_window(2 * 1024 * 1024);
-    cfg.congestion_controller_factory(Arc::new(cubic));
+    if crate::wan::use_bbr3_congestion_control() {
+        let mut bbr = quinn::congestion::BbrConfig::default();
+        bbr.initial_window(2 * 1024 * 1024);
+        cfg.congestion_controller_factory(Arc::new(bbr));
+    } else {
+        let mut cubic = quinn::congestion::CubicConfig::default();
+        cubic.initial_window(2 * 1024 * 1024);
+        cfg.congestion_controller_factory(Arc::new(cubic));
+    }
     Arc::new(cfg)
 }
 
@@ -136,10 +211,15 @@ pub(crate) fn wan_transport_config() -> Arc<TransportConfig> {
     cfg.stream_receive_window(VarInt::from_u32(8 * 1024 * 1024));
     cfg.receive_window(VarInt::from_u32(16 * 1024 * 1024));
     cfg.send_window(16 * 1024 * 1024);
+    cfg.datagram_receive_buffer_size(Some(64 * 1024));
+    cfg.datagram_send_buffer_size(16 * 1024);
     cfg.initial_rtt(Duration::from_millis(40));
     cfg.initial_mtu(1200);
     cfg.min_mtu(1200);
     cfg.mtu_discovery_config(None);
+    if crate::wan::use_bbr3_congestion_control() {
+        cfg.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
+    }
     Arc::new(cfg)
 }
 
@@ -158,7 +238,7 @@ enum BackendSendStream {
     Iroh(iroh::endpoint::SendStream),
 }
 
-enum BackendRecvStream {
+pub(crate) enum BackendRecvStream {
     Quinn(RecvStream),
     Iroh(iroh::endpoint::RecvStream),
 }
@@ -210,6 +290,37 @@ impl SessionBackend {
                 .await
                 .map(BackendRecvStream::Iroh)
                 .map_err(|e| OpenUUError::Wan(format!("iroh accept_uni failed: {e}"))),
+        }
+    }
+
+    fn max_datagram_size(&self) -> Option<usize> {
+        match self {
+            Self::Quinn(c) => c.max_datagram_size(),
+            Self::Iroh(c) => c.max_datagram_size(),
+        }
+    }
+
+    fn send_datagram(&self, data: Bytes) -> Result<()> {
+        match self {
+            Self::Quinn(c) => c
+                .send_datagram(data)
+                .map_err(|e| OpenUUError::Protocol(format!("quic send_datagram failed: {e}"))),
+            Self::Iroh(c) => c
+                .send_datagram(data)
+                .map_err(|e| OpenUUError::Wan(format!("iroh send_datagram failed: {e}"))),
+        }
+    }
+
+    async fn read_datagram(&self) -> Result<Bytes> {
+        match self {
+            Self::Quinn(c) => c
+                .read_datagram()
+                .await
+                .map_err(|e| OpenUUError::Protocol(format!("quic read_datagram ended: {e}"))),
+            Self::Iroh(c) => c
+                .read_datagram()
+                .await
+                .map_err(|e| OpenUUError::Wan(format!("iroh read_datagram ended: {e}"))),
         }
     }
 
@@ -267,7 +378,9 @@ impl SessionBackend {
         match self {
             Self::Quinn(c) => {
                 let addr = c.remote_address();
-                let mode = if is_lan_or_private_ip(addr.ip()) {
+                let physical_lan =
+                    is_lan_or_private_ip(addr.ip()) && is_verified_physical_lan_peer(addr.ip());
+                let mode = if physical_lan {
                     LinkMode::Lan
                 } else {
                     LinkMode::WanDirect
@@ -280,7 +393,7 @@ impl SessionBackend {
                 #[cfg(any(target_os = "macos", windows))]
                 let (mode, link_transport) =
                     crate::tailscale::path(addr.ip()).unwrap_or((mode, link_transport));
-                let physical_lan = mode == LinkMode::Lan && is_verified_physical_lan_peer(addr.ip());
+                let physical_lan = mode == LinkMode::Lan && physical_lan;
                 let rtt_ms = c.rtt().as_millis().min(9999) as u32;
                 LinkTelemetry {
                     link_transport,
@@ -485,6 +598,10 @@ impl BackendRecvStream {
 static CANCELLED_BLOBS: std::sync::LazyLock<std::sync::Mutex<std::collections::VecDeque<String>>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::VecDeque::new()));
 
+static CANCELLED_DC_TRANSFERS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::VecDeque<u32>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::VecDeque::new()));
+
 pub fn cancel_incoming_blob(blob_id: &str) {
     if blob_id.is_empty() {
         return;
@@ -504,6 +621,39 @@ fn is_blob_cancelled(blob_id: &str) -> bool {
         .lock()
         .map(|g| g.iter().any(|x| x == blob_id))
         .unwrap_or(false)
+}
+
+pub(crate) fn clear_cancelled_blob(blob_id: &str) {
+    if blob_id.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = CANCELLED_BLOBS.lock() {
+        guard.retain(|x| x != blob_id);
+    }
+}
+
+pub(crate) fn cancel_dc_transfer(transfer_id: u32) {
+    if let Ok(mut guard) = CANCELLED_DC_TRANSFERS.lock() {
+        if !guard.contains(&transfer_id) {
+            if guard.len() >= 256 {
+                guard.pop_front();
+            }
+            guard.push_back(transfer_id);
+        }
+    }
+}
+
+fn is_dc_transfer_cancelled(transfer_id: u32) -> bool {
+    CANCELLED_DC_TRANSFERS
+        .lock()
+        .map(|g| g.contains(&transfer_id))
+        .unwrap_or(false)
+}
+
+fn clear_cancelled_dc_transfer(transfer_id: u32) {
+    if let Ok(mut guard) = CANCELLED_DC_TRANSFERS.lock() {
+        guard.retain(|&id| id != transfer_id);
+    }
 }
 
 /// Sign TLS 1.3 channel-bound authentication token `"<endpoint_id>:<sig_hex>"` so peer identity cannot be
@@ -651,6 +801,8 @@ type DiagWaiterMap =
 /// A live multiplexed QUIC session (used symmetrically by both Host and Client over LAN Quinn or WAN Iroh),
 /// with optional transparent WebRTC P2P data-plane upgrade (`str0m`) for browser clients.
 pub struct PeerSession {
+    pub(crate) link_changed: Arc<tokio::sync::Notify>,
+    pub(crate) connect_started: Instant,
     #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
     system_tail: bool,
     pub(crate) switching_capture: std::sync::atomic::AtomicBool,
@@ -665,6 +817,9 @@ pub struct PeerSession {
     peer_os: String,
     peer_name: String,
     pub(crate) peer_device_id: String,
+    session_epoch: Instant,
+    peer_capabilities: u32,
+    cursor_sender: std::sync::Mutex<cursor_cache::CursorSlotSender>,
 }
 
 impl PeerSession {
@@ -756,6 +911,7 @@ impl PeerSession {
         let now_us = crate::identity::now_epoch_ms() * 1000;
         let req_env = pb::ControlEnvelope {
             seq: probe_id,
+            client_sent_us: None,
             payload: Some(pb::control_envelope::Payload::DiagProbeReq(
                 pb::DiagProbeRequest {
                     probe_id,
@@ -1029,29 +1185,64 @@ impl PeerSession {
         }
     }
 
+    fn prepare_control_bytes(&self, env: &pb::ControlEnvelope) -> Result<Bytes> {
+        let mut owned = env.clone();
+        if owned.client_sent_us.is_none() {
+            owned.client_sent_us = Some(self.session_epoch.elapsed().as_micros() as u64);
+        }
+        if (self.peer_capabilities & CAP_CURSOR_SLOT_CACHE) != 0 {
+            if let Some(pb::control_envelope::Payload::CursorUpdate(ref mut cursor)) = owned.payload
+            {
+                if let Ok(mut cache) = self.cursor_sender.lock() {
+                    cache.prepare_outgoing(cursor);
+                }
+            }
+        }
+        Ok(Bytes::from(encode_control(&owned)?))
+    }
+
     /// Enqueue a reliable Protobuf control message in strict FIFO order without spawning a new task.
     pub fn try_send_control(&self, env: &pb::ControlEnvelope) -> Result<()> {
+        // Reserve a channel slot BEFORE prepare_control_bytes so CursorSlotSender is never
+        // mutated for a message that gets dropped due to a full queue.
+        let permit = self
+            .control_in_tx
+            .try_reserve()
+            .map_err(|_| OpenUUError::Protocol("control send queue full or closed".into()))?;
         let force_quic = matches!(
             env.payload,
             Some(pb::control_envelope::Payload::WebrtcSignal(_))
         );
-        let framed = Bytes::from(encode_control(env)?);
-        self.control_in_tx
-            .try_send((framed, force_quic))
-            .map_err(|_| OpenUUError::Protocol("control send queue full or closed".into()))
+        self.note_outgoing_topology(env);
+        let framed = self.prepare_control_bytes(env)?;
+        permit.send((framed, force_quic));
+        Ok(())
+    }
+
+    /// Lets the WebRTC bridge reclaim RTP video slots of windows that just disappeared.
+    fn note_outgoing_topology(&self, env: &pb::ControlEnvelope) {
+        if let Some(pb::control_envelope::Payload::WindowTopology(wt)) = &env.payload {
+            if let Some(h) = self.webrtc_bridge.read().ok().and_then(|g| g.clone()) {
+                h.observe_window_topology(wt.windows.iter().map(|w| w.window_id).collect());
+            }
+        }
     }
 
     /// Send a reliable Protobuf control message on Stream 0 (or active WebRTC P2P control channel).
     pub async fn send_control(&self, env: &pb::ControlEnvelope) -> Result<()> {
+        let permit = self
+            .control_in_tx
+            .reserve()
+            .await
+            .map_err(|_| OpenUUError::Protocol("control send stream closed".into()))?;
         let force_quic = matches!(
             env.payload,
             Some(pb::control_envelope::Payload::WebrtcSignal(_))
         );
-        let framed = Bytes::from(encode_control(env)?);
-        self.control_in_tx
-            .send((framed, force_quic))
-            .await
-            .map_err(|_| OpenUUError::Protocol("control send stream closed".into()))
+        self.note_outgoing_topology(env);
+        let framed = self.prepare_control_bytes(env)?;
+        permit.send((framed, force_quic));
+        Ok(())
     }
 
     pub fn try_send_video_frame(&self, frame: &VideoFrame) -> Result<()> {
@@ -1079,7 +1270,16 @@ impl PeerSession {
     }
 
     pub(crate) fn relay_budget_for(&self, path: VideoPath) -> RelayBudget {
-        self.video_in_tx.relay_budget(path)
+        // 照常调用：路径切换时它要唤醒还在等旧路径回执的写入任务。
+        let budget = self.video_in_tx.relay_budget(path);
+        // WebRTC 直连的视频不走 QUIC 队列，RelayRate 拿不到任何反馈，
+        // 这时由数据通道自己按排队时延给出预算。
+        let webrtc = self
+            .webrtc_bridge
+            .read()
+            .ok()
+            .and_then(|g| g.as_ref().filter(|h| h.is_media_ready()).map(|h| h.video_budget()));
+        webrtc.unwrap_or(budget)
     }
 
     /// Smoothed passive receiver estimate. Zero until the first report.
@@ -1118,7 +1318,12 @@ impl PeerSession {
             .map_err(|_| OpenUUError::Protocol("audio send stream closed".into()))
     }
 
-    /// Stream a local file over a dedicated unidirectional QUIC Blob Stream (`0x03`) without blocking video/control.
+    pub fn peer_capabilities(&self) -> u32 {
+        self.peer_capabilities
+    }
+
+    /// Stream a local file over the active WebRTC `openuu-media` DataChannel (when supported and ready)
+    /// or fall back to a dedicated unidirectional QUIC Blob Stream (`0x03`).
     pub async fn send_file_blob(
         &self,
         window_id: u32,
@@ -1129,6 +1334,7 @@ impl PeerSession {
         local_path: PathBuf,
     ) -> Result<()> {
         const MAX_BLOB_BYTES: u64 = 512 * 1024 * 1024; // 512 MiB
+        let started_at = Instant::now();
         let meta = std::fs::metadata(&local_path)
             .map_err(|e| OpenUUError::Protocol(format!("stat file failed: {e}")))?;
         let file_size = meta.len();
@@ -1146,19 +1352,42 @@ impl PeerSession {
             return Err(OpenUUError::Protocol("blob header too long".into()));
         }
 
+        let mut header_body =
+            Vec::with_capacity(4 + 4 + 4 + 2 + blob_bytes.len() + 2 + name_bytes.len() + 8);
+        header_body.extend_from_slice(&window_id.to_be_bytes());
+        header_body.extend_from_slice(&x.to_be_bytes());
+        header_body.extend_from_slice(&y.to_be_bytes());
+        header_body.extend_from_slice(&(blob_bytes.len() as u16).to_be_bytes());
+        header_body.extend_from_slice(blob_bytes);
+        header_body.extend_from_slice(&(name_bytes.len() as u16).to_be_bytes());
+        header_body.extend_from_slice(name_bytes);
+        header_body.extend_from_slice(&file_size.to_be_bytes());
+
+        if let Some(dc) = select_blob_dc_bridge(self.peer_capabilities, &self.webrtc_bridge) {
+            info!(
+                "send_file_blob start path=webrtc blob_id={} win={} name={} bytes={}",
+                blob_id, window_id, filename, file_size
+            );
+            send_file_blob_over_dc(&dc, &blob_id, &header_body, &mut file, file_size).await?;
+            let elapsed_ms = started_at.elapsed().as_millis().max(1);
+            let kbps = (file_size.saturating_mul(8)) / (elapsed_ms as u64);
+            info!(
+                "send_file_blob finished path=webrtc blob_id={} name={} bytes={} elapsed_ms={} rate_kbps={}",
+                blob_id, filename, file_size, elapsed_ms, kbps
+            );
+            return Ok(());
+        }
+
+        info!(
+            "send_file_blob start path=quic blob_id={} win={} name={} bytes={}",
+            blob_id, window_id, filename, file_size
+        );
         let mut stream = self.backend.open_uni().await?;
-        stream.set_iroh_priority(-1);
-        let mut header =
-            Vec::with_capacity(1 + 4 + 4 + 4 + 2 + blob_bytes.len() + 2 + name_bytes.len() + 8);
+        // Match video stream priority (0) instead of -1 so large file copies are not starved over relay links.
+        stream.set_iroh_priority(0);
+        let mut header = Vec::with_capacity(1 + header_body.len());
         header.push(StreamType::Blob as u8);
-        header.extend_from_slice(&window_id.to_be_bytes());
-        header.extend_from_slice(&x.to_be_bytes());
-        header.extend_from_slice(&y.to_be_bytes());
-        header.extend_from_slice(&(blob_bytes.len() as u16).to_be_bytes());
-        header.extend_from_slice(blob_bytes);
-        header.extend_from_slice(&(name_bytes.len() as u16).to_be_bytes());
-        header.extend_from_slice(name_bytes);
-        header.extend_from_slice(&file_size.to_be_bytes());
+        header.extend_from_slice(&header_body);
         stream.write_all(&header).await?;
 
         let mut buf = vec![0u8; 64 * 1024];
@@ -1175,6 +1404,12 @@ impl PeerSession {
             remaining -= n as u64;
         }
         stream.finish();
+        let elapsed_ms = started_at.elapsed().as_millis().max(1);
+        let kbps = (file_size.saturating_mul(8)) / (elapsed_ms as u64);
+        info!(
+            "send_file_blob finished path=quic blob_id={} name={} bytes={} elapsed_ms={} rate_kbps={}",
+            blob_id, filename, file_size, elapsed_ms, kbps
+        );
         Ok(())
     }
 
@@ -1448,6 +1683,7 @@ async fn complete_host_handshake(
     if let Err(_wait_secs) = limiter.check_allowed(rate_limit_key) {
         let ack = pb::ControlEnvelope {
             seq: 1,
+            client_sent_us: None,
             payload: Some(pb::control_envelope::Payload::HelloAck(pb::HelloAck {
                 accepted: false,
                 reason: crate::wan::RATE_LIMIT_ERR.to_string(),
@@ -1455,6 +1691,7 @@ async fn complete_host_handshake(
                 device_name: String::new(),
                 os: String::new(),
                 public_key: String::new(),
+                capabilities: LOCAL_CAPABILITIES,
             })),
         };
         let _ = ctrl_tx.write_all(&encode_control(&ack)?).await;
@@ -1523,6 +1760,7 @@ async fn complete_host_handshake(
     };
     let ack = pb::ControlEnvelope {
         seq: 1,
+        client_sent_us: None,
         payload: Some(pb::control_envelope::Payload::HelloAck(pb::HelloAck {
             accepted: pin_ok,
             reason: reject_reason.clone(),
@@ -1542,6 +1780,7 @@ async fn complete_host_handshake(
                 String::new()
             },
             public_key: host_proof,
+            capabilities: LOCAL_CAPABILITIES,
         })),
     };
     ctrl_tx.write_all(&encode_control(&ack)?).await?;
@@ -1564,6 +1803,7 @@ async fn complete_host_handshake(
     let is_web_peer = hello.os.eq_ignore_ascii_case("web");
     let (session, channels) = spawn_session_loops(
         guard.take(),
+        Instant::now(),
         ctrl_tx,
         ctrl_rx,
         is_web_peer,
@@ -1571,6 +1811,7 @@ async fn complete_host_handshake(
         hello.os.clone(),
         hello.device_name.clone(),
         hello.device_id.clone(),
+        hello.capabilities,
     );
     session.set_host_diag_snapshot(HostDiagSnapshot {
         host_name: host_identity.device_name.clone(),
@@ -1587,13 +1828,50 @@ async fn complete_host_handshake(
 /// the underlying QUIC connection with reason `"race lost"`, so losing Happy-Eyeballs race candidates
 /// never establish or replace an active session on the Host.
 pub struct PendingClientTransport {
+    started: Instant,
     backend: Option<SessionBackend>,
     iroh_endpoint: Option<iroh::Endpoint>,
     host_cert_fp: Option<String>,
     host_endpoint_id: Option<String>,
 }
 
+const RELAY_HOLD: Duration = Duration::from_millis(600);
+
+async fn wait_for_direct(
+    mode: LinkMode,
+    change: impl std::future::Future<Output = bool>,
+) -> &'static str {
+    if mode != LinkMode::WanRelay {
+        return "already_direct";
+    }
+    match tokio::time::timeout(RELAY_HOLD, change).await {
+        Ok(true) => "direct",
+        Ok(false) => "closed",
+        Err(_) => "timeout",
+    }
+}
+
 impl PendingClientTransport {
+    // Before Hello there are no application messages or media to lose. A
+    // cancelled race drops this transport and closes the connection.
+    pub(crate) async fn prefer_direct(&self) {
+        let Some(SessionBackend::Iroh(conn)) = &self.backend else { return };
+        let hold_start = Instant::now();
+        let result = wait_for_direct(crate::wan::inspect_iroh_connection(conn).mode, async {
+            let mut paths = conn.paths_stream();
+            tokio::select! {
+                _ = conn.closed() => false,
+                path = paths.wait_any(|p| p.is_selected() && !p.is_relay()) => path.is_some(),
+            }
+        }).await;
+        let elapsed = self.started.elapsed().as_millis() as u64;
+        info!(t_relay_hold = elapsed, hold_ms = hold_start.elapsed().as_millis() as u64,
+            result, "native relay hold");
+        if matches!(result, "direct" | "already_direct") {
+            info!(t_iroh_qnt_direct = elapsed, "iroh selected direct path");
+        }
+    }
+
     pub fn link_telemetry(&self) -> Option<LinkTelemetry> {
         self.backend.as_ref().map(|b| b.link_telemetry())
     }
@@ -1665,6 +1943,7 @@ impl PendingClientTransport {
 
         let (session, channels, ack, verified_host_pk) = complete_client_handshake(
             guard.take(),
+            self.started,
             ctrl_tx,
             ctrl_rx,
             client_identity,
@@ -1765,7 +2044,9 @@ pub(crate) async fn dial_quinn(
     let quic_client_cfg = QuicClientConfig::try_from(client_crypto)
         .map_err(|e| OpenUUError::Crypto(format!("quic client config failed: {e}")))?;
     let mut client_config = quinn::ClientConfig::new(Arc::new(quic_client_cfg));
-    let transport_cfg = if is_lan_or_private_ip(host_addr.ip()) {
+    let transport_cfg = if is_lan_or_private_ip(host_addr.ip())
+        && is_verified_physical_lan_peer(host_addr.ip())
+    {
         lan_transport_config()
     } else {
         wan_transport_config()
@@ -1793,9 +2074,11 @@ pub(crate) async fn dial_quinn(
     };
     endpoint.set_default_client_config(client_config);
 
+    let started = Instant::now();
     let conn = endpoint.connect(host_addr, "openuu.local")?.await?;
     let host_cert_fp = extract_quinn_peer_cert_fingerprint(&conn);
     Ok(PendingClientTransport {
+        started,
         backend: Some(SessionBackend::Quinn(conn)),
         iroh_endpoint: None,
         host_cert_fp,
@@ -1928,7 +2211,9 @@ where
     };
 
     let host_endpoint_id = conn.remote_id().to_string();
+    info!(t_iroh_connected = started.elapsed().as_millis() as u64, "iroh connected");
     Ok(PendingClientTransport {
+        started,
         backend: Some(SessionBackend::Iroh(conn)),
         iroh_endpoint: Some(endpoint.clone()),
         host_cert_fp: None,
@@ -1969,6 +2254,7 @@ where
     F: FnMut(&str),
 {
     let pending = dial_iroh_with_progress(endpoint, target_addr, &mut on_step).await?;
+    pending.prefer_direct().await;
     if let Some(telemetry) = pending.link_telemetry() {
         on_step(&format_iroh_tunnel_ready_step(&telemetry));
     }
@@ -1986,6 +2272,7 @@ where
 
 async fn complete_client_handshake(
     backend: SessionBackend,
+    started: Instant,
     mut ctrl_tx: BackendSendStream,
     mut ctrl_rx: BackendRecvStream,
     client_identity: &DeviceIdentity,
@@ -2002,6 +2289,7 @@ async fn complete_client_handshake(
     let client_proof = create_channel_auth_proof(client_identity, guard.backend());
     let hello = pb::ControlEnvelope {
         seq: 1,
+        client_sent_us: None,
         payload: Some(pb::control_envelope::Payload::Hello(pb::Hello {
             protocol_version: PROTOCOL_VERSION,
             device_id: client_identity.device_id.clone(),
@@ -2010,6 +2298,7 @@ async fn complete_client_handshake(
             pairing_pin: pairing_pin.to_string(),
             public_key: client_proof,
             diagnostic_only,
+            capabilities: LOCAL_CAPABILITIES,
         })),
     };
     ctrl_tx.write_all(&encode_control(&hello)?).await?;
@@ -2034,6 +2323,7 @@ async fn complete_client_handshake(
     let offer_native_p2p = !diagnostic_only && !client_os.eq_ignore_ascii_case("web");
     let (session, channels) = spawn_session_loops(
         guard.take(),
+        started,
         ctrl_tx,
         ctrl_rx,
         false,
@@ -2041,12 +2331,14 @@ async fn complete_client_handshake(
         ack.os.clone(),
         ack.device_name.clone(),
         ack.device_id.clone(),
+        ack.capabilities,
     );
     Ok((session, channels, ack, verified_host_pk))
 }
 
 fn spawn_session_loops(
     backend: SessionBackend,
+    connect_started: Instant,
     mut control_tx: BackendSendStream,
     mut control_rx: BackendRecvStream,
     is_web_host_peer: bool,
@@ -2054,6 +2346,7 @@ fn spawn_session_loops(
     peer_os: String,
     peer_name: String,
     peer_device_id: String,
+    peer_capabilities: u32,
 ) -> (Arc<PeerSession>, IncomingChannels) {
     let (ctrl_out_tx, ctrl_out_rx) = mpsc::channel::<pb::ControlEnvelope>(256);
     let (vid_out_tx, vid_out_rx) = mpsc::channel::<VideoFrame>(48);
@@ -2061,6 +2354,7 @@ fn spawn_session_loops(
     let (ctrl_in_tx, mut ctrl_in_rx) = mpsc::channel::<(Bytes, bool)>(512);
     let (vid_in_tx, mut vid_in_rx) = video_queue::channel();
     let (aud_in_tx, mut aud_in_rx) = mpsc::channel::<Bytes>(96);
+    let latency_tracker = Arc::new(latency::LatencyTracker::new());
     let webrtc_bridge: Arc<std::sync::RwLock<Option<WebRtcBridgeHandle>>> =
         Arc::new(std::sync::RwLock::new(None));
     // Filled while a native offer waits for the host's SDP answer.
@@ -2116,11 +2410,36 @@ fn spawn_session_loops(
         }
     });
 
+    // Periodic Ping heartbeat for NTP-style clock offset & RTT estimation (Phase 0 latency telemetry)
+    // and continuous InputClock baseline tracking during idle periods.
+    // Uses a weak sender so the task exits immediately once the session drops.
+    let session_epoch = Instant::now();
+    let ping_ctrl_tx = ctrl_in_tx.downgrade();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(2));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            let Some(tx) = ping_ctrl_tx.upgrade() else { break };
+            let env = pb::ControlEnvelope {
+                seq: 0,
+                client_sent_us: Some(session_epoch.elapsed().as_micros() as u64),
+                payload: Some(pb::control_envelope::Payload::Ping(pb::Ping {
+                    timestamp_us: latency::now_epoch_us(),
+                })),
+            };
+            if let Ok(encoded) = encode_control(&env) {
+                let _ = tx.try_send((Bytes::from(encoded), false));
+            }
+        }
+    });
+
     // Video stream writer: prefers WebRTC P2P DataChannel when open (0 relay bandwidth for browsers!),
     // respects the brief P2P priority race window, and falls back seamlessly to per-window QUIC streams.
     let backend_video_tx = backend.clone();
     let bridge_for_video_tx = Arc::clone(&webrtc_bridge);
     let hold_for_video_tx = Arc::clone(&webrtc_hold_until);
+    let latency_for_video_tx = Arc::clone(&latency_tracker);
     // A strong sender here would keep the control reader (and PeerSession)
     // alive after disconnect, while the writer waits for the next video frame.
     let recovery_tx = ctrl_out_tx.downgrade();
@@ -2144,6 +2463,7 @@ fn spawn_session_loops(
                 held.retain(|&window_id| {
                     tx.try_send(pb::ControlEnvelope {
                         seq: 0,
+            client_sent_us: None,
                         payload: Some(pb::control_envelope::Payload::RequestKeyframe(
                             pb::RequestKeyframe { window_id },
                         )),
@@ -2181,6 +2501,11 @@ fn spawn_session_loops(
                 .and_then(|g| g.as_ref().map(|h| h.try_send_media(DC_KIND_VIDEO, frame_bytes.clone())))
                 .unwrap_or(false);
             if sent_webrtc {
+                latency_for_video_tx.record_host_write(
+                    pending.frame.timestamp_us,
+                    pending.queued_at,
+                    true,
+                );
                 continue;
             }
 
@@ -2217,6 +2542,13 @@ fn spawn_session_loops(
                     stream.reset_zero();
                 }
                 vid_in_rx.write_failed(win_id);
+            } else {
+                let is_direct = path.mode() != Some(LinkMode::WanRelay);
+                latency_for_video_tx.record_host_write(
+                    pending.frame.timestamp_us,
+                    pending.queued_at,
+                    is_direct,
+                );
             }
         }
     });
@@ -2225,8 +2557,10 @@ fn spawn_session_loops(
     let backend_audio_tx = backend.clone();
     let bridge_for_audio_tx = Arc::clone(&webrtc_bridge);
     let hold_for_audio_tx = Arc::clone(&webrtc_hold_until);
+    let use_audio_red = (peer_capabilities & CAP_AUDIO_DATAGRAM_RED) != 0;
     tokio::spawn(async move {
         let mut audio_stream: Option<BackendSendStream> = None;
+        let mut red_sender = audio_red::AudioRedSender::default();
         let mut batch: Vec<Bytes> = Vec::with_capacity(16);
         while let Some(first) = aud_in_rx.recv().await {
             batch.clear();
@@ -2267,6 +2601,17 @@ fn spawn_session_loops(
                 if holding && !is_cfg {
                     continue;
                 }
+                if use_audio_red && !is_cfg {
+                    if let Some(max_dgram) = backend_audio_tx.max_datagram_size() {
+                        if let Some(dgram) =
+                            red_sender.pack(frame_bytes.clone(), max_dgram, Instant::now())
+                        {
+                            if backend_audio_tx.send_datagram(dgram).is_ok() {
+                                continue;
+                            }
+                        }
+                    }
+                }
                 if audio_stream.is_none() {
                     match backend_audio_tx.open_uni().await {
                         Ok(mut s) => {
@@ -2298,6 +2643,9 @@ fn spawn_session_loops(
     let answer_for_ctrl_rx = Arc::clone(&native_answer);
     let signal_tx_for_offer = signal_in_tx.clone();
     let backend_for_ctrl_rx = backend.clone();
+    let latency_for_ctrl_rx = Arc::clone(&latency_tracker);
+    let ingress_filter = Arc::new(std::sync::Mutex::new(ControlIngressFilter::default()));
+    let ingress_for_ctrl_rx = Arc::clone(&ingress_filter);
     let report_delivery = vid_in_tx.report_sink();
     let set_video_quality = vid_in_tx.quality_sink();
     tokio::spawn(async move {
@@ -2319,6 +2667,7 @@ fn spawn_session_loops(
                         pending_offer = None;
                         match result {
                             Ok((handle, _)) => {
+                                handle.set_ingress_filter(Arc::clone(&ingress_for_ctrl_rx));
                                 for cand in pending_ice.drain(..) {
                                     handle.add_remote_ice_candidate(cand);
                                 }
@@ -2344,6 +2693,36 @@ fn spawn_session_loops(
             match incoming {
                 Ok(env) => {
                     match &env.payload {
+                        Some(pb::control_envelope::Payload::Ping(p)) => {
+                            if let Ok(mut f) = ingress_for_ctrl_rx.lock() {
+                                f.observe_ping(env.client_sent_us, Instant::now());
+                            }
+                            let pong = pb::ControlEnvelope {
+                                seq: env.seq,
+                                client_sent_us: None,
+                                payload: Some(pb::control_envelope::Payload::Pong(pb::Pong {
+                                    timestamp_us: p.timestamp_us,
+                                    responder_timestamp_us: latency::now_epoch_us(),
+                                })),
+                            };
+                            if let Ok(encoded) = encode_control(&pong) {
+                                let _ = ctrl_in_tx_for_diag.try_send((Bytes::from(encoded), false));
+                            }
+                            continue;
+                        }
+                        Some(pb::control_envelope::Payload::Pong(p)) => {
+                            let clock_path = match backend_for_ctrl_rx.video_path().mode() {
+                                Some(LinkMode::WanRelay) => "quic_relay",
+                                _ => "quic_direct",
+                            };
+                            latency_for_ctrl_rx.observe_pong(
+                                p.timestamp_us,
+                                p.responder_timestamp_us,
+                                latency::now_epoch_us(),
+                                clock_path,
+                            );
+                            continue;
+                        }
                         Some(pb::control_envelope::Payload::StreamQuality(request)) => {
                             // Keep forwarding the original request to the host encoder.
                             set_video_quality(request.quality_mode);
@@ -2367,6 +2746,7 @@ fn spawn_session_loops(
                                 .unwrap_or_default();
                             let resp_env = pb::ControlEnvelope {
                                 seq: env.seq,
+            client_sent_us: None,
                                 payload: Some(pb::control_envelope::Payload::DiagProbeResp(
                                     pb::DiagProbeResponse {
                                         probe_id: req.probe_id,
@@ -2483,8 +2863,14 @@ fn spawn_session_loops(
                         }
                         continue;
                     }
-                    if ctrl_out_tx.send(env).await.is_err() {
-                        break;
+                    let to_deliver = match ingress_for_ctrl_rx.lock() {
+                        Ok(mut f) => f.filter(env, Instant::now()),
+                        Err(_) => vec![env],
+                    };
+                    for out_env in to_deliver {
+                        if ctrl_out_tx.send(out_env).await.is_err() {
+                            break;
+                        }
                     }
                 }
                 Err(e) => {
@@ -2510,6 +2896,8 @@ fn spawn_session_loops(
         app_ctrl_tx: ctrl_out_tx_blob.clone(),
         video_tx: vid_out_tx.clone(),
         audio_tx: aud_out_tx.clone(),
+        latency: Arc::clone(&latency_tracker),
+        ingress_filter: Arc::clone(&ingress_filter),
     });
 
     // Unidirectional streams acceptor (Video / Audio / Blob)
@@ -2519,7 +2907,9 @@ fn spawn_session_loops(
         control: ctrl_in_tx.downgrade(),
         clock: Instant::now(),
         meter: std::sync::Mutex::new((None, delivery::DeliveryMeter::default())),
+        latency: Arc::clone(&latency_tracker),
     });
+    let aud_tx_dgram = aud_out_tx.clone();
     tokio::spawn(async move {
         loop {
             match backend_uni.accept_uni().await {
@@ -2541,7 +2931,8 @@ fn spawn_session_loops(
                                 read_audio_stream_loop(&mut stream, &aud_tx).await;
                             }
                             Ok(StreamType::Blob) => {
-                                read_blob_stream(&mut stream, &ctrl_tx_for_blob).await;
+                                read_blob_stream(BlobSource::Quic(&mut stream), &ctrl_tx_for_blob)
+                                    .await;
                             }
                             Err(e) => warn!("{e}"),
                         }
@@ -2555,7 +2946,22 @@ fn spawn_session_loops(
         }
     });
 
+    // QUIC Datagram receiver loop (low-latency RED audio packets)
+    let backend_dgram = backend.clone();
+    tokio::spawn(async move {
+        let mut red_rx = audio_red::AudioRedReceiver::default();
+        while let Ok(dgram) = backend_dgram.read_datagram().await {
+            for frame in red_rx.unpack(&dgram) {
+                if aud_tx_dgram.send(frame).await.is_err() {
+                    return;
+                }
+            }
+        }
+    });
+
     let session = Arc::new(PeerSession {
+        link_changed: Arc::new(tokio::sync::Notify::new()),
+        connect_started,
         #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
         system_tail: matches!(&backend, SessionBackend::Quinn(conn)
             if crate::tailscale::mobile::enabled()
@@ -2572,6 +2978,9 @@ fn spawn_session_loops(
         peer_os,
         peer_name,
         peer_device_id,
+        session_epoch,
+        peer_capabilities,
+        cursor_sender: std::sync::Mutex::new(cursor_cache::CursorSlotSender::default()),
     });
     if let Some(parts) = native_offer_parts {
         tokio::spawn(native_p2p_upgrade_loop(Arc::downgrade(&session), parts));
@@ -2597,15 +3006,19 @@ struct NativeOfferParts {
     app_ctrl_tx: mpsc::Sender<pb::ControlEnvelope>,
     video_tx: mpsc::Sender<VideoFrame>,
     audio_tx: mpsc::Sender<AudioFrame>,
+    latency: Arc<latency::LatencyTracker>,
+    ingress_filter: Arc<std::sync::Mutex<ControlIngressFilter>>,
 }
 
-/// iroh gets this long to find a direct path on its own before the WebRTC upgrade starts:
-/// its traversal retry runs every 12 s, so this covers two retries. Its QUIC path is
-/// preferred because it keeps iroh's congestion control and relay-rate logic.
+/// iroh gets a short head start to finish its initial hole punch on normal NATs before
+/// the multi-socket WebRTC upgrade starts. On a normal NAT iroh is direct within a second
+/// or two, so the offer is skipped. Its QUIC path is still preferred (keeps iroh's
+/// congestion control and relay-rate logic), and traffic hands back automatically if iroh
+/// later establishes a direct path.
 const NATIVE_P2P_FIRST_DELAY: Duration = if cfg!(test) {
     Duration::from_millis(200)
 } else {
-    Duration::from_secs(30)
+    Duration::from_millis(1800)
 };
 /// Loopback sessions never look relayed. A test host with this name suffix makes its
 /// client offer anyway, without touching other tests running in parallel.
@@ -2622,7 +3035,9 @@ const NATIVE_P2P_MAX_ATTEMPTS: u32 = 4;
 /// every pair. If ICE fails the session simply stays on iroh, and once iroh finds a
 /// direct path itself the traffic goes back to it.
 async fn native_p2p_upgrade_loop(session: std::sync::Weak<PeerSession>, parts: NativeOfferParts) {
-    tokio::time::sleep(NATIVE_P2P_FIRST_DELAY).await;
+    let Some(started) = session.upgrade().map(|s| s.connect_started) else { return };
+    tokio::time::sleep(NATIVE_P2P_FIRST_DELAY.saturating_sub(started.elapsed())).await;
+    let mut direct_last_check = false;
     let mut attempts = 0u32;
     let mut next_offer_at = Instant::now();
     loop {
@@ -2639,9 +3054,14 @@ async fn native_p2p_upgrade_loop(session: std::sync::Weak<PeerSession>, parts: N
         let relayed = sess.backend.link_telemetry().mode == LinkMode::WanRelay;
         #[cfg(test)]
         let relayed = relayed || sess.peer_name.ends_with(FORCE_NATIVE_OFFER_SUFFIX);
+        let changed = Arc::clone(&sess.link_changed);
         drop(sess);
 
-        if bridge_alive && !relayed {
+        // Two consecutive direct samples prevent tearing down a fresh bridge
+        // on a transient QNT migration.
+        let hand_back = bridge_alive && !relayed && direct_last_check;
+        direct_last_check = bridge_alive && !relayed;
+        if hand_back {
             // iroh found its own direct path: move traffic back to it and let the host
             // drop its side of the bridge too.
             info!("iroh path is direct; handing traffic back from WebRTC");
@@ -2652,6 +3072,7 @@ async fn native_p2p_upgrade_loop(session: std::sync::Weak<PeerSession>, parts: N
             }
             let fallback = pb::ControlEnvelope {
                 seq: 0,
+            client_sent_us: None,
                 payload: Some(pb::control_envelope::Payload::WebrtcSignal(pb::WebRtcSignal {
                     kind: pb::web_rtc_signal::Kind::FallbackRelay as i32,
                     ..Default::default()
@@ -2674,6 +3095,7 @@ async fn native_p2p_upgrade_loop(session: std::sync::Weak<PeerSession>, parts: N
             let sinks = MediaSinks {
                 video: parts.video_tx.clone(),
                 audio: parts.audio_tx.clone(),
+                latency: Some(Arc::clone(&parts.latency)),
             };
             info!(attempts, "session is on the relay; offering native WebRTC P2P");
             match start_native_webrtc_offer(
@@ -2686,9 +3108,15 @@ async fn native_p2p_upgrade_loop(session: std::sync::Weak<PeerSession>, parts: N
             .await
             {
                 Ok(handle) => {
+                    info!(t_webrtc_offer_sent = started.elapsed().as_millis() as u64, attempts, "native WebRTC offer");
+                    handle.observe_link(Arc::clone(&changed), started);
+                    handle.set_ingress_filter(Arc::clone(&parts.ingress_filter));
                     if let Ok(mut g) = parts.bridge.write() {
                         if let Some(old) = g.replace(handle) {
                             old.shutdown();
+                        }
+                        if g.as_ref().is_some_and(|h| h.is_media_ready()) {
+                            changed.notify_one();
                         }
                     }
                 }
@@ -2699,8 +3127,173 @@ async fn native_p2p_upgrade_loop(session: std::sync::Weak<PeerSession>, parts: N
     }
 }
 
-async fn read_blob_stream(
-    stream: &mut BackendRecvStream,
+static NEXT_DC_BLOB_TRANSFER_ID: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(1);
+
+pub(crate) fn select_blob_dc_bridge(
+    peer_capabilities: u32,
+    bridge: &std::sync::RwLock<Option<WebRtcBridgeHandle>>,
+) -> Option<WebRtcBridgeHandle> {
+    if (peer_capabilities & CAP_BLOB_OVER_DC) == 0 {
+        return None;
+    }
+    let guard = bridge.read().ok()?;
+    let handle = guard.as_ref()?;
+    if handle.is_media_ready() {
+        Some(handle.clone())
+    } else {
+        None
+    }
+}
+
+pub(crate) async fn send_file_blob_over_dc(
+    handle: &WebRtcBridgeHandle,
+    blob_id: &str,
+    header_body: &[u8],
+    file: &mut std::fs::File,
+    file_size: u64,
+) -> Result<()> {
+    let transfer_id = NEXT_DC_BLOB_TRANSFER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let header_msg = crate::webrtc_p2p::encode_blob_dc_msg(
+        transfer_id,
+        crate::webrtc_p2p::BLOB_OP_HEADER,
+        header_body,
+    );
+    handle.send_blob(header_msg).await?;
+
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut remaining = file_size;
+    while remaining > 0 {
+        if is_dc_transfer_cancelled(transfer_id) {
+            clear_cancelled_dc_transfer(transfer_id);
+            let abort_msg = crate::webrtc_p2p::encode_blob_dc_msg(
+                transfer_id,
+                crate::webrtc_p2p::BLOB_OP_ABORT,
+                &[],
+            );
+            handle.try_send_blob_control(abort_msg);
+            return Err(OpenUUError::Protocol(format!(
+                "blob transfer cancelled by peer: {blob_id}"
+            )));
+        }
+        let to_read = (remaining as usize).min(buf.len());
+        let n = match file.read(&mut buf[..to_read]) {
+            Ok(0) => {
+                let abort_msg = crate::webrtc_p2p::encode_blob_dc_msg(
+                    transfer_id,
+                    crate::webrtc_p2p::BLOB_OP_ABORT,
+                    &[],
+                );
+                handle.try_send_blob_control(abort_msg);
+                return Err(OpenUUError::Protocol(format!(
+                    "source file truncated during send: {blob_id}"
+                )));
+            }
+            Ok(n) => n,
+            Err(e) => {
+                let abort_msg = crate::webrtc_p2p::encode_blob_dc_msg(
+                    transfer_id,
+                    crate::webrtc_p2p::BLOB_OP_ABORT,
+                    &[],
+                );
+                handle.try_send_blob_control(abort_msg);
+                return Err(OpenUUError::Protocol(format!("read file failed: {e}")));
+            }
+        };
+        let data_msg = crate::webrtc_p2p::encode_blob_dc_msg(
+            transfer_id,
+            crate::webrtc_p2p::BLOB_OP_DATA,
+            &buf[..n],
+        );
+        if let Err(e) = handle.send_blob(data_msg).await {
+            let abort_msg = crate::webrtc_p2p::encode_blob_dc_msg(
+                transfer_id,
+                crate::webrtc_p2p::BLOB_OP_ABORT,
+                &[],
+            );
+            handle.try_send_blob_control(abort_msg);
+            return Err(e);
+        }
+        remaining -= n as u64;
+    }
+    Ok(())
+}
+
+pub(crate) enum BlobSource<'a> {
+    Quic(&'a mut BackendRecvStream),
+    Dc {
+        rx: mpsc::Receiver<Bytes>,
+        pending: Bytes,
+        cancel: Box<dyn Fn(&str) + Send>,
+    },
+}
+
+impl<'a> BlobSource<'a> {
+    pub(crate) fn dc(rx: mpsc::Receiver<Bytes>, cancel: Box<dyn Fn(&str) + Send>) -> Self {
+        Self::Dc {
+            rx,
+            pending: Bytes::new(),
+            cancel,
+        }
+    }
+
+    async fn read_exact(&mut self, mut dst: &mut [u8]) -> Result<()> {
+        match self {
+            Self::Quic(s) => s.read_exact(dst).await,
+            Self::Dc { .. } => {
+                while !dst.is_empty() {
+                    match self.read_chunk(dst).await? {
+                        Some(0) | None => {
+                            return Err(OpenUUError::Wan("WebRTC blob stream ended early".into()));
+                        }
+                        Some(n) => {
+                            dst = &mut dst[n..];
+                        }
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    async fn read_chunk(&mut self, dst: &mut [u8]) -> Result<Option<usize>> {
+        match self {
+            Self::Quic(s) => s.read_chunk(dst).await,
+            Self::Dc { rx, pending, .. } => {
+                if dst.is_empty() {
+                    return Ok(Some(0));
+                }
+                while pending.is_empty() {
+                    match tokio::time::timeout(Duration::from_secs(20), rx.recv()).await {
+                        Ok(Some(chunk)) => {
+                            if !chunk.is_empty() {
+                                *pending = chunk;
+                            }
+                        }
+                        Ok(None) => return Ok(None),
+                        Err(_) => {
+                            return Err(OpenUUError::Wan("WebRTC blob receive idle timeout".into()));
+                        }
+                    }
+                }
+                let take = dst.len().min(pending.len());
+                let part = pending.split_to(take);
+                dst[..take].copy_from_slice(&part);
+                Ok(Some(take))
+            }
+        }
+    }
+
+    fn stop(&mut self, blob_id: &str) {
+        match self {
+            Self::Quic(s) => s.stop_zero(),
+            Self::Dc { cancel, .. } => cancel(blob_id),
+        }
+    }
+}
+
+pub(crate) async fn read_blob_stream(
+    mut stream: BlobSource<'_>,
     ctrl_tx: &mpsc::Sender<pb::ControlEnvelope>,
 ) {
     const MAX_BLOB_BYTES: u64 = 512 * 1024 * 1024;
@@ -2736,6 +3329,7 @@ async fn read_blob_stream(
     let file_size = u64::from_be_bytes(size_buf);
     if file_size > MAX_BLOB_BYTES {
         warn!("incoming blob exceeds 512 MiB limit: {file_size}");
+        stream.stop(&blob_id);
         return;
     }
 
@@ -2759,19 +3353,27 @@ async fn read_blob_stream(
     let inbox_dir = crate::identity::default_cache_dir()
         .join("openuu-inbox")
         .join(&safe_blob_id);
-    if std::fs::create_dir_all(&inbox_dir).is_err() {
+    if let Err(e) = std::fs::create_dir_all(&inbox_dir) {
+        warn!("read_blob_stream create_dir_all failed path={} err={e}", inbox_dir.display());
+        stream.stop(&blob_id);
         return;
     }
     let part_path = inbox_dir.join(format!(".{safe_filename}.part"));
     let dest_path = inbox_dir.join(&safe_filename);
-    let Ok(mut out_file) = std::fs::File::create(&part_path) else {
-        return;
+    let mut out_file = match std::fs::File::create(&part_path) {
+        Ok(f) => f,
+        Err(e) => {
+            warn!("read_blob_stream File::create failed path={} err={e}", part_path.display());
+            stream.stop(&blob_id);
+            return;
+        }
     };
 
     // Notify local UI immediately with file metadata before streaming body bytes.
     let _ = ctrl_tx
         .send(pb::ControlEnvelope {
             seq: 0,
+            client_sent_us: None,
             payload: Some(pb::control_envelope::Payload::FileDrop(pb::FileDropAction {
                 window_id,
                 x,
@@ -2789,9 +3391,11 @@ async fn read_blob_stream(
     let mut remaining = file_size;
     let mut last_progress_emit = Instant::now();
     let mut failed = false;
+    let mut stopped_peer = false;
     while remaining > 0 {
         if is_blob_cancelled(&blob_id) || is_blob_cancelled(&safe_blob_id) {
-            stream.stop_zero();
+            stream.stop(&blob_id);
+            stopped_peer = true;
             failed = true;
             break;
         }
@@ -2799,6 +3403,8 @@ async fn read_blob_stream(
         match stream.read_chunk(&mut buf[..to_read]).await {
             Ok(Some(n)) if n > 0 => {
                 if out_file.write_all(&buf[..n]).is_err() {
+                    stream.stop(&blob_id);
+                    stopped_peer = true;
                     failed = true;
                     break;
                 }
@@ -2808,6 +3414,7 @@ async fn read_blob_stream(
                     let _ = ctrl_tx
                         .send(pb::ControlEnvelope {
                             seq: 0,
+            client_sent_us: None,
                             payload: Some(pb::control_envelope::Payload::FileDrop(
                                 pb::FileDropAction {
                                     window_id,
@@ -2825,6 +3432,8 @@ async fn read_blob_stream(
                 }
             }
             _ => {
+                stream.stop(&blob_id);
+                stopped_peer = true;
                 failed = true;
                 break;
             }
@@ -2834,11 +3443,18 @@ async fn read_blob_stream(
     let _ = out_file.flush();
     drop(out_file);
 
-    if failed || is_blob_cancelled(&blob_id) || is_blob_cancelled(&safe_blob_id) {
+    let was_cancelled = is_blob_cancelled(&blob_id) || is_blob_cancelled(&safe_blob_id);
+    if failed || was_cancelled {
+        if !stopped_peer {
+            stream.stop(&blob_id);
+        }
+        clear_cancelled_blob(&blob_id);
+        clear_cancelled_blob(&safe_blob_id);
         let _ = std::fs::remove_dir_all(&inbox_dir);
         let _ = ctrl_tx
             .send(pb::ControlEnvelope {
                 seq: 0,
+            client_sent_us: None,
                 payload: Some(pb::control_envelope::Payload::FileDrop(pb::FileDropAction {
                     window_id,
                     x,
@@ -2859,6 +3475,7 @@ async fn read_blob_stream(
         let _ = ctrl_tx
             .send(pb::ControlEnvelope {
                 seq: 0,
+            client_sent_us: None,
                 payload: Some(pb::control_envelope::Payload::FileDrop(pb::FileDropAction {
                     window_id,
                     x,
@@ -2875,8 +3492,13 @@ async fn read_blob_stream(
     }
 
     let saved_path = dest_path.to_string_lossy().to_string();
+    info!(
+        "read_blob_stream completed blob_id={} win={} bytes={} path={}",
+        blob_id, window_id, file_size, saved_path
+    );
     let env = pb::ControlEnvelope {
         seq: 0,
+            client_sent_us: None,
         payload: Some(pb::control_envelope::Payload::FileDrop(pb::FileDropAction {
             window_id,
             x,
@@ -2910,6 +3532,7 @@ struct VideoFeedback {
     control: mpsc::WeakSender<(Bytes, bool)>,
     clock: Instant,
     meter: std::sync::Mutex<(Option<LinkMode>, delivery::DeliveryMeter)>,
+    latency: Arc<latency::LatencyTracker>,
 }
 
 impl VideoFeedback {
@@ -2923,6 +3546,7 @@ impl VideoFeedback {
         };
         let env = pb::ControlEnvelope {
             seq: 0,
+            client_sent_us: None,
             payload: Some(pb::control_envelope::Payload::RelayDelivery(
                 pb::RelayDelivery {
                     estimated_kbps: sample.unwrap_or_default(),
@@ -2956,7 +3580,8 @@ async fn read_video_stream_loop(
             break;
         };
         let mut payload = vec![0u8; payload_len];
-        match (&mut *stream, feedback.backend.video_path().mode()) {
+        let path_mode = feedback.backend.video_path().mode();
+        match (&mut *stream, path_mode) {
             (BackendRecvStream::Iroh(s), Some(mode)) => {
                 let clock = || feedback.clock.elapsed().as_micros() as u64;
                 let Ok((start, end, bytes)) = delivery::read_payload(s, &mut payload, clock).await else {
@@ -2970,6 +3595,12 @@ async fn read_video_stream_loop(
                 }
             }
         }
+        feedback.latency.record_client_video_frame(
+            window_id,
+            timestamp_us,
+            (flags & crate::protocol::VIDEO_FLAG_KEYFRAME) != 0,
+            path_mode != Some(LinkMode::WanRelay),
+        );
         let frame = VideoFrame {
             codec,
             flags,
@@ -3174,6 +3805,7 @@ mod tests {
 
         let text_env = pb::ControlEnvelope {
             seq: 2,
+            client_sent_us: None,
             payload: Some(pb::control_envelope::Payload::TextCommit(
                 pb::TextCommitEvent {
                     window_id: 99,
@@ -3183,7 +3815,39 @@ mod tests {
         };
         client_session.send_control(&text_env).await.unwrap();
         let received_env = host_ch.control_rx.recv().await.unwrap();
-        assert_eq!(received_env, text_env);
+        assert_eq!(received_env.seq, text_env.seq);
+        assert_eq!(received_env.payload, text_env.payload);
+        assert!(received_env.client_sent_us.is_some());
+
+        // Exercise 32-slot cursor PNG deduplication & transparent receiver restoration
+        let custom_png = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 42, 99];
+        let cursor_env = pb::ControlEnvelope {
+            seq: 3,
+            client_sent_us: None,
+            payload: Some(pb::control_envelope::Payload::CursorUpdate(pb::CursorUpdate {
+                kind: "custom".into(),
+                png_data: custom_png.clone(),
+                hotspot_x: 3.0,
+                hotspot_y: 5.0,
+                slot: 0,
+                generation: 0,
+                image_omitted: false,
+            })),
+        };
+        host_session.send_control(&cursor_env).await.unwrap();
+        let c1 = client_ch.control_rx.recv().await.unwrap();
+        host_session.send_control(&cursor_env).await.unwrap();
+        let c2 = client_ch.control_rx.recv().await.unwrap();
+        for c in [c1, c2] {
+            match c.payload {
+                Some(pb::control_envelope::Payload::CursorUpdate(u)) => {
+                    assert_eq!(u.png_data, custom_png);
+                    assert_eq!(u.slot, 1);
+                    assert!(!u.image_omitted);
+                }
+                other => panic!("expected restored CursorUpdate, got {other:?}"),
+            }
+        }
 
         let sample_frame = VideoFrame {
             codec: VideoCodec::Hevc,
@@ -3413,6 +4077,7 @@ mod tests {
             // Prove winning session remains healthy and passes control frames
             let ping = pb::ControlEnvelope {
                 seq: 7,
+            client_sent_us: None,
                 payload: Some(pb::control_envelope::Payload::TextCommit(
                     pb::TextCommitEvent {
                         window_id: 1,
@@ -3425,7 +4090,9 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-            assert_eq!(got, ping);
+            assert_eq!(got.seq, ping.seq);
+            assert_eq!(got.payload, ping.payload);
+            assert!(got.client_sent_us.is_some());
 
             client_sess.close();
             host_sess.close();
@@ -3433,6 +4100,23 @@ mod tests {
             iroh_host_ep.close().await;
             iroh_client_ep.close().await;
         }
+    }
+
+    #[tokio::test]
+    async fn native_hold_skips_direct_and_releases_on_upgrade_close_timeout_or_cancel() {
+        use std::future::pending;
+        for mode in [LinkMode::Lan, LinkMode::WanDirect] {
+            assert_eq!(wait_for_direct(mode, async { panic!("polled direct") }).await, "already_direct");
+        }
+        assert_eq!(wait_for_direct(LinkMode::WanRelay, async { true }).await, "direct");
+        assert_eq!(wait_for_direct(LinkMode::WanRelay, async { false }).await, "closed");
+        let cancelled = tokio::spawn(wait_for_direct(LinkMode::WanRelay, pending()));
+        tokio::task::yield_now().await;
+        cancelled.abort();
+        assert!(cancelled.await.unwrap_err().is_cancelled());
+        let start = Instant::now();
+        assert_eq!(wait_for_direct(LinkMode::WanRelay, pending()).await, "timeout");
+        assert!(start.elapsed() >= Duration::from_millis(600));
     }
 
     #[tokio::test]
@@ -3458,6 +4142,7 @@ mod tests {
         let (tx, rx) = conn.open_bi().await.unwrap();
         let (client_sess, mut client_ch, ack, _) = complete_client_handshake(
             SessionBackend::Iroh(conn),
+            Instant::now(),
             BackendSendStream::Iroh(tx),
             BackendRecvStream::Iroh(rx),
             &client_id,
@@ -3472,13 +4157,20 @@ mod tests {
 
         // Both sides switch once the DataChannels are open.
         let deadline = Instant::now() + Duration::from_secs(20);
-        while !(client_sess.is_webrtc_p2p_active() && host_sess.is_webrtc_p2p_active()) {
+        while !client_sess.is_webrtc_p2p_active() {
+            tokio::time::timeout(Duration::from_secs(2), client_sess.link_changed.notified())
+                .await.expect("native WebRTC ready did not wake the client");
+            assert!(Instant::now() < deadline);
+        }
+        while !host_sess.is_webrtc_p2p_active() {
             assert!(Instant::now() < deadline, "native WebRTC upgrade did not complete");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(client_sess.link_telemetry().remote_addr.starts_with("webrtc://"));
 
-        // Host -> client video over the media channel.
+        // Host -> client video over WebRTC RTP (valid Annex-B H.264 IDR payload).
+        let mut idr_bytes = vec![0xAB; 40_000];
+        idr_bytes[..5].copy_from_slice(&[0x00, 0x00, 0x00, 0x01, 0x65]);
         let frame = VideoFrame {
             codec: VideoCodec::H264,
             flags: VIDEO_FLAG_KEYFRAME,
@@ -3486,7 +4178,7 @@ mod tests {
             timestamp_us: 42,
             width: 640,
             height: 360,
-            payload: Bytes::from(vec![0xAB; 40_000]),
+            payload: Bytes::from(idr_bytes),
         };
         host_sess.send_video_frame(&frame).await.unwrap();
         let got = tokio::time::timeout(Duration::from_secs(5), client_ch.video_rx.recv())
@@ -3496,9 +4188,74 @@ mod tests {
         assert_eq!(got.window_id, 7);
         assert_eq!(got.payload.len(), 40_000);
 
+        // Windows 1..=3 take the remaining RTP slots; window 4 overflows to the DataChannel
+        // through the shared P-frame shedding path. Its following P-frame must arrive too.
+        let mk = |win: u32, idr: bool, ts: u64| {
+            let mut bytes = vec![0xCD; 12_000];
+            let nal = if idr { 0x65 } else { 0x41 };
+            bytes[..5].copy_from_slice(&[0x00, 0x00, 0x00, 0x01, nal]);
+            VideoFrame {
+                codec: VideoCodec::H264,
+                flags: if idr { VIDEO_FLAG_KEYFRAME } else { 0 },
+                window_id: win,
+                timestamp_us: ts,
+                width: 640,
+                height: 360,
+                payload: Bytes::from(bytes),
+            }
+        };
+        let mut expected: Vec<(u32, u64)> = Vec::new();
+        for (i, win) in [1u32, 2, 3, 4].into_iter().enumerate() {
+            let ts = 1_000 + i as u64 * 10;
+            host_sess.send_video_frame(&mk(win, true, ts)).await.unwrap();
+            expected.push((win, ts));
+        }
+        host_sess.send_video_frame(&mk(4, false, 2_000)).await.unwrap();
+        expected.push((4, 2_000));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !expected.is_empty() {
+            let got = tokio::time::timeout(
+                deadline.saturating_duration_since(Instant::now()),
+                client_ch.video_rx.recv(),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("frames missing over RTP/DC fallback: {expected:?}"))
+            .unwrap();
+            expected.retain(|&(w, ts)| !(w == got.window_id && ts == got.timestamp_us));
+        }
+
+        // Closing window 7 (topology snapshot) frees its slot for a new window's IDR.
+        let topo = |ids: &[u32]| pb::ControlEnvelope {
+            seq: 0,
+            client_sent_us: None,
+            payload: Some(pb::control_envelope::Payload::WindowTopology(
+                pb::WindowTopologyUpdate {
+                    windows: ids
+                        .iter()
+                        .map(|&window_id| pb::WindowInfo { window_id, ..Default::default() })
+                        .collect(),
+                },
+            )),
+        };
+        host_sess.send_control(&topo(&[7, 1, 2, 3, 4])).await.unwrap();
+        host_sess.send_control(&topo(&[1, 2, 3, 4])).await.unwrap();
+        host_sess.send_video_frame(&mk(5, true, 3_000)).await.unwrap();
+        let got = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let f = client_ch.video_rx.recv().await.unwrap();
+                if f.window_id == 5 {
+                    break f;
+                }
+            }
+        })
+        .await
+        .expect("window 5 IDR after topology release timed out");
+        assert_eq!(got.timestamp_us, 3_000);
+
         // Client -> host control over the control channel.
         let commit = pb::ControlEnvelope {
             seq: 9,
+            client_sent_us: None,
             payload: Some(pb::control_envelope::Payload::TextCommit(pb::TextCommitEvent {
                 window_id: 7,
                 text: "直连".to_string(),
@@ -3520,6 +4277,10 @@ mod tests {
             }
         }
 
+        client_sess.webrtc_bridge.read().unwrap().as_ref().unwrap().shutdown();
+        tokio::time::timeout(Duration::from_millis(200), client_sess.link_changed.notified())
+            .await.expect("fallback did not wake the link monitor");
+        assert!(!client_sess.is_webrtc_p2p_active());
         client_sess.close();
         host_sess.close();
         client_ep.close().await;
@@ -3559,6 +4320,7 @@ mod tests {
         let (tx, rx) = conn.open_bi().await.unwrap();
         let (client_sess, mut client_ch, ack, _) = complete_client_handshake(
             SessionBackend::Iroh(conn),
+            Instant::now(),
             BackendSendStream::Iroh(tx),
             BackendRecvStream::Iroh(rx),
             &client_id,
@@ -3594,6 +4356,7 @@ mod tests {
         client_sess
             .send_control(&pb::ControlEnvelope {
                 seq: 9,
+            client_sent_us: None,
                 payload: Some(pb::control_envelope::Payload::WebrtcSignal(
                     pb::WebRtcSignal {
                         kind: pb::web_rtc_signal::Kind::IceCandidate as i32,
@@ -3613,6 +4376,7 @@ mod tests {
         client_sess
             .send_control(&pb::ControlEnvelope {
                 seq: 10,
+            client_sent_us: None,
                 payload: Some(pb::control_envelope::Payload::WebrtcSignal(
                     pb::WebRtcSignal {
                         kind: pb::web_rtc_signal::Kind::Offer as i32,
@@ -3722,6 +4486,7 @@ mod tests {
                 sent_p2p_ctrl = true;
                 let tc = pb::ControlEnvelope {
                     seq: 20,
+            client_sent_us: None,
                     payload: Some(pb::control_envelope::Payload::TextCommit(
                         pb::TextCommitEvent {
                             window_id: 501,
@@ -3793,6 +4558,7 @@ mod tests {
         client_sess
             .send_control(&pb::ControlEnvelope {
                 seq: 21,
+            client_sent_us: None,
                 payload: Some(pb::control_envelope::Payload::WebrtcSignal(
                     pb::WebRtcSignal {
                         kind: pb::web_rtc_signal::Kind::FallbackRelay as i32,

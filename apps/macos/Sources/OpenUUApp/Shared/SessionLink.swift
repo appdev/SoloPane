@@ -6,6 +6,24 @@ enum StreamNetworkTier: String, Sendable {
     case wanRelay = "wan_relay"
 }
 
+struct HostAppIconPolicy {
+    private var compactSession: UInt64?
+
+    func useCompactIcons(on tier: StreamNetworkTier?) -> Bool {
+        tier == nil || tier == .wanRelay
+    }
+
+    mutating func sent(session: UInt64, compact: Bool) {
+        compactSession = compact ? session : nil
+    }
+
+    mutating func takeUpgrade(session: UInt64, tier: StreamNetworkTier?) -> Bool {
+        guard compactSession == session, !useCompactIcons(on: tier) else { return false }
+        compactSession = nil
+        return true
+    }
+}
+
 /// Keep the selected path with its quality tier, independently for each session.
 struct SessionLink: Sendable {
     let tier: StreamNetworkTier

@@ -63,6 +63,7 @@ pub struct SessionWindowController {
     apps_list_box: gtk4::ListBox,
     search_entry: gtk4::SearchEntry,
     status_banner: gtk4::Label,
+    unlock_retry_btn: gtk4::Button,
     proxy_windows: RefCell<HashMap<u32, ActiveProxyWindow>>,
     cached_apps: RefCell<Vec<RemoteAppSummary>>,
     link_badge_text: RefCell<String>,
@@ -99,12 +100,26 @@ impl SessionWindowController {
         root_box.set_margin_start(16);
         root_box.set_margin_end(16);
 
+        let status_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         let status_banner = gtk4::Label::new(Some(tr(
             "正在握手并获取远程应用列表...",
             "Handshaking & fetching remote applications...",
         )));
         status_banner.set_xalign(0.0);
+        status_banner.set_hexpand(true);
         status_banner.add_css_class("dim-label");
+
+        let unlock_retry_btn = gtk4::Button::with_label(tr("尝试解锁", "Try Unlock"));
+        unlock_retry_btn.add_css_class("suggested-action");
+        unlock_retry_btn.set_visible(false);
+        {
+            let br = session.bridge().clone();
+            unlock_retry_btn.connect_clicked(move |_| {
+                let _ = br.send_host_unlock_req();
+            });
+        }
+        status_row.append(&status_banner);
+        status_row.append(&unlock_retry_btn);
 
         let search_entry = gtk4::SearchEntry::new();
         search_entry.set_placeholder_text(Some(tr(
@@ -121,7 +136,7 @@ impl SessionWindowController {
         apps_list_box.add_css_class("boxed-list");
         scroller.set_child(Some(&apps_list_box));
 
-        root_box.append(&status_banner);
+        root_box.append(&status_row);
         root_box.append(&search_entry);
         root_box.append(&scroller);
         library_win.set_child(Some(&root_box));
@@ -135,6 +150,7 @@ impl SessionWindowController {
             apps_list_box,
             search_entry: search_entry.clone(),
             status_banner,
+            unlock_retry_btn,
             proxy_windows: RefCell::new(HashMap::new()),
             cached_apps: RefCell::new(Vec::new()),
             link_badge_text: RefCell::new("LAN".to_string()),
@@ -286,6 +302,40 @@ impl SessionWindowController {
                     };
                     pw.host_screen_btn.set_tooltip_text(Some(tip));
                 }
+            }
+            SessionUiEvent::HostLockStateUpdated {
+                phase,
+                auto_unlock_available,
+                status_hint,
+            } => {
+                let text = match phase {
+                    3 => tr("⏳ 被控端已锁屏，正在自动解锁…", "⏳ Remote host locked; unlocking automatically…").to_string(),
+                    2 | 4 => {
+                        let detail = match status_hint.as_str() {
+                            "disabled_on_host" => tr("🔒 被控端已锁屏（未开启自动解锁）", "🔒 Remote host locked (auto-unlock disabled)"),
+                            "no_secret" => tr("🔒 被控端已锁屏（尚未保存解锁凭据）", "🔒 Remote host locked (no secret saved)"),
+                            "needs_helper" => tr("🔒 被控端已锁屏（需在被控端批准解锁助手）", "🔒 Remote host locked (host helper needs approval)"),
+                            "needs_accessibility" => tr("🔒 被控端已锁屏（被控端解锁助手缺少辅助功能权限）", "🔒 Remote host locked (host unlock helper lacks Accessibility permission)"),
+                            "untrusted_peer" => tr("🔒 被控端已锁屏（新配对设备重连后生效）", "🔒 Remote host locked (reconnect as trusted peer)"),
+                            "rate_limited" => tr("🔒 解锁过于频繁，请稍后重试", "🔒 Unlock rate-limited; retry shortly"),
+                            "wrong_secret" => tr("⚠️ 自动解锁失败：被控端凭据无效", "⚠️ Auto-unlock failed: invalid credential"),
+                            "timeout" => tr("⚠️ 自动解锁超时，可重试或切换整屏桌面", "⚠️ Auto-unlock timed out"),
+                            "unsupported" => tr("🔒 被控端已锁屏（当前模式不支持自动解锁）", "🔒 Remote host locked (auto-unlock unavailable)"),
+                            _ => tr("🔒 被控端已锁屏", "🔒 Remote host is locked"),
+                        };
+                        if auto_unlock_available {
+                            format!("{detail} · {}", tr("可点击重新打开或触发解锁", "Re-open app to retry unlock"))
+                        } else {
+                            detail.to_string()
+                        }
+                    }
+                    _ => String::new(),
+                };
+                if !text.is_empty() {
+                    self.status_banner.set_text(&text);
+                }
+                self.unlock_retry_btn
+                    .set_visible((phase == 2 || phase == 4) && auto_unlock_available);
             }
             SessionUiEvent::CursorUpdated { kind } => {
                 let css_cursor = match kind.as_str() {

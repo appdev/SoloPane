@@ -642,6 +642,33 @@ impl CoreBridge {
         }
     }
 
+    pub fn send_host_lock_state(
+        &self,
+        phase: u32,
+        auto_unlock_available: bool,
+        status_hint: &str,
+    ) -> i32 {
+        let Ok(c_hint) = CString::new(status_hint) else {
+            return -1;
+        };
+        unsafe {
+            openuu_core::ffi::openuu_send_host_lock_state(
+                self.rt,
+                phase,
+                auto_unlock_available,
+                c_hint.as_ptr(),
+            )
+        }
+    }
+
+    pub fn send_host_unlock_req(&self) -> i32 {
+        unsafe { openuu_core::ffi::openuu_send_host_unlock_req(self.rt) }
+    }
+
+    pub fn host_active_peer_trusted(&self) -> i32 {
+        unsafe { openuu_core::ffi::openuu_host_active_peer_trusted(self.rt) }
+    }
+
     pub async fn probe_devices_online(&self, queries: &[DeviceProbeQuery]) -> String {
         let Ok(json) = serde_json::to_string(queries) else {
             return "[]".to_string();

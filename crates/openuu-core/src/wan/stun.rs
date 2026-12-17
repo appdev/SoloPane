@@ -92,6 +92,97 @@ pub(crate) async fn first_for_ice(
 }
 
 type Lookups = JoinSet<Option<(String, SocketAddr)>>;
+
+/// Send in socket order, then receive concurrently. Completion order says
+/// nothing about the router's allocation order. Repeat on a second destination
+/// to distinguish a sequential cone allocator from destination-dependent NAT.
+pub(crate) async fn punch_mappings(
+    sockets: &[Arc<UdpSocket>],
+    providers: &[&str],
+) -> Vec<[Option<SocketAddr>; 2]> {
+    let mut lookups = resolve_all(providers);
+    let mut requests: Vec<Vec<Request>> = (0..sockets.len()).map(|_| Vec::new()).collect();
+    let mut servers = Vec::new();
+    while let Some(result) = lookups.join_next().await {
+        let Ok(Some((name, to))) = result else {
+            continue;
+        };
+        if servers.contains(&to.ip()) {
+            continue;
+        }
+        servers.push(to.ip());
+        for (socket, batch) in sockets.iter().zip(&mut requests) {
+            let tx_id = rand::random();
+            let packet = build_stun_binding_request(&tx_id);
+            let failed = socket.send_to(&packet, to).await.is_err();
+            batch.push(Request {
+                name: name.clone(),
+                to,
+                tx_id,
+                answered: failed,
+            });
+        }
+        if servers.len() == 2 {
+            break;
+        }
+    }
+    let mut readers = JoinSet::new();
+    for (i, mut batch) in requests.into_iter().enumerate() {
+        let socket = Arc::clone(&sockets[i]);
+        readers.spawn(async move {
+            let mut found = [None; 2];
+            let mut buf = [0u8; 2048];
+            let mut deadline = Instant::now() + REPLY_LIMIT;
+            let mut replies = None;
+            while batch.iter().any(|r| !r.answered) {
+                tokio::select! {
+                    _ = sleep_until(deadline) => break,
+                    packet = receive(&socket, &mut replies, &mut buf) => {
+                        let Some((n, source)) = packet else { break };
+                        if let Some(s) = accept_reply(&mut batch, source, &buf[..n]) {
+                            found[s.sequence] = Some(s.addr);
+                            deadline = deadline.min(Instant::now() + DIAL_GRACE);
+                        }
+                    }
+                }
+            }
+            (i, found)
+        });
+    }
+    let mut mapped = vec![[None; 2]; sockets.len()];
+    while let Some(result) = readers.join_next().await {
+        if let Ok((i, sample)) = result {
+            mapped[i] = sample;
+        }
+    }
+    // Fast DNS doesn't imply a working provider. Race the original server
+    // list on silent sockets, without mixing retries into the ordered series.
+    let mut retries = JoinSet::new();
+    for (i, pair) in mapped.iter().enumerate() {
+        if *pair == [None; 2] {
+            let socket = Arc::clone(&sockets[i]);
+            let lookups = resolve_all(providers);
+            retries.spawn(async move {
+                let result = collect(
+                    &socket,
+                    lookups,
+                    Duration::ZERO,
+                    None,
+                    Duration::from_millis(420),
+                )
+                .await;
+                (i, result.samples.first().map(|s| s.addr))
+            });
+        }
+    }
+    while let Some(result) = retries.join_next().await {
+        if let Ok((i, sample)) = result {
+            mapped[i][0] = sample;
+        }
+    }
+    mapped
+}
+
 fn resolve_all(servers: &[&str]) -> Lookups {
     resolve_servers(servers, None)
 }
@@ -140,12 +231,38 @@ async fn select_destination(
     None
 }
 
+const CF_STUN_DOH_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
+
 async fn cloudflare_stun_address() -> Option<SocketAddr> {
-    let reply = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_millis(450))
-        .build()
-        .ok()?
+    static DOH_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    static DOH_CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(SocketAddr, std::time::Instant)>>> =
+        std::sync::OnceLock::new();
+
+    let cache = DOH_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((addr, fetched_at)) = *guard {
+            if fetched_at.elapsed() < CF_STUN_DOH_CACHE_TTL {
+                return Some(addr);
+            }
+        }
+    }
+
+    let client = match DOH_CLIENT.get() {
+        Some(c) => c.clone(),
+        None => {
+            let built = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_millis(450))
+                .pool_idle_timeout(Duration::from_secs(90))
+                .pool_max_idle_per_host(1)
+                .build()
+                .ok()?;
+            let _ = DOH_CLIENT.set(built.clone());
+            built
+        }
+    };
+
+    let reply = client
         .get("https://cloudflare-dns.com/dns-query?name=stun.cloudflare.com&type=A")
         .header(reqwest::header::ACCEPT, "application/dns-json")
         .send()
@@ -156,7 +273,11 @@ async fn cloudflare_stun_address() -> Option<SocketAddr> {
         .json::<serde_json::Value>()
         .await
         .ok()?;
-    cloudflare_a_record(&reply)
+    let resolved = cloudflare_a_record(&reply)?;
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((resolved, std::time::Instant::now()));
+    }
+    Some(resolved)
 }
 
 fn cloudflare_a_record(reply: &serde_json::Value) -> Option<SocketAddr> {
@@ -552,6 +673,37 @@ mod tests {
         msg.extend_from_slice(&port.to_be_bytes());
         msg.extend_from_slice(&[113, 88, 70, 225]);
         msg
+    }
+
+    #[tokio::test]
+    async fn punch_preserves_send_order_when_replies_are_reversed() {
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let name = server.local_addr().unwrap().to_string();
+        let mut sockets = Vec::new();
+        for _ in 0..6 {
+            sockets.push(Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap()));
+        }
+        let respond = async {
+            let mut packets = Vec::new();
+            for port in 4000..4006 {
+                let mut req = [0; 20];
+                let (_, from) = server.recv_from(&mut req).await.unwrap();
+                packets.push((reply(&req, port), from));
+            }
+            for (data, target) in packets.into_iter().rev() {
+                server.send_to(&data, target).await.unwrap();
+            }
+        };
+        let names = [name.as_str()];
+        let (result, _) = timeout(Duration::from_secs(2), async {
+            tokio::join!(punch_mappings(&sockets, &names), respond)
+        })
+        .await
+        .unwrap();
+        for (i, [first, second]) in result.into_iter().enumerate() {
+            assert_eq!(first.unwrap().port(), 4000 + i as u16);
+            assert!(second.is_none());
+        }
     }
 
     async fn verify_probe_handoff(ip: std::net::Ipv4Addr) {

@@ -112,11 +112,139 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
         private set => SetField(ref _openWindowCount, value);
     }
 
+    private List<RemoteAppWindowBrief> _remoteDisplays = new();
+    private uint _activeDisplayWindowId = MultiWindowCaptureManager.FullDesktopWindowId;
+
+    private static string DisplayPrefsPath =>
+        System.IO.Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "OpenUU",
+            "display_prefs.json"
+        );
+
+    private uint LoadRememberedDisplayWindowId()
+    {
+        try
+        {
+            string path = DisplayPrefsPath;
+            if (!System.IO.File.Exists(path)) return MultiWindowCaptureManager.FullDesktopWindowId;
+            var dict = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, uint>>(System.IO.File.ReadAllText(path));
+            if (dict != null && dict.TryGetValue(Id, out uint saved) &&
+                saved >= MultiWindowCaptureManager.FullDesktopWindowId &&
+                saved < MultiWindowCaptureManager.FullDesktopWindowId + (uint)MultiWindowCaptureManager.MaxFullDesktopDisplays)
+            {
+                return saved;
+            }
+        }
+        catch
+        {
+        }
+        return MultiWindowCaptureManager.FullDesktopWindowId;
+    }
+
+    private void SaveRememberedDisplayWindowId(uint windowId)
+    {
+        try
+        {
+            string path = DisplayPrefsPath;
+            string? dir = System.IO.Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) System.IO.Directory.CreateDirectory(dir);
+            Dictionary<string, uint> dict = new();
+            if (System.IO.File.Exists(path))
+            {
+                dict = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, uint>>(System.IO.File.ReadAllText(path)) ?? new();
+            }
+            dict[Id] = windowId;
+            System.IO.File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(dict));
+        }
+        catch
+        {
+        }
+    }
+
+    private uint ResolvePreferredDisplayWindowId()
+    {
+        uint remembered = LoadRememberedDisplayWindowId();
+        if (_remoteDisplays.Any(d => d.WindowId == remembered))
+            return remembered;
+        return _remoteDisplays.Count > 0 ? _remoteDisplays[0].WindowId : MultiWindowCaptureManager.FullDesktopWindowId;
+    }
+
+    private void SyncRemoteDisplays(IReadOnlyList<RemoteAppSummary> apps)
+    {
+        var desktopApp = apps.FirstOrDefault(a => a.BundleId == MultiWindowCaptureManager.FullDesktopBundleId);
+        _remoteDisplays = desktopApp?.Windows != null ? new List<RemoteAppWindowBrief>(desktopApp.Windows) : new();
+        if (_remoteDisplays.Count >= 2)
+        {
+            if (_knownWindows.TryGetValue(MultiWindowCaptureManager.FullDesktopWindowId, out var topoDesk) &&
+                !string.IsNullOrEmpty(topoDesk.Title))
+            {
+                var matchedByTopo = _remoteDisplays.FirstOrDefault(d =>
+                    !string.IsNullOrEmpty(d.Title) && topoDesk.Title.Contains(d.Title, StringComparison.Ordinal));
+                if (matchedByTopo != null)
+                {
+                    _activeDisplayWindowId = matchedByTopo.WindowId;
+                }
+                else if (!_remoteDisplays.Any(d => d.WindowId == _activeDisplayWindowId))
+                {
+                    _activeDisplayWindowId = ResolvePreferredDisplayWindowId();
+                }
+            }
+            else if (!_remoteDisplays.Any(d => d.WindowId == _activeDisplayWindowId))
+            {
+                _activeDisplayWindowId = ResolvePreferredDisplayWindowId();
+            }
+        }
+        else
+        {
+            _activeDisplayWindowId = MultiWindowCaptureManager.FullDesktopWindowId;
+        }
+        foreach (var pw in _proxyWindows.Values)
+            pw.SetHostDisplays(_remoteDisplays, _activeDisplayWindowId);
+    }
+
+    public void SelectFullDesktopDisplay(uint displayWindowId)
+    {
+        if (!IsConnected) return;
+        uint targetId = _remoteDisplays.Any(d => d.WindowId == displayWindowId)
+            ? displayWindowId
+            : (_remoteDisplays.Count > 0 ? _remoteDisplays[0].WindowId : MultiWindowCaptureManager.FullDesktopWindowId);
+        _activeDisplayWindowId = targetId;
+        SaveRememberedDisplayWindowId(targetId);
+        foreach (var pw in _proxyWindows.Values)
+            pw.SetHostDisplays(_remoteDisplays, _activeDisplayWindowId);
+        Bridge.StartRemoteSession(MultiWindowCaptureManager.FullDesktopBundleId, targetId);
+    }
+
     public bool AutoOpenFullDesktopOnConnect { get; set; }
     private bool _lastConnectUsedEmptyPassword;
     public Action<RemotePeerSession>? OnReauthPinNeeded { get; set; }
     public uint QualityMode { get; private set; } = 0;
     public bool PreferHevc { get; private set; } = true;
+
+    // Longest physical-pixel edge among open proxy windows so Auto / preset modes do not ask the Host
+    // to encode far more pixels than the Client window can display.
+    private int _displayLongEdge;
+    private readonly Dictionary<uint, int> _windowDisplayLongEdges = new();
+    private long _lastLongEdgeResendMs;
+    private int _longEdgeResendCount;
+
+    private static int QueryPrimaryDisplayLongEdgePx()
+    {
+        try
+        {
+            var bounds = System.Windows.Forms.Screen.PrimaryScreen?.Bounds;
+            if (bounds is { Width: > 0, Height: > 0 })
+                return Math.Clamp(Math.Max(bounds.Value.Width, bounds.Value.Height), 640, 3840);
+        }
+        catch
+        {
+        }
+        double dpi = Math.Max(1.0, Win32Interop.GetDpiScale(IntPtr.Zero));
+        int w = (int)Math.Ceiling(Win32Interop.GetSystemMetrics(Win32Interop.SM_CXSCREEN) * dpi);
+        int h = (int)Math.Ceiling(Win32Interop.GetSystemMetrics(Win32Interop.SM_CYSCREEN) * dpi);
+        return Math.Clamp(Math.Max(w, h), 640, 3840);
+    }
 
     public VideoStreamTelemetry? PrimaryVideoTelemetry
     {
@@ -142,13 +270,91 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
         }
     }
 
+    private uint EffectiveNegotiatedLongEdge()
+    {
+        if (QualityMode == StreamQualityModes.Locked)
+            return (uint)StreamQualityModes.LockedLongEdge;
+        // Mode 1 (Original / High) explicitly requests unthrottled source resolution (0 = Host native/tier max).
+        if (QualityMode == 1)
+            return 0u;
+        return _displayLongEdge > 0 ? (uint)_displayLongEdge : 0u;
+    }
+
+    public void UpdateDisplayLongEdge(uint windowId, int longEdge)
+    {
+        longEdge = Math.Clamp(longEdge, 640, 3840);
+        if (windowId != 0)
+            _windowDisplayLongEdges[windowId] = longEdge;
+
+        int next = _windowDisplayLongEdges.Count > 0 ? _windowDisplayLongEdges.Values.Max() : longEdge;
+        if (next == _displayLongEdge)
+            return;
+
+        _displayLongEdge = next;
+        _longEdgeResendCount = 0;
+        if (IsConnected && QualityMode != 1 && QualityMode != StreamQualityModes.Locked)
+        {
+            bool hevcSupported = VideoDisplayRenderer.ProbeHevcDecoderSupported();
+            SendQualityPreference(hevcSupported);
+        }
+    }
+
+    private void ForgetWindowDisplayLongEdge(uint windowId)
+    {
+        if (!_windowDisplayLongEdges.Remove(windowId))
+            return;
+
+        int next = _windowDisplayLongEdges.Count > 0
+            ? _windowDisplayLongEdges.Values.Max()
+            : QueryPrimaryDisplayLongEdgePx();
+        if (next == _displayLongEdge)
+            return;
+
+        _displayLongEdge = next;
+        _longEdgeResendCount = 0;
+        if (IsConnected && QualityMode != 1 && QualityMode != StreamQualityModes.Locked)
+        {
+            bool hevcSupported = VideoDisplayRenderer.ProbeHevcDecoderSupported();
+            SendQualityPreference(hevcSupported);
+        }
+    }
+
+    private void EnforceDisplayLongEdge(ProxyWindow pw, VideoStreamTelemetry snap)
+    {
+        if (!IsConnected || pw.IsFloatingPopover || _displayLongEdge <= 0 ||
+            QualityMode == 1 || QualityMode == StreamQualityModes.Locked)
+        {
+            return;
+        }
+
+        int encoded = Math.Max(snap.EncodedWidth, snap.EncodedHeight);
+        if (encoded <= _displayLongEdge + 2)
+        {
+            _longEdgeResendCount = 0;
+            return;
+        }
+
+        long now = Environment.TickCount64;
+        if (_longEdgeResendCount >= 5 || now - _lastLongEdgeResendMs < 1000)
+            return;
+
+        _lastLongEdgeResendMs = now;
+        _longEdgeResendCount++;
+        OpenUULogger.Shared.Debug(
+            "CLIENT",
+            $"[{Alias}] stream {snap.EncodedWidth}x{snap.EncodedHeight} exceeds display long edge {_displayLongEdge}; resending stream quality"
+        );
+        bool hevcSupported = VideoDisplayRenderer.ProbeHevcDecoderSupported();
+        SendQualityPreference(hevcSupported);
+    }
+
     private void SendQualityPreference(bool hevcSupported)
     {
         uint mode = QualityMode;
         bool locked = mode == StreamQualityModes.Locked;
         Bridge.SendStreamQuality(
             qualityMode: mode,
-            maxLongEdge: locked ? (uint)StreamQualityModes.LockedLongEdge : 0u,
+            maxLongEdge: EffectiveNegotiatedLongEdge(),
             maxFps: locked ? 60u : 0u,
             maxBitrateKbps: locked ? 8500u : 0u,
             preferHevc: !locked && PreferHevc && hevcSupported,
@@ -175,6 +381,8 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
     private bool _remoteIsMacOs = true;
     private string _remoteHostOs = "";
     private HostScreenPowerSnapshot _hostScreenPower = new();
+    private HostLockStateSnapshot _hostLockState = new();
+    public HostLockStateSnapshot HostLockState => _hostLockState;
     private bool _mapCtrlToMacCommandPref = true;
     public bool MapCtrlToMacCommandPref
     {
@@ -232,12 +440,13 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
     }
 
     public ObservableCollection<RemoteAppSummary> RemoteApps { get; } = new();
+    internal long IconRevision { get; private set; }
 
     private readonly Dictionary<uint, ProxyWindow> _proxyWindows = new();
     private readonly Dictionary<uint, WindowTopologyItem> _knownWindows = new();
     private readonly HashSet<uint> _locallyClosedWindows = new();
     private readonly Dictionary<string, ImageSource> _compositedIcons = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, string?> _compositedIconRawB64 = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (string? Base64, int Pixels)> _iconSources = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _latestBadges = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _openedBundleIds = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<uint, string> _windowToBundleId = new();
@@ -270,6 +479,9 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
         Bridge = new OpenUUBridge(configDir: configDir);
         if (wanConfig != null)
             Bridge.SetWanConfig(wanConfig);
+
+        _displayLongEdge = QueryPrimaryDisplayLongEdgePx();
+        OpenUULogger.Shared.Debug("CLIENT", $"[{Alias}] initial display long edge {_displayLongEdge}px");
 
         SetupCallbacks();
     }
@@ -435,6 +647,23 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
                         }
                         break;
                     }
+                    case "host_lock_state":
+                    {
+                        uint rawPhase = (uint)Math.Clamp(evt.Phase ?? 0, 0, 4);
+                        var snap = new HostLockStateSnapshot(
+                            Phase: (HostLockPhase)rawPhase,
+                            AutoUnlockAvailable: evt.AutoUnlockAvailable ?? false,
+                            StatusHint: evt.StatusHint ?? ""
+                        );
+                        if (_hostLockState != snap)
+                        {
+                            _hostLockState = snap;
+                            foreach (var win in _proxyWindows.Values)
+                                win.SetHostLockState(_hostLockState);
+                            OnStateMutated?.Invoke();
+                        }
+                        break;
+                    }
                     case "cursor":
                     {
                         if (!string.IsNullOrEmpty(evt.Kind))
@@ -466,17 +695,10 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
                             RemoteApps.Clear();
                             foreach (var app in evt.Apps)
                             {
-                                if (!_compositedIconRawB64.TryGetValue(app.BundleId, out var prevB64) ||
-                                    !string.Equals(prevB64, app.IconPngB64, StringComparison.Ordinal) ||
-                                    !_compositedIcons.TryGetValue(app.BundleId, out var comp))
-                                {
-                                    comp = IconCompositor.CompositeWithOpenUUBadge(app.IconPngB64);
-                                    _compositedIcons[app.BundleId] = comp;
-                                    _compositedIconRawB64[app.BundleId] = app.IconPngB64;
-                                }
-                                app.DisplayIcon = comp;
+                                app.DisplayIcon = UpdateAppIcon(app);
                                 RemoteApps.Add(app);
                             }
+                            SyncRemoteDisplays(evt.Apps);
                             OnStateMutated?.Invoke();
                         }
                         break;
@@ -637,6 +859,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
 
     public void Connect(string password, bool autoOpenDesktop = false)
     {
+        ResetAppIcons();
         AutoOpenFullDesktopOnConnect = autoOpenDesktop;
         _lastConnectUsedEmptyPassword = string.IsNullOrWhiteSpace(password);
         ConnectingStartedAtUtc = DateTime.UtcNow;
@@ -672,16 +895,59 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
 
     public void RefreshApps() => Bridge.RequestAppList();
 
+    private void ResetAppIcons()
+    {
+        RemoteApps.Clear();
+        _compositedIcons.Clear();
+        _iconSources.Clear();
+    }
+
+    private ImageSource UpdateAppIcon(RemoteAppSummary app)
+    {
+        string bundle = app.BundleId;
+        _iconSources.TryGetValue(bundle, out var source);
+        _compositedIcons.TryGetValue(bundle, out var current);
+        if (current != null && (string.IsNullOrEmpty(app.IconPngB64) || source.Base64 == app.IconPngB64))
+            return current;
+
+        using var raw = IconCompositor.DecodeBase64ToBitmap(app.IconPngB64);
+        int pixels = raw == null ? 0 : Math.Min(raw.Width, raw.Height);
+        if (current != null && (raw == null || pixels < source.Pixels)) return current;
+
+        using var bitmap = IconCompositor.CompositeWithOpenUUBadgeBitmap(raw);
+        var icon = IconCompositor.BitmapToFrozenImageSource(bitmap);
+        _iconSources[bundle] = (app.IconPngB64, pixels);
+        _compositedIcons[bundle] = icon;
+        IconRevision++;
+        foreach (var (id, window) in _proxyWindows)
+        {
+            if (_windowToBundleId.TryGetValue(id, out var bid) &&
+                string.Equals(bid, bundle, StringComparison.OrdinalIgnoreCase) &&
+                _knownWindows.TryGetValue(id, out var item) && item.Kind != 2 &&
+                string.IsNullOrEmpty(item.IconPngB64))
+                window.UpdateTaskbarIcon(icon);
+        }
+        return icon;
+    }
+
     public void OpenApp(RemoteAppSummary app)
     {
         _locallyClosedWindows.Clear();
         VideoRouter.UnsuppressAll();
         _openedBundleIds.Add(app.BundleId);
         _lastOpenedBundleId = app.BundleId;
-        if (!_compositedIcons.ContainsKey(app.BundleId))
-            _compositedIcons[app.BundleId] = IconCompositor.CompositeWithOpenUUBadge(app.IconPngB64);
+        UpdateAppIcon(app);
 
-        Bridge.StartRemoteSession(app.BundleId, 0);
+        uint startWindowId = 0;
+        if (string.Equals(app.BundleId, MultiWindowCaptureManager.FullDesktopBundleId, StringComparison.OrdinalIgnoreCase))
+        {
+            uint preferred = _remoteDisplays.Count >= 2
+                ? ResolvePreferredDisplayWindowId()
+                : LoadRememberedDisplayWindowId();
+            _activeDisplayWindowId = preferred;
+            startWindowId = preferred;
+        }
+        Bridge.StartRemoteSession(app.BundleId, startWindowId);
         OnStatusLog?.Invoke(L10n.F("sess.log_opening_app", Alias, app.Name));
     }
 
@@ -702,7 +968,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
     public void CleanupSessionWindows()
     {
         AudioPlayer.Stop();
-        RemoteApps.Clear();
+        ResetAppIcons();
         LinkBadge = "";
         VideoRouter.SetWanJitterMode(false);
         foreach (var pw in _proxyWindows.Values)
@@ -713,6 +979,9 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
         _knownWindows.Clear();
         _windowToBundleId.Clear();
         _openedBundleIds.Clear();
+        _windowDisplayLongEdges.Clear();
+        _displayLongEdge = QueryPrimaryDisplayLongEdgePx();
+        _longEdgeResendCount = 0;
         _lastOpenedBundleId = null;
     }
 
@@ -790,6 +1059,19 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
         foreach (var item in remoteWindows)
         {
             _knownWindows[item.WindowId] = item;
+            if (item.WindowId == MultiWindowCaptureManager.FullDesktopWindowId &&
+                _remoteDisplays.Count >= 2 &&
+                !string.IsNullOrEmpty(item.Title))
+            {
+                var matchedDisplay = _remoteDisplays.FirstOrDefault(d =>
+                    !string.IsNullOrEmpty(d.Title) && item.Title.Contains(d.Title, StringComparison.Ordinal));
+                if (matchedDisplay != null && matchedDisplay.WindowId != _activeDisplayWindowId)
+                {
+                    _activeDisplayWindowId = matchedDisplay.WindowId;
+                    foreach (var p in _proxyWindows.Values)
+                        p.SetHostDisplays(_remoteDisplays, _activeDisplayWindowId);
+                }
+            }
             if (_proxyWindows.TryGetValue(item.WindowId, out var pw))
             {
                 ApplyTopologyToProxyWindow(item, pw);
@@ -853,9 +1135,15 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
         pw.SetQualityMode(QualityMode);
         pw.SetRemoteHostOs(_remoteHostOs);
         pw.SetHostScreenPower(_hostScreenPower);
+        pw.SetHostLockState(_hostLockState);
+        pw.SetHostDisplays(_remoteDisplays, _activeDisplayWindowId);
         pw.OnToggleAudioMute = () => IsAudioMuted = !IsAudioMuted;
         pw.OnSelectQualityMode = mode => ApplyStreamQuality(mode, PreferHevc);
+        pw.OnSelectHostDisplay = SelectFullDesktopDisplay;
+        pw.OnDisplayLongEdgeChanged = UpdateDisplayLongEdge;
+        pw.OnTelemetry = snap => EnforceDisplayLongEdge(pw, snap);
         pw.OnRequestHostScreenOff = targetOff => Bridge.SendHostScreenPowerRequest(targetOff);
+        pw.OnRequestHostUnlock = () => Bridge.SendHostUnlockRequest();
         if (_windowToBundleId.TryGetValue(windowId, out var badgeBid) &&
             _latestBadges.TryGetValue(badgeBid, out var badgeText) &&
             !string.IsNullOrEmpty(badgeText))
@@ -870,6 +1158,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
             _locallyClosedWindows.Add(closedId);
             _proxyWindows.Remove(closedId);
             VideoRouter.Suppress(closedId);
+            ForgetWindowDisplayLongEdge(closedId);
 
             var childIds = _knownWindows.Values
                 .Where(w => w.ParentWindowId == closedId)

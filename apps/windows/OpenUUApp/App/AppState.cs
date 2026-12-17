@@ -24,6 +24,7 @@ public sealed class UserPrefsModel
     public bool SilentClick { get; set; } = true;
     public bool HoverCursor { get; set; } = true;
     public bool PreventSleep { get; set; } = true;
+    public bool LockOnDisconnect { get; set; } = false;
     public bool ClipboardSync { get; set; } = true;
     public bool NotificationSync { get; set; } = true;
     public bool RemoteAudioSync { get; set; } = true;
@@ -36,7 +37,7 @@ public sealed class UserPrefsModel
     public string CaptureScheme { get; set; } = "main";
     public double DrawerHeight { get; set; } = 215.0;
     public bool SuppressAntiFraudWarning { get; set; } = false;
-    public string UpdatePolicy { get; set; } = "launch_and_daily";
+    public string UpdatePolicy { get; set; } = "manual";
     public string UpdateChannel { get; set; } = "stable";
     public long LastUpdateCheckEpoch { get; set; } = 0;
     public string SkippedUpdateVersion { get; set; } = "";
@@ -391,6 +392,135 @@ public sealed class AppState : ObservableBase, IDisposable
         }
     }
 
+    private bool _lockScreenOnDisconnect = false;
+    public bool LockScreenOnDisconnect
+    {
+        get => _lockScreenOnDisconnect;
+        set
+        {
+            if (SetField(ref _lockScreenOnDisconnect, value))
+            {
+                _prefs.LockOnDisconnect = value;
+                SavePrefs();
+                PushServicePatchIfActive(new ServiceHostConfigPatch { LockScreenOnDisconnect = value });
+            }
+        }
+    }
+
+    private bool _autoUnlockEnabled = false;
+    public bool AutoUnlockEnabled
+    {
+        get => _autoUnlockEnabled;
+        set
+        {
+            if (SetField(ref _autoUnlockEnabled, value))
+            {
+                PushServicePatchIfActive(new ServiceHostConfigPatch { AutoUnlockEnabled = value });
+            }
+        }
+    }
+
+    private bool _relockAfterAutoUnlock = true;
+    public bool RelockAfterAutoUnlock
+    {
+        get => _relockAfterAutoUnlock;
+        set
+        {
+            if (SetField(ref _relockAfterAutoUnlock, value))
+            {
+                PushServicePatchIfActive(new ServiceHostConfigPatch { RelockAfterAutoUnlock = value });
+            }
+        }
+    }
+
+    private string _unlockCredentialKind = "password";
+    public string UnlockCredentialKind
+    {
+        get => _unlockCredentialKind;
+        set
+        {
+            string normalized = string.Equals(value, "pin", StringComparison.OrdinalIgnoreCase) ? "pin" : "password";
+            if (SetField(ref _unlockCredentialKind, normalized))
+            {
+                PushServicePatchIfActive(new ServiceHostConfigPatch { UnlockCredentialKind = normalized });
+            }
+        }
+    }
+
+    private bool _unlockHasSecret;
+    public bool UnlockHasSecret
+    {
+        get => _unlockHasSecret;
+        private set => SetField(ref _unlockHasSecret, value);
+    }
+
+    private string _unlockSecretVerifiedAt = "";
+    public string UnlockSecretVerifiedAt
+    {
+        get => _unlockSecretVerifiedAt;
+        private set => SetField(ref _unlockSecretVerifiedAt, value);
+    }
+
+    private string _unlockRecommendedKind = "password";
+    public string UnlockRecommendedKind
+    {
+        get => _unlockRecommendedKind;
+        private set => SetField(ref _unlockRecommendedKind, value);
+    }
+
+    private bool _unlockCircuitTripped;
+    public bool UnlockCircuitTripped
+    {
+        get => _unlockCircuitTripped;
+        private set => SetField(ref _unlockCircuitTripped, value);
+    }
+
+    public async Task<(bool Ok, string Error)> SaveUnlockSecretAsync(string secret, string credentialKind)
+    {
+        if (!IsServiceModeActive)
+            return (false, "needs_service");
+        var resp = await ServiceIpcClient.SendAsync(new ServiceIpcRequest
+        {
+            Cmd = "set_unlock_secret",
+            Secret = secret,
+            CredentialKind = credentialKind,
+            SinceLogId = _lastServiceLogId
+        }, 6000).ConfigureAwait(false);
+        if (resp?.Status != null)
+        {
+            System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
+            {
+                ApplyServiceStatus(resp.Status, syncWanFields: false);
+                StateMutated?.Invoke();
+            });
+        }
+        return resp is { Ok: true }
+            ? (true, "")
+            : (false, resp?.Error ?? "ipc_failed");
+    }
+
+    public async Task<bool> ClearUnlockSecretAsync()
+    {
+        if (!IsServiceModeActive)
+            return false;
+        var resp = await ServiceIpcClient.SendAsync(new ServiceIpcRequest
+        {
+            Cmd = "clear_unlock_secret",
+            SinceLogId = _lastServiceLogId
+        }, 3000).ConfigureAwait(false);
+        if (resp?.Status != null)
+        {
+            System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
+            {
+                ApplyServiceStatus(resp.Status, syncWanFields: false);
+                StateMutated?.Invoke();
+            });
+        }
+        return resp is { Ok: true };
+    }
+
+    private bool _hasActiveHostClient;
+
     private bool _mapCtrlToMacCommand = true;
     public bool MapCtrlToMacCommand
     {
@@ -625,6 +755,13 @@ public sealed class AppState : ObservableBase, IDisposable
         private set => SetField(ref _wanAllowDirectInterface, value);
     }
 
+    private bool _wanAllowCrossSubnetLan;
+    public bool WanAllowCrossSubnetLan
+    {
+        get => _wanAllowCrossSubnetLan;
+        private set => SetField(ref _wanAllowCrossSubnetLan, value);
+    }
+
     private string? _selectedSessionId;
     public string? SelectedSessionId
     {
@@ -768,6 +905,7 @@ public sealed class AppState : ObservableBase, IDisposable
         _silentClickMode = _prefs.SilentClick;
         _hoverCursorSync = _prefs.HoverCursor;
         _preventDisplaySleep = _prefs.PreventSleep;
+        _lockScreenOnDisconnect = _prefs.LockOnDisconnect;
         _clipboardSyncEnabled = _prefs.ClipboardSync;
         _notificationSyncEnabled = _prefs.NotificationSync;
         _remoteAudioEnabled = _prefs.RemoteAudioSync;
@@ -849,6 +987,18 @@ public sealed class AppState : ObservableBase, IDisposable
         CaptureManager.SetAudioPreferences(effectiveEnabled, effectiveMuteHost);
     }
 
+    private void PushNonServiceHostLockState()
+    {
+        if (!_hasActiveHostClient) return;
+        uint sid = 0;
+        try { sid = (uint)Math.Max(0, System.Diagnostics.Process.GetCurrentProcess().SessionId); } catch { }
+        bool locked = Win32Interop.IsSessionLocked(sid);
+        if (locked)
+            HostBridge.SendHostLockState((uint)HostLockPhase.Locked, false, "unsupported");
+        else
+            HostBridge.SendHostLockState((uint)HostLockPhase.Unlocked, false, "ok");
+    }
+
     private void SetupHostCallbacks()
     {
         HostBridge.OnStatus = msg =>
@@ -860,6 +1010,7 @@ public sealed class AppState : ObservableBase, IDisposable
 
                 if (msg.StartsWith("client connected:", StringComparison.OrdinalIgnoreCase))
                 {
+                    _hasActiveHostClient = true;
                     MobileViewport.CancelDisconnectGrace();
                     _clientRequestedAudioEnabled = true;
                     _clientRequestedMuteHost = null;
@@ -869,11 +1020,14 @@ public sealed class AppState : ObservableBase, IDisposable
                     RefreshIdentitySnapshot();
                     ClipboardSync.Start();
                     PushHostAppListToClient();
+                    PushNonServiceHostLockState();
                     NotificationMonitor.Start();
                     CaptureManager.RequestAllKeyframes();
                 }
                 else if (msg.Contains("disconnected", StringComparison.OrdinalIgnoreCase))
                 {
+                    bool wasConnected = _hasActiveHostClient;
+                    _hasActiveHostClient = false;
                     _clientRequestedAudioEnabled = true;
                     _clientRequestedMuteHost = null;
                     HostLinkBadge = "";
@@ -884,6 +1038,8 @@ public sealed class AppState : ObservableBase, IDisposable
                     if (ConnectedHostCount == 0)
                         ClipboardSync.Stop();
                     StopAllHostStreams();
+                    if (wasConnected && _lockScreenOnDisconnect)
+                        SleepPreventer.LockScreen();
                 }
                 StateMutated?.Invoke();
             });
@@ -977,6 +1133,11 @@ public sealed class AppState : ObservableBase, IDisposable
                     });
                     break;
                 }
+                case "host_unlock_req":
+                {
+                    System.Windows.Application.Current?.Dispatcher.BeginInvoke(PushNonServiceHostLockState);
+                    break;
+                }
                 case "start_session":
                 {
                     string bid = evt.BundleId ?? "";
@@ -1022,16 +1183,29 @@ public sealed class AppState : ObservableBase, IDisposable
                 }
                 case "clipboard_sync":
                 {
-                    System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
+                    var disp = System.Windows.Application.Current?.Dispatcher;
+                    if (disp != null)
                     {
-                        ClipboardSync.ApplyRemoteClipboard(
-                            evt.ContentHash ?? "",
-                            evt.ClipKind ?? 0,
-                            evt.Text,
-                            evt.MimeType,
-                            evt.ImageB64
-                        );
-                    });
+                        var commitToken = InputInjector.BeginPendingClipboardCommit();
+                        disp.BeginInvoke(() =>
+                        {
+                            try
+                            {
+                                ClipboardSync.ApplyRemoteClipboard(
+                                    evt.ContentHash ?? "",
+                                    evt.ClipKind ?? 0,
+                                    evt.Text,
+                                    evt.MimeType,
+                                    evt.ImageB64,
+                                    sourceBridge: HostBridge
+                                );
+                            }
+                            finally
+                            {
+                                commitToken.Complete();
+                            }
+                        });
+                    }
                     break;
                 }
                 case "file_drop":
@@ -1093,6 +1267,21 @@ public sealed class AppState : ObservableBase, IDisposable
         {
             System.Windows.Application.Current?.Dispatcher.BeginInvoke(() => StatusLog = L10n.F("host.log_prefix", msg));
         };
+        CaptureManager.OnFullDesktopMonitorChanged = mon => InputInjector.SetFullDesktopMonitor(mon);
+        CaptureManager.OnDisplaysTopologyChanged = () =>
+        {
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    var apps = WindowCatalog.BuildHostAppSummaries(false, MobileViewport);
+                    HostBridge.SendAppList(apps);
+                }
+                catch
+                {
+                }
+            });
+        };
 
         InputInjector.IsCurrentProcessAdmin = IsRunningAsAdministrator;
         InputInjector.SilentMode = _silentClickMode;
@@ -1149,7 +1338,8 @@ public sealed class AppState : ObservableBase, IDisposable
         RelayAuthToken = WanRelayAuthToken.Trim(),
         EnablePublicFallback = WanEnablePublicFallback,
         AllowInsecureTls = WanAllowInsecureTls,
-        AllowDirectInterface = WanAllowDirectInterface
+        AllowDirectInterface = WanAllowDirectInterface,
+        AllowCrossSubnetLan = WanAllowCrossSubnetLan
     };
 
     public RemotePeerSession? GetSession(string deviceId)
@@ -1355,6 +1545,7 @@ public sealed class AppState : ObservableBase, IDisposable
         sess.OnConnected = (connectedSess, remoteName, remoteDevId) =>
         {
             ClipboardSync.Start();
+            ClipboardSync.ResetPeerState(connectedSess.Bridge);
             if (Tailscale.Mode != TailMode.Off)
             {
                 var active = connectedSess.Bridge.GetIdentitySnapshot();
@@ -1377,10 +1568,14 @@ public sealed class AppState : ObservableBase, IDisposable
         };
         sess.OnRemoteClipboard = (hash, kind, text, mime, imgB64) =>
         {
-            ClipboardSync.ApplyRemoteClipboard(hash, kind, text, mime, imgB64);
+            ClipboardSync.ApplyRemoteClipboard(hash, kind, text, mime, imgB64, sourceBridge: sess.Bridge);
         };
         sess.OnRemoteClipboardFile = EnqueueClipboardFile;
-        sess.OnBeforePasteShortcut = () => ClipboardSync.SyncNowIfChanged();
+        sess.OnBeforePasteShortcut = () =>
+        {
+            if (sess.IsConnected)
+                ClipboardSync.SyncNowIfChanged(sess.Bridge);
+        };
         sess.OnPresentNotification = (srcSess, bid, appTitle, title, sub, body, icon) =>
         {
             ClientNotificationManager.PresentRemoteNotification(
@@ -1491,6 +1686,7 @@ public sealed class AppState : ObservableBase, IDisposable
         WanEnablePublicFallback = cfg.EnablePublicFallback;
         WanAllowInsecureTls = cfg.AllowInsecureTls;
         WanAllowDirectInterface = cfg.AllowDirectInterface;
+        WanAllowCrossSubnetLan = cfg.AllowCrossSubnetLan;
     }
 
     public void ProbeAllSavedDevicesNow()
@@ -1516,6 +1712,7 @@ public sealed class AppState : ObservableBase, IDisposable
     public bool SaveWanSettings(WanConfigModel cfg)
     {
         bool directChanged = cfg.AllowDirectInterface != WanAllowDirectInterface;
+        bool serverChanged = !cfg.HasSameServerSettings(CurrentWanConfigModel());
         if (!HostBridge.SetWanConfig(cfg))
         {
             StatusLog = L10n.T("state.wan_save_failed");
@@ -1533,7 +1730,7 @@ public sealed class AppState : ObservableBase, IDisposable
         RefreshIdentitySnapshot(syncWanFields: !IsServiceModeActive);
         ProbeAllSavedDevicesNow();
         StatusLog = L10n.T(directChanged ? "state.direct_interface_saved"
-            : IsHostRunning ? "state.wan_saved_restart" : "state.wan_saved");
+            : (IsHostRunning && serverChanged) ? "state.wan_saved_restart" : "state.wan_saved");
         return true;
     }
 
@@ -1730,6 +1927,10 @@ public sealed class AppState : ObservableBase, IDisposable
         SilentClickMode = _silentClickMode,
         HoverCursorSync = _hoverCursorSync,
         PreventDisplaySleep = _preventDisplaySleep,
+        LockScreenOnDisconnect = _lockScreenOnDisconnect,
+        AutoUnlockEnabled = _autoUnlockEnabled,
+        RelockAfterAutoUnlock = _relockAfterAutoUnlock,
+        UnlockCredentialKind = _unlockCredentialKind,
         AppLanguage = L10n.Selection.ToCode(),
         WanConfig = CurrentWanConfigModel()
     };
@@ -1901,6 +2102,29 @@ public sealed class AppState : ObservableBase, IDisposable
             }
 
             HostLinkBadge = st.HostLinkBadge ?? "";
+            AutoUnlockEnabled = st.AutoUnlockEnabled;
+            RelockAfterAutoUnlock = st.RelockAfterAutoUnlock;
+            UnlockCredentialKind = string.IsNullOrWhiteSpace(st.UnlockCredentialKind) ? "password" : st.UnlockCredentialKind;
+            UnlockHasSecret = st.UnlockHasSecret;
+            UnlockSecretVerifiedAt = st.UnlockSecretVerifiedAt ?? "";
+            UnlockRecommendedKind = string.IsNullOrWhiteSpace(st.UnlockRecommendedKind) ? "password" : st.UnlockRecommendedKind;
+            bool wasTripped = _unlockCircuitTripped;
+            UnlockCircuitTripped = st.UnlockCircuitTripped;
+            if (!wasTripped && st.UnlockCircuitTripped)
+            {
+                try
+                {
+                    ClientNotifications.TrayIcon?.ShowBalloonTip(
+                        6000,
+                        "OpenUU",
+                        L10n.T("unlock.status_circuit_tripped"),
+                        System.Windows.Forms.ToolTipIcon.Warning
+                    );
+                }
+                catch
+                {
+                }
+            }
 
             var merged = new Dictionary<string, TrustedPeerModel>();
             foreach (var p in st.TrustedPeers)
@@ -1985,6 +2209,7 @@ public sealed class AppState : ObservableBase, IDisposable
             seededCfg.SilentClickMode = _silentClickMode;
             seededCfg.HoverCursorSync = _hoverCursorSync;
             seededCfg.PreventDisplaySleep = _preventDisplaySleep;
+            seededCfg.LockScreenOnDisconnect = _lockScreenOnDisconnect;
             seededCfg.AppLanguage = L10n.Selection.ToCode();
             seededCfg.WanConfig = CurrentWanConfigModel();
             ServiceHostConfigStore.Save(OpenUUServiceConstants.ServiceHostConfigPath, seededCfg);
@@ -2240,7 +2465,11 @@ public sealed class AppState : ObservableBase, IDisposable
             list = new List<string>();
             _pendingDroppedFiles[key] = list;
         }
-        list.Add(filePath);
+        bool isBatchUpdate = list.Count > 0;
+        if (!list.Contains(filePath, StringComparer.OrdinalIgnoreCase))
+            list.Add(filePath);
+
+        ClipboardSync.ApplyRemoteClipboardFiles(list.ToList(), isBatchUpdate: isBatchUpdate);
 
         if (_pendingDropCts.Remove(key, out var old)) old.Cancel();
         var cts = new CancellationTokenSource();
@@ -2251,12 +2480,11 @@ public sealed class AppState : ObservableBase, IDisposable
         {
             try
             {
-                await Task.Delay(140, ct);
+                await Task.Delay(400, ct);
                 System.Windows.Application.Current?.Dispatcher.Invoke(() =>
                 {
                     _pendingDropCts.Remove(key);
-                    if (_pendingDroppedFiles.Remove(key, out var files) && files.Count > 0)
-                        ClipboardSync.ApplyRemoteClipboardFiles(files);
+                    _pendingDroppedFiles.Remove(key);
                 });
             }
             catch

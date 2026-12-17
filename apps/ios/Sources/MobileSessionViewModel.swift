@@ -236,6 +236,8 @@ final class MobileSessionViewModel: ObservableObject {
     @Published var discoveredPeers: [DiscoveredPeer] = []
     @Published var identity: IdentitySnapshotModel?
     @Published var remoteApps: [RemoteAppSummary] = []
+    @Published var remoteDisplays: [RemoteAppWindowBrief] = []
+    @Published var activeDisplayWindowID: UInt32 = OpenUUConstants.fullDesktopWindowID
     @Published var appIcons: [String: UIImage] = [:]
 
     // Multi-window topology & popovers
@@ -414,10 +416,12 @@ final class MobileSessionViewModel: ObservableObject {
 
     let bridge: OpenUUBridge
     let deviceBook: DeviceBookStore
+    #if !OPENUU_APP_STORE
     var updater = MobileAppUpdater()
+    #endif
     let videoRenderer = IOSVideoDisplayRenderer()
     let audioPlayer = IOSAudioStreamPlayer()
-    private var updaterCancellables: Set<AnyCancellable> = []
+    private var observationCancellables: Set<AnyCancellable> = []
 
     private let activeWindowIDBox = LockedValue<UInt32>(0)
     private let popoverRenderersBox = LockedValue<[UInt32: IOSVideoDisplayRenderer]>([:])
@@ -490,6 +494,7 @@ final class MobileSessionViewModel: ObservableObject {
         startDiscoveryPolling()
         appendLog(L10n.f("vm.core_ready", finalDeviceName, MobileAppVersion.display))
 
+        #if !OPENUU_APP_STORE
         updater.coordURLProvider = { [weak self] in
             self?.wanConfig.coord_url ?? OpenUUConstants.defaultCoordURL
         }
@@ -498,10 +503,11 @@ final class MobileSessionViewModel: ObservableObject {
         }
         updater.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
-        }.store(in: &updaterCancellables)
+        }.store(in: &observationCancellables)
+        #endif
         AppLanguageManager.shared.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
-        }.store(in: &updaterCancellables)
+        }.store(in: &observationCancellables)
         NotificationCenter.default.addObserver(
             forName: .openuuLanguageDidChange,
             object: nil,
@@ -511,7 +517,9 @@ final class MobileSessionViewModel: ObservableObject {
                 self?.refreshLocalizedLinkBadge()
             }
         }
+        #if !OPENUU_APP_STORE
         updater.startScheduledChecks()
+        #endif
 
         checkAndStartE2EIfConfigured()
     }
@@ -609,6 +617,7 @@ final class MobileSessionViewModel: ObservableObject {
         videoRenderer.onTelemetryUpdated = { [weak self] telemetry in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                guard telemetry.windowID == 0 || telemetry.windowID == self.activeWindowIDBox.value else { return }
                 self.videoTelemetry = telemetry
                 self.handleDecodedFramesProgress(telemetry)
             }
@@ -1117,8 +1126,73 @@ final class MobileSessionViewModel: ObservableObject {
         )
     }
 
+    private var activeRemoteDeviceKey: String {
+        let tgt = lastConnectedTarget.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !tgt.isEmpty { return tgt }
+        if case .connected(let hostName) = phase {
+            let cleanHost = hostName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !cleanHost.isEmpty { return cleanHost }
+        }
+        return "default"
+    }
+
+    private func loadRememberedDisplayWindowID() -> UInt32 {
+        let raw = UserDefaults.standard.integer(forKey: "openuu.ios.lastDisplay.\(activeRemoteDeviceKey)")
+        let base = Int(OpenUUConstants.fullDesktopWindowID)
+        if raw >= base && raw < base + 16 {
+            return UInt32(raw)
+        }
+        return OpenUUConstants.fullDesktopWindowID
+    }
+
+    private func saveRememberedDisplayWindowID(_ windowID: UInt32) {
+        UserDefaults.standard.set(Int(windowID), forKey: "openuu.ios.lastDisplay.\(activeRemoteDeviceKey)")
+    }
+
+    private func resolvePreferredDisplayWindowID() -> UInt32 {
+        let remembered = loadRememberedDisplayWindowID()
+        if remoteDisplays.contains(where: { $0.window_id == remembered }) {
+            return remembered
+        }
+        return remoteDisplays.first?.window_id ?? OpenUUConstants.fullDesktopWindowID
+    }
+
+    private func syncRemoteDisplays(from apps: [RemoteAppSummary]) {
+        let desktopApp = apps.first(where: { $0.bundle_id == OpenUUConstants.fullDesktopBundleID })
+        let displays = desktopApp?.windows ?? []
+        remoteDisplays = displays
+        if displays.count >= 2 {
+            if let fullDesk = normalWindows.first(where: { $0.window_id == OpenUUConstants.fullDesktopWindowID }),
+               let matchedByTopo = displays.first(where: { !$0.title.isEmpty && fullDesk.title.contains($0.title) }) {
+                activeDisplayWindowID = matchedByTopo.window_id
+            } else if !displays.contains(where: { $0.window_id == activeDisplayWindowID }) {
+                activeDisplayWindowID = resolvePreferredDisplayWindowID()
+            }
+        } else {
+            activeDisplayWindowID = OpenUUConstants.fullDesktopWindowID
+        }
+    }
+
     func openFullDesktop() {
-        openRemoteApp(bundleID: OpenUUConstants.fullDesktopBundleID, appName: L10n.t("ws.full_desktop_title"))
+        let targetDisplay = remoteDisplays.count >= 2
+            ? resolvePreferredDisplayWindowID()
+            : loadRememberedDisplayWindowID()
+        activeDisplayWindowID = targetDisplay
+        openRemoteApp(
+            bundleID: OpenUUConstants.fullDesktopBundleID,
+            appName: L10n.t("ws.full_desktop_title"),
+            windowID: targetDisplay
+        )
+    }
+
+    func selectFullDesktopDisplay(_ displayWindowID: UInt32) {
+        guard phase.isConnected else { return }
+        let targetID = remoteDisplays.contains(where: { $0.window_id == displayWindowID })
+            ? displayWindowID
+            : (remoteDisplays.first?.window_id ?? OpenUUConstants.fullDesktopWindowID)
+        activeDisplayWindowID = targetID
+        saveRememberedDisplayWindowID(targetID)
+        bridge.startRemoteSession(bundleID: OpenUUConstants.fullDesktopBundleID, windowID: targetID)
     }
 
     func selectWindow(_ windowID: UInt32) {
@@ -1295,6 +1369,19 @@ final class MobileSessionViewModel: ObservableObject {
 
     func currentLogicalSize() -> CGSize {
         let winID = activeWindowIDBox.value
+        // Prefer frame-locked logical dimensions (`reportedWidth / 2`) from the currently decoded VideoFrame
+        // header so asynchronous topology updates or in-place mobile window fitting never desync pointer coordinates.
+        if winID != 0 && (videoTelemetry.windowID == winID || videoTelemetry.windowID == 0),
+           videoTelemetry.decodedFrames > 0 {
+            let nomW = videoTelemetry.nominalWidth > 0 ? videoTelemetry.nominalWidth : videoTelemetry.encodedWidth
+            let nomH = videoTelemetry.nominalHeight > 0 ? videoTelemetry.nominalHeight : videoTelemetry.encodedHeight
+            if nomW > 0 && nomH > 0 {
+                return CGSize(
+                    width: CGFloat(nomW) / 2.0,
+                    height: CGFloat(nomH) / 2.0
+                )
+            }
+        }
         if let topo = remoteWindows.first(where: { $0.window_id == winID }),
            topo.width > 0, topo.height > 0 {
             return CGSize(width: CGFloat(topo.width), height: CGFloat(topo.height))
@@ -2002,6 +2089,7 @@ final class MobileSessionViewModel: ObservableObject {
         case "list_apps_resp":
             let apps = evt.apps ?? []
             remoteApps = apps
+            syncRemoteDisplays(from: apps)
             syncFontZoomStateForWindow(selectedWindowID)
             decodeAppIcons(apps)
             if e2eConfig != nil {
@@ -2085,6 +2173,12 @@ final class MobileSessionViewModel: ObservableObject {
         }
 
         let normals = windows.filter { $0.kind != 2 }
+        if remoteDisplays.count >= 2,
+           let fullDesk = normals.first(where: { $0.window_id == OpenUUConstants.fullDesktopWindowID }),
+           let matched = remoteDisplays.first(where: { !$0.title.isEmpty && fullDesk.title.contains($0.title) }),
+           matched.window_id != activeDisplayWindowID {
+            activeDisplayWindowID = matched.window_id
+        }
         let newlyOpened = normals.filter { !knownNormalWindowIDs.contains($0.window_id) }
         let hadPrior = hadPriorTopology && !knownNormalWindowIDs.isEmpty
 

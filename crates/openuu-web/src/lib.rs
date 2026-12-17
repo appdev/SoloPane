@@ -485,7 +485,10 @@ fn cmd_json_to_envelope(cmd_json: &str) -> Result<pb::ControlEnvelope, String> {
             pb::control_envelope::Payload::Ping(pb::Ping { timestamp_us })
         }
         OutgoingControlCmd::Pong { timestamp_us } => {
-            pb::control_envelope::Payload::Pong(pb::Pong { timestamp_us })
+            pb::control_envelope::Payload::Pong(pb::Pong {
+                timestamp_us,
+                ..Default::default()
+            })
         }
         OutgoingControlCmd::WebrtcSignal {
             kind,
@@ -499,8 +502,13 @@ fn cmd_json_to_envelope(cmd_json: &str) -> Result<pb::ControlEnvelope, String> {
             mline_index,
         }),
     };
+    #[cfg(target_arch = "wasm32")]
+    let client_sent_us = Some((performance_now_ms() * 1000.0) as u64);
+    #[cfg(not(target_arch = "wasm32"))]
+    let client_sent_us = None;
     Ok(pb::ControlEnvelope {
         seq,
+        client_sent_us,
         payload: Some(payload),
     })
 }
@@ -687,16 +695,15 @@ fn envelope_to_json(env: &pb::ControlEnvelope) -> String {
                 badge_text: b.badge_text.clone(),
             }
         }
-        Some(pb::control_envelope::Payload::CursorUpdate(c)) => IncomingControlEventJson::Cursor {
-            kind: c.kind.clone(),
-            png_b64: if c.png_data.is_empty() {
-                String::new()
-            } else {
-                BASE64_STD.encode(&c.png_data)
-            },
-            hotspot_x: c.hotspot_x,
-            hotspot_y: c.hotspot_y,
-        },
+        Some(pb::control_envelope::Payload::CursorUpdate(c)) => {
+            let (png_b64, hx, hy) = resolve_web_cursor_slot(c);
+            IncomingControlEventJson::Cursor {
+                kind: c.kind.clone(),
+                png_b64,
+                hotspot_x: hx,
+                hotspot_y: hy,
+            }
+        }
         Some(pb::control_envelope::Payload::ClipboardSync(cb)) => {
             IncomingControlEventJson::ClipboardSync {
                 content_hash: cb.content_hash.clone(),
@@ -903,6 +910,7 @@ fn report_relay_delivery(tx: &mpsc::WeakUnboundedSender<Vec<u8>>, estimated_kbps
     let Some(tx) = tx.upgrade() else { return };
     let env = pb::ControlEnvelope {
         seq: 0,
+        client_sent_us: None,
         payload: Some(pb::control_envelope::Payload::RelayDelivery(
             pb::RelayDelivery { estimated_kbps, ..Default::default() },
         )),
@@ -910,6 +918,48 @@ fn report_relay_delivery(tx: &mpsc::WeakUnboundedSender<Vec<u8>>, estimated_kbps
     if let Ok(framed) = encode_framed_control(&env) {
         let _ = tx.send(framed);
     }
+}
+
+/// 32-slot client cursor PNG cache for Web client (mirrors `openuu-core::CursorSlotReceiver`).
+#[derive(Clone, Default)]
+struct WebCursorSlot {
+    generation: u32,
+    png_b64: String,
+    hotspot_x: f32,
+    hotspot_y: f32,
+}
+
+std::thread_local! {
+    static WEB_CURSOR_SLOTS: std::cell::RefCell<[WebCursorSlot; 32]> =
+        std::cell::RefCell::new(std::array::from_fn(|_| WebCursorSlot::default()));
+}
+
+fn resolve_web_cursor_slot(c: &pb::CursorUpdate) -> (String, f32, f32) {
+    let slot_num = c.slot as usize;
+    if slot_num == 0 || slot_num > 32 {
+        let b64 = if c.png_data.is_empty() {
+            String::new()
+        } else {
+            BASE64_STD.encode(&c.png_data)
+        };
+        return (b64, c.hotspot_x, c.hotspot_y);
+    }
+    WEB_CURSOR_SLOTS.with(|cell| {
+        let mut slots = cell.borrow_mut();
+        let entry = &mut slots[slot_num - 1];
+        if !c.image_omitted && !c.png_data.is_empty() {
+            let b64 = BASE64_STD.encode(&c.png_data);
+            entry.generation = c.generation;
+            entry.png_b64 = b64.clone();
+            entry.hotspot_x = c.hotspot_x;
+            entry.hotspot_y = c.hotspot_y;
+            (b64, c.hotspot_x, c.hotspot_y)
+        } else if c.image_omitted && entry.generation == c.generation && !entry.png_b64.is_empty() {
+            (entry.png_b64.clone(), entry.hotspot_x, entry.hotspot_y)
+        } else {
+            (String::new(), c.hotspot_x, c.hotspot_y)
+        }
+    })
 }
 
 async fn read_framed_control(
@@ -1063,6 +1113,7 @@ impl OpenUUIrohSession {
 
         let hello = pb::ControlEnvelope {
             seq: 1,
+            client_sent_us: None,
             payload: Some(pb::control_envelope::Payload::Hello(pb::Hello {
                 protocol_version: PROTOCOL_VERSION,
                 device_id: cfg.device_id,
@@ -1071,6 +1122,7 @@ impl OpenUUIrohSession {
                 pairing_pin: cfg.pairing_pin,
                 public_key: public_key_proof,
                 diagnostic_only: false,
+                capabilities: 0x02 | 0x04, // CAP_CURSOR_SLOT_CACHE | CAP_INPUT_CLOCK
             })),
         };
         let hello_bytes = encode_framed_control(&hello).map_err(js_err)?;
@@ -1399,6 +1451,7 @@ mod interop_tests {
 
             let ack = pb::ControlEnvelope {
                 seq: 1,
+                client_sent_us: None,
                 payload: Some(pb::control_envelope::Payload::HelloAck(pb::HelloAck {
                     accepted: true,
                     reason: String::new(),
@@ -1406,6 +1459,7 @@ mod interop_tests {
                     device_name: "Test Mac".into(),
                     os: "macos".into(),
                     public_key: String::new(),
+                    capabilities: 0x02 | 0x04,
                 })),
             };
             let ack_bytes = encode_framed_control(&ack).unwrap();
@@ -1438,6 +1492,7 @@ mod interop_tests {
         let (mut ctrl_send, mut ctrl_recv) = conn.open_bi().await.expect("open bi");
         let hello = pb::ControlEnvelope {
             seq: 1,
+            client_sent_us: None,
             payload: Some(pb::control_envelope::Payload::Hello(pb::Hello {
                 protocol_version: PROTOCOL_VERSION,
                 device_id: "web-test".into(),
@@ -1446,6 +1501,7 @@ mod interop_tests {
                 pairing_pin: "123456".into(),
                 public_key: String::new(),
                 diagnostic_only: false,
+                capabilities: 0x02 | 0x04,
             })),
         };
         ctrl_send

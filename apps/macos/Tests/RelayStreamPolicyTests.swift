@@ -1,5 +1,5 @@
 // Run from apps/macos on a Mac. No screen permission or Rust library is needed.
-// swiftc -swift-version 6 Sources/OpenUUApp/Host/ScreenCaptureEngine.swift \
+// swiftc -swift-version 6 Sources/OpenUUApp/Host/{ScreenCaptureEngine,PrivacyScreenManager}.swift \
 //   Sources/OpenUUApp/Shared/{OpenUULogger,Localization,SessionLink}.swift Sources/OpenUUApp/Shared/L10n/*.swift \
 //   Tests/RelayStreamPolicyTests.swift -o /tmp/openuu-relay-tests && /tmp/openuu-relay-tests
 // Optional local VT property roundtrip: /tmp/openuu-relay-tests --video-toolbox
@@ -9,6 +9,25 @@ import VideoToolbox
 
 @main
 enum RelayStreamPolicyTests {
+    static func checkAppIconRefresh() {
+        var policy = HostAppIconPolicy()
+        precondition(policy.useCompactIcons(on: nil))
+        precondition(policy.useCompactIcons(on: .wanRelay))
+        for tier in [StreamNetworkTier.lan, .wanDirect] {
+            precondition(!policy.useCompactIcons(on: tier))
+            precondition(!policy.takeUpgrade(session: 1, tier: tier))
+            policy.sent(session: 1, compact: true)
+            precondition(!policy.takeUpgrade(session: 1, tier: nil))
+            precondition(!policy.takeUpgrade(session: 1, tier: .wanRelay))
+            precondition(!policy.takeUpgrade(session: 2, tier: tier))
+            precondition(policy.takeUpgrade(session: 1, tier: tier))
+            precondition(!policy.takeUpgrade(session: 1, tier: tier))
+        }
+        policy.sent(session: 1, compact: true)
+        policy.sent(session: 1, compact: false)
+        precondition(!policy.takeUpgrade(session: 1, tier: .lan))
+    }
+
     static func checkBudget() {
         let engine = ScreenCaptureEngine()
         let desktop = CGSize(width: 1920, height: 1080)
@@ -382,6 +401,10 @@ enum RelayStreamPolicyTests {
                 engine.applyDynamicBitrateProperties(session: encoder, width: 480, height: 270, fps: budget.maxFPS)
                 precondition(get(kVTCompressionPropertyKey_ExpectedFrameRate) as? Int == budget.maxFPS)
                 precondition(get(kVTCompressionPropertyKey_AverageBitRate) as? Int == budget.maxBitrateKbps * 1000)
+                let maxGOP = get(kVTCompressionPropertyKey_MaxKeyFrameInterval) as? Int ?? 0
+                precondition(maxGOP >= 100_000, "expected ultra-long GOP, got \(maxGOP)")
+                let maxGOPDur = get(kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration) as? Double ?? 0
+                precondition(maxGOPDur == 0.0, "expected unlimited GOP duration, got \(maxGOPDur)")
                 let limits = get(kVTCompressionPropertyKey_DataRateLimits) as? [Int]
                 precondition(limits == [budget.maxBitrateKbps * 125, 1])
             }
@@ -470,6 +493,7 @@ enum RelayStreamPolicyTests {
     }
 
     static func main() {
+        checkAppIconRefresh()
         if CommandLine.arguments.contains("--video-toolbox") { checkVideoToolbox() }
         checkBudget()
         checkOriginalRamp()
@@ -526,6 +550,28 @@ enum RelayStreamPolicyTests {
         direct.advance()
         direct.advance()
         precondition(direct.level == 0 && direct.nextDelayMs == nil)
+
+        // CC=true congestion-control budget applies bitrate across all quality modes
+        // and never drops FPS on directDetail or locked mode, even at low bitrates (1-5 Mbps on 1440p).
+        let ccEngine = ScreenCaptureEngine()
+        ccEngine.networkTier = .wanDirect
+        ccEngine.linkRTTMs = 25
+        for mode in [StreamQualityMode.high, StreamQualityMode.locked, StreamQualityMode.auto] {
+            ccEngine.clientQuality = ClientStreamQualityConfig(mode: mode)
+            for kbps in [5_000, 3_000, 2_000, 1_000] {
+                ccEngine.relayBudget = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: kbps, cc: true)
+                let ccFPS = ccEngine.effectiveTargetFPS(baseFPS: 60, encodedPixels: 2560 * 1440)
+                precondition(ccFPS == 45, "mode=\(mode) kbps=\(kbps): cc=true must keep full WAN direct cadence 45, got \(ccFPS)")
+                let ccBps = ccEngine.computeTargetBitrate(width: 2560, height: 1440, fps: ccFPS)
+                precondition(ccBps <= kbps * 1000, "mode=\(mode) kbps=\(kbps): cc=true must cap bitrate, got \(ccBps)")
+            }
+        }
+        ccEngine.clientQuality = ClientStreamQualityConfig(mode: .high)
+        ccEngine.relayBudget = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 5_000, cc: true)
+        ccEngine.networkTier = .lan
+        let lanBps = ccEngine.computeTargetBitrate(width: 1920, height: 1080, fps: 60)
+        precondition(lanBps > 5_000_000, "LAN tier must continue to ignore CC budget: got \(lanBps)")
+
         print("macOS relay stream policy tests passed")
     }
 }

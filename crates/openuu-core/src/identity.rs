@@ -66,6 +66,10 @@ pub struct WanConfig {
     /// On by default, profiles without the field included; users can turn it off.
     #[serde(default = "default_true")]
     pub allow_direct_interface: bool,
+    /// Opt in to probing cross-subnet RFC1918 private IPs on `lan_quic_port`
+    /// (enterprise multi-VLAN, `/16`–`/22` subnets, or router Site-to-Site VPN).
+    #[serde(default)]
+    pub allow_cross_subnet_lan: bool,
 }
 
 impl Default for WanConfig {
@@ -77,6 +81,7 @@ impl Default for WanConfig {
             enable_public_fallback: true,
             allow_insecure_tls: false,
             allow_direct_interface: true,
+            allow_cross_subnet_lan: false,
         }
     }
 }

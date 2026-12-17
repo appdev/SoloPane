@@ -6,7 +6,7 @@
 // - Always-on-top Document Picture-in-Picture (Chrome/Edge 116+)
 // - Native CJK IME input, cross-OS shortcut translation, clipboard sync, drag-drop file transfer
 
-import { detectLang, setLang, t } from "./i18n.js?v=0.12.1";
+import { detectLang, setLang, t } from "./i18n.js?v=0.13.0";
 import {
   CODE_TO_MAC_KEYCODE,
   buildModifierMask,
@@ -14,18 +14,19 @@ import {
   isSelectNavigationKey,
   createImeInputController,
   createRemoteKeyboardController,
-} from "./keymap.js?v=0.12.1";
+} from "./keymap.js?v=0.13.0";
 import {
   probeHevcWebCodecsSupport,
   WindowVideoDecoder,
   RemoteAudioPlayer,
-} from "./media.js?v=0.12.1";
+} from "./media.js?v=0.13.0";
+import { ENHANCE_LEVELS, enhanceVideoFrame } from "./enhance.js?v=0.13.0";
 import {
   OpenUUHybridClient,
   DEFAULT_COORD_URL,
   DEFAULT_RELAY_URL,
   DEFAULT_RELAY_AUTH_TOKEN,
-} from "./transport.js?v=0.12.1";
+} from "./transport.js?v=0.13.0";
 
 // Tag the master workbench window so child pop-outs spawned by other pop-outs can resolve it directly.
 window.__openuuMaster = true;
@@ -85,6 +86,16 @@ const state = {
   stageSubCanvases: new Map(),
   telemetry: { mode: "racing", p2pActive: false, rttMs: 0 },
   lastHud: { fps: 0, width: 0, height: 0, codecName: "H.264", bitrateMbps: 0 },
+  stageSourceW: 0,
+  stageSourceH: 0,
+  enhanceLevel: (() => {
+    try {
+      const saved = localStorage.getItem("openuu_web_enhance_v1");
+      return ENHANCE_LEVELS.includes(saved) ? saved : "off";
+    } catch {
+      return "off";
+    }
+  })(),
   isDragging: false,
   dragButton: 0,
   isComposing: false,
@@ -1013,12 +1024,35 @@ function handleDecodedVideoFrame(windowId, frame, meta) {
     if (!isOverlay && windowId === state.activeWindowId && !isWindowDetached(windowId)) {
       el.emptyStage.hidden = true;
       el.canvasHost.hidden = false;
-      if (el.stageCanvas.width !== frame.displayWidth || el.stageCanvas.height !== frame.displayHeight) {
-        el.stageCanvas.width = frame.displayWidth;
-        el.stageCanvas.height = frame.displayHeight;
+      const srcChanged =
+        state.stageSourceW !== frame.displayWidth || state.stageSourceH !== frame.displayHeight;
+      if (srcChanged) {
+        state.stageSourceW = frame.displayWidth;
+        state.stageSourceH = frame.displayHeight;
         fitStageCanvas();
       }
-      stageCtx.drawImage(frame, 0, 0);
+      const dpr = Math.min(window.devicePixelRatio || 1, 3);
+      const cssW = parseFloat(el.stageCanvas.style.width) || frame.displayWidth;
+      const cssH = parseFloat(el.stageCanvas.style.height) || frame.displayHeight;
+      const targetW =
+        state.enhanceLevel !== "off"
+          ? Math.max(frame.displayWidth, Math.round(cssW * dpr))
+          : frame.displayWidth;
+      const targetH =
+        state.enhanceLevel !== "off"
+          ? Math.max(frame.displayHeight, Math.round(cssH * dpr))
+          : frame.displayHeight;
+      const enhanced =
+        state.enhanceLevel !== "off"
+          ? enhanceVideoFrame(frame, targetW, targetH, state.enhanceLevel)
+          : null;
+      const drawW = enhanced ? enhanced.width : frame.displayWidth;
+      const drawH = enhanced ? enhanced.height : frame.displayHeight;
+      if (el.stageCanvas.width !== drawW || el.stageCanvas.height !== drawH) {
+        el.stageCanvas.width = drawW;
+        el.stageCanvas.height = drawH;
+      }
+      stageCtx.drawImage(enhanced || frame, 0, 0);
       state.lastPaintByWindow.set(windowId, performance.now());
       state.lastHud = meta;
       renderHud();
@@ -1031,8 +1065,8 @@ function handleDecodedVideoFrame(windowId, frame, meta) {
 }
 
 function fitStageCanvas() {
-  const cw = el.stageCanvas.width;
-  const ch = el.stageCanvas.height;
+  const cw = state.stageSourceW || el.stageCanvas.width;
+  const ch = state.stageSourceH || el.stageCanvas.height;
   if (!cw || !ch) return;
   const pad = state.windowLayoutAdaptive && IS_MOBILE_TOUCH_DEVICE ? 0 : 20;
   const vw = Math.max(200, el.viewportWrap.clientWidth - pad);
@@ -1461,8 +1495,74 @@ async function openDocumentPip(windowId) {
   }
 }
 
-function sendRemoteShortcut(windowId, shortcut) {
+function updateEnhanceButtonLabel() {
+  const btn = document.getElementById("btn-enhance");
+  if (!btn) return;
+  const keyMap = {
+    off: "enhanceOff",
+    low: "enhanceLow",
+    medium: "enhanceMedium",
+    high: "enhanceHigh",
+  };
+  const key = keyMap[state.enhanceLevel] || "enhanceOff";
+  btn.dataset.i18n = key;
+  btn.textContent = t(key);
+}
+
+async function typeClipboardToRemote(windowId) {
   if (!state.client || !windowId) return;
+  try {
+    const raw = await navigator.clipboard.readText();
+    if (!raw) return;
+    const lines = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      for (let off = 0; off < line.length; off += 128) {
+        state.client.sendControl({
+          type: "text_commit",
+          window_id: windowId,
+          text: line.slice(off, off + 128),
+        });
+      }
+      if (i + 1 < lines.length) {
+        state.client.sendControl({
+          type: "key",
+          window_id: windowId,
+          key_code: 36, // Return
+          is_down: true,
+          is_repeat: false,
+          modifiers: 0,
+        });
+        state.client.sendControl({
+          type: "key",
+          window_id: windowId,
+          key_code: 36,
+          is_down: false,
+          is_repeat: false,
+          modifiers: 0,
+        });
+      }
+    }
+  } catch (e) {
+    showToast(String(e?.message || e));
+  }
+}
+
+function sendRemoteShortcut(windowId, shortcut) {
+  if (shortcut === "toggle_enhance") {
+    const idx = ENHANCE_LEVELS.indexOf(state.enhanceLevel || "off");
+    state.enhanceLevel = ENHANCE_LEVELS[(idx + 1) % ENHANCE_LEVELS.length];
+    try {
+      localStorage.setItem("openuu_web_enhance_v1", state.enhanceLevel);
+    } catch {}
+    updateEnhanceButtonLabel();
+    return;
+  }
+  if (!state.client || !windowId) return;
+  if (shortcut === "type_clipboard") {
+    typeClipboardToRemote(windowId);
+    return;
+  }
   const isMac = String(state.remoteOs || "macos").toLowerCase().includes("mac");
   const primaryMod = isMac ? 8 : 2; // Cmd on macOS, Ctrl on Windows/Linux
   const map = {
@@ -3035,6 +3135,7 @@ el.connectForm.addEventListener("submit", startConnect);
 el.btnLangSwitch.addEventListener("click", () => {
   state.lang = setLang(state.lang === "zh-CN" ? "en" : "zh-CN");
   applyI18n();
+  updateEnhanceButtonLabel();
   if (state.client) renderAppsSidebar();
 });
 
@@ -3197,4 +3298,5 @@ window.addEventListener("beforeunload", () => {
   }
 
   applyI18n();
+  updateEnhanceButtonLabel();
 })();

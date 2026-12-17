@@ -38,6 +38,11 @@ pub enum SessionUiEvent {
         screen_off_active: bool,
         status_hint: String,
     },
+    HostLockStateUpdated {
+        phase: i32,
+        auto_unlock_available: bool,
+        status_hint: String,
+    },
     CursorUpdated {
         kind: String,
     },
@@ -403,6 +408,17 @@ impl RemotePeerSession {
                             allowed_by_host,
                             physical_lan,
                             screen_off_active,
+                            status_hint,
+                        });
+                    }
+                    ControlEvent::HostLockState {
+                        phase,
+                        auto_unlock_available,
+                        status_hint,
+                    } => {
+                        let _ = self.ui_tx.try_send(SessionUiEvent::HostLockStateUpdated {
+                            phase,
+                            auto_unlock_available,
                             status_hint,
                         });
                     }

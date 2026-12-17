@@ -55,10 +55,35 @@ OPENUU_MEDIA_API int32_t openuu_encoder_encode_bgra(
     uint8_t *out_is_keyframe
 );
 
+/// Attach a DXGI capturer's D3D11 device to a hardware encoder for GPU zero-copy
+/// BGRA -> NV12 scaling and Media Foundation DXGI surface encoding.
+/// Returns 1 if GPU zero-copy is active, 0 if unsupported (caller should use CPU BGRA path).
+OPENUU_MEDIA_API int32_t openuu_encoder_attach_dxgi(
+    OpenUUWinEncoder *enc,
+    OpenUUDxgiCapturer *cap
+);
+
+/// Capture and encode the latest DXGI desktop frame directly on the GPU (zero CPU readback),
+/// including GPU HDR->SDR tone-mapping when the display is FP16/HDR.
+/// Returns: >0 encoded bytes, 0 unchanged/no output, -10 secure desktop, -20 GPU path unavailable (fallback to CPU).
+OPENUU_MEDIA_API int32_t openuu_encoder_encode_dxgi(
+    OpenUUWinEncoder *enc,
+    OpenUUDxgiCapturer *cap,
+    int32_t force_encode_last,
+    uint64_t timestamp_us,
+    uint8_t *out_buf,
+    int32_t out_buf_capacity,
+    uint8_t *out_is_keyframe
+);
+
 /// Create a low-latency Annex-B H.264 (codec=1) or HEVC (codec=2) decoder.
 OPENUU_MEDIA_API OpenUUWinDecoder *openuu_decoder_create(uint8_t codec);
 
 OPENUU_MEDIA_API void openuu_decoder_destroy(OpenUUWinDecoder *dec);
+
+/// Set client-side luminance-only CAS sharpening level on decoded NV12 frames:
+/// 0 = off, 1 = low, 2 = medium, 3 = high.
+OPENUU_MEDIA_API void openuu_decoder_set_enhance_level(OpenUUWinDecoder *dec, int32_t level);
 
 /// Feed an Annex-B packet into the decoder and convert the latest decoded frame to top-down BGRA32.
 /// If `out_bgra` is NULL or `out_capacity` is smaller than `width * height * 4`, still decodes and populates
@@ -80,13 +105,44 @@ OPENUU_MEDIA_API int32_t openuu_decoder_decode_annexb(
     int32_t *out_height
 );
 
-/// Copy the most recently decoded NV12 frame into `out_bgra` (used right after `openuu_decoder_decode_annexb` returns 2).
+/// Copy the most recently decoded frame (from D3D11 staging surface or software NV12 buffer) into `out_bgra`
+/// right after `openuu_decoder_decode_annexb` returns 1 or 2.
 OPENUU_MEDIA_API int32_t openuu_decoder_copy_last_bgra(
     OpenUUWinDecoder *dec,
     uint8_t *out_bgra,
     int32_t out_bgra_stride,
     int32_t out_capacity
 );
+
+/// Stage breakdown (milliseconds) of the most recent `openuu_decoder_decode_annexb` (+ `copy_last_bgra`) call.
+/// Any output pointer may be NULL.
+OPENUU_MEDIA_API void openuu_decoder_get_last_timing(
+    OpenUUWinDecoder *dec,
+    double *out_mft_ms,
+    double *out_nv12_copy_ms,
+    double *out_convert_ms,
+    int32_t *out_convert_used_avx2,
+    int32_t *out_full_range
+);
+
+/// Hardware-decode state of the most recent `openuu_decoder_decode_annexb` call.
+/// `out_fallback_reason` receives a short ASCII reason whenever software decoding was used.
+OPENUU_MEDIA_API void openuu_decoder_get_last_hw_info(
+    OpenUUWinDecoder *dec,
+    int32_t *out_used_hw,
+    double *out_hw_decode_ms,
+    double *out_hw_readback_ms,
+    char *out_fallback_reason,
+    int32_t reason_capacity
+);
+
+/// Configure decoder hardware mode: 0 = software only, 1 = D3D11VA MFT with software fallback (default), 2 = force D3D11VA.
+OPENUU_MEDIA_API void openuu_decoder_set_hw_mode(OpenUUWinDecoder *dec, int32_t mode);
+
+/// Configure NV12->BGRA conversion path for A/B diagnostics: 0 = auto (AVX2 when supported), 1 = force scalar, 2 = force AVX2.
+OPENUU_MEDIA_API void openuu_media_set_convert_mode(int32_t mode);
+
+OPENUU_MEDIA_API int32_t openuu_media_get_convert_mode(void);
 
 /// Capture a single Win32 HWND's private DWM surface (`PrintWindow` with `PW_RENDERFULLCONTENT`) scaled into
 /// an even-sized `dst_width x dst_height` top-down BGRA32 buffer, computing a fast pixel-change hash.
@@ -102,6 +158,17 @@ OPENUU_MEDIA_API int32_t openuu_capture_hwnd_bgra(
 
 /// Create a DXGI Desktop Duplication capturer (with automatic GDI BitBlt fallback) for the primary monitor.
 OPENUU_MEDIA_API OpenUUDxgiCapturer *openuu_dxgi_capturer_create(int32_t *out_screen_w, int32_t *out_screen_h);
+
+/// Create a DXGI Desktop Duplication capturer (with automatic GDI BitBlt fallback) for the monitor matching
+/// the given virtual-desktop pixel rectangle. Passing width <= 0 or height <= 0 selects the primary monitor.
+OPENUU_MEDIA_API OpenUUDxgiCapturer *openuu_dxgi_capturer_create_for_rect(
+    int32_t left,
+    int32_t top,
+    int32_t width,
+    int32_t height,
+    int32_t *out_screen_w,
+    int32_t *out_screen_h
+);
 
 OPENUU_MEDIA_API void openuu_dxgi_capturer_destroy(OpenUUDxgiCapturer *cap);
 

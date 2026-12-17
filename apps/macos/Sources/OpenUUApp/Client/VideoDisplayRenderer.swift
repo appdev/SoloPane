@@ -20,6 +20,12 @@ struct VideoStreamTelemetry: Codable, Equatable, Sendable {
     let isLastKeyframe: Bool
     let skippedBurstFrames: Int
     let updatedAt: CFAbsoluteTime
+    var p50DecodeMs: Double = 0
+    var p95DecodeMs: Double = 0
+    var p50ScheduleLeadMs: Double = 0
+    var p95ScheduleLeadMs: Double = 0
+    var p50ClientTotalMs: Double = 0
+    var p95ClientTotalMs: Double = 0
 }
 
 /// Thread-safe lock-protected router that enqueues incoming QUIC video packets directly onto each window's
@@ -224,11 +230,110 @@ struct VideoDecoderRecoveryState {
     }
 }
 
-/// Hardware-accelerated H.264 renderer backed by `AVSampleBufferDisplayLayer` with a Client-clock VSync Frame Pacer.
+/// Pure host-PTS-aware VSync frame pacer for `VideoDisplayRenderer`.
+/// - Restores the Host's original frame cadence using `packet.timestampUS` deltas instead of fixed steps.
+/// - Guarantees adjacent frames are separated by at least one client display refresh interval (`displayRefreshIntervalSec`)
+///   so burst-arriving frames do not collide into the same VSync and get dropped by `AVSampleBufferDisplayLayer`.
+/// - Gently drains accumulated backlog above `initialLeadSec` (never below one refresh interval) so transient
+///   jitter cannot permanently ratchet latency upward, while capping lead at `maxJitterLeadSec`.
+struct VideoFramePacer {
+    static let initialLeadSec: Double = 0.002
+    static let directMaxJitterLeadSec: Double = 0.050
+    static let wanRelayMaxJitterLeadSec: Double = 0.075
+    private static let maxValidHostDeltaSec: Double = 0.500
+    private static let drainFactor: Double = 0.20
+
+    struct ScheduleDecision: Equatable {
+        let scheduledSec: Double
+        let isFirstScheduledFrame: Bool
+        let shouldFlushForBacklog: Bool
+    }
+
+    private(set) var isWanJitterMode: Bool = false
+    private(set) var maxJitterLeadSec: Double = VideoFramePacer.directMaxJitterLeadSec
+    private(set) var displayRefreshIntervalSec: Double = 1.0 / 60.0
+    private(set) var lastScheduledPTS: Double = 0
+    private(set) var lastHostTimestampUS: UInt64 = 0
+
+    mutating func setWanJitterMode(_ enabled: Bool) {
+        isWanJitterMode = enabled
+        maxJitterLeadSec = enabled ? Self.wanRelayMaxJitterLeadSec : Self.directMaxJitterLeadSec
+    }
+
+    mutating func setDisplayRefreshRate(hz: Int) {
+        let clampedHz = max(30, min(240, hz > 0 ? hz : 60))
+        displayRefreshIntervalSec = 1.0 / Double(clampedHz)
+    }
+
+    mutating func reset() {
+        lastScheduledPTS = 0
+        lastHostTimestampUS = 0
+    }
+
+    mutating func schedule(
+        nowSec: Double,
+        hostTimestampUS: UInt64,
+        isKeyframe: Bool
+    ) -> ScheduleDecision {
+        let isFirst = (lastScheduledPTS == 0)
+        let baselineSec = nowSec + Self.initialLeadSec
+        let minStep = displayRefreshIntervalSec
+        // Cap single-frame pacing step so sparse-stream bursts (e.g. 15-20 fps arriving together)
+        // spread across consecutive display refreshes instead of saturating maxJitterLeadSec on frame #2.
+        let maxStep = max(minStep, min(0.050, maxJitterLeadSec * 0.68))
+
+        let desiredStep: Double
+        if lastHostTimestampUS > 0 && hostTimestampUS > lastHostTimestampUS {
+            let hostDeltaSec = Double(hostTimestampUS - lastHostTimestampUS) / 1_000_000.0
+            if hostDeltaSec <= Self.maxValidHostDeltaSec {
+                desiredStep = min(maxStep, max(minStep, hostDeltaSec))
+            } else {
+                desiredStep = minStep
+            }
+        } else {
+            desiredStep = minStep
+        }
+
+        let scheduledSec: Double
+        var shouldFlushForBacklog = false
+        let backlog = max(0, lastScheduledPTS - nowSec)
+        let flushThreshold = maxJitterLeadSec * 0.72
+
+        if isFirst {
+            scheduledSec = baselineSec
+        } else if isKeyframe && backlog > flushThreshold {
+            // Fresh IDR keyframe arrived while old burst frames are queued: jump directly to present.
+            shouldFlushForBacklog = true
+            scheduledSec = baselineSec
+        } else {
+            let projectedPTS = lastScheduledPTS + desiredStep
+            if projectedPTS <= baselineSec {
+                scheduledSec = baselineSec
+            } else {
+                let excessLead = projectedPTS - baselineSec
+                let drain = min(desiredStep - minStep, excessLead * Self.drainFactor)
+                let step = desiredStep - drain
+                scheduledSec = max(lastScheduledPTS, min(nowSec + maxJitterLeadSec, lastScheduledPTS + step))
+            }
+        }
+
+        lastScheduledPTS = scheduledSec
+        if hostTimestampUS > 0 {
+            lastHostTimestampUS = hostTimestampUS
+        }
+        return ScheduleDecision(
+            scheduledSec: scheduledSec,
+            isFirstScheduledFrame: isFirst,
+            shouldFlushForBacklog: shouldFlushForBacklog
+        )
+    }
+}
+
+/// Hardware-accelerated H.264/HEVC renderer backed by `AVSampleBufferDisplayLayer` with a Client-clock VSync Frame Pacer.
 /// - Drives `displayLayer.controlTimebase` strictly from the Client Mac's local `CMClockGetHostTimeClock()` (rate = 1.0),
 ///   completely decoupling playback from the Host Mac's boot clock (zero clock-drift stalls).
-/// - Smoothly micro-paces Wi-Fi / QUIC packet bursts across consecutive VSync intervals (`+12ms` spacing, capped at `38ms` max lead)
-///   so burst frames are never overwritten before VSync by `DisplayImmediately`.
+/// - Paces packet bursts using Host `timestampUS` deltas with a minimum 1-refresh spacing (capped at `50ms` direct / `75ms` WAN relay)
+///   so burst frames land on consecutive VSyncs instead of colliding and getting dropped by the display layer.
 final class VideoDisplayRenderer: @unchecked Sendable {
     private struct AccessUnitSlices {
         var ranges: [Range<Int>]
@@ -245,13 +350,24 @@ final class VideoDisplayRenderer: @unchecked Sendable {
     private var cachedGopPackets: [EncodedVideoPacket] = []
     private var sawPacketBeforeKeyframe: Bool = false
     private var lastKeyframeRequestAt: CFAbsoluteTime = 0
-    private var lastScheduledPTS: Double = 0
+    private var framePacer = VideoFramePacer()
     private var formatDescription: CMVideoFormatDescription?
     private var lastVPS: Data?
     private var lastSPS: Data?
     private var lastPPS: Data?
     private var lastCodec: UInt8 = 0
-    private var maxJitterLeadSec: Double = 0.038
+    private(set) var enhanceLevel: VideoEnhanceLevel = .off
+
+    /// Enables or disables GPU luminance sharpening on `displayLayer` without interrupting hardware decode.
+    @MainActor
+    func setEnhanceLevel(_ level: VideoEnhanceLevel) {
+        enhanceLevel = level
+        if let filter = MetalVideoEnhancer.makeLayerSharpenFilter(level: level) {
+            displayLayer.filters = [filter]
+        } else {
+            displayLayer.filters = nil
+        }
+    }
     private let renderQueue = DispatchQueue(label: "ren.onekb.openuu.render", qos: .userInteractive)
 
     var onTelemetryUpdated: ((VideoStreamTelemetry) -> Void)?
@@ -266,6 +382,18 @@ final class VideoDisplayRenderer: @unchecked Sendable {
     private var windowFirstHostPTSUS: UInt64 = 0
     private var windowLastHostPTSUS: UInt64 = 0
     private var lastTelemetrySnapshot: VideoStreamTelemetry?
+    // Phase 0 latency instrumentation: per-frame client recv -> decode -> display schedule P50/P95.
+    private var latencyLogWindowStartAt: CFAbsoluteTime = 0
+    private var recvQueueWaitSamplesMs: [Double] = []
+    private var decodeSamplesMs: [Double] = []
+    private var scheduleLeadSamplesMs: [Double] = []
+    private var clientTotalSamplesMs: [Double] = []
+
+    private static func percentileMs(_ sorted: [Double], pct: Int) -> Double {
+        guard !sorted.isEmpty else { return 0 }
+        let idx = (sorted.count - 1) * pct / 100
+        return sorted[idx]
+    }
 
     init() {
         displayLayer.backgroundColor = CGColor.clear
@@ -310,7 +438,9 @@ final class VideoDisplayRenderer: @unchecked Sendable {
         displayLayer.backgroundColor = CGColor.clear
         displayLayer.minificationFilter = .trilinear
         displayLayer.magnificationFilter = .linear
-        displayLayer.contentsScale = NSScreen.main?.backingScaleFactor ?? 2.0
+        let screen = NSScreen.main ?? NSScreen.screens.first
+        displayLayer.contentsScale = screen?.backingScaleFactor ?? 2.0
+        let refreshHz = screen?.maximumFramesPerSecond ?? 60
         nonisolated(unsafe) let renderer = displayLayer.sampleBufferRenderer
         sbRenderer = renderer
         installRendererHealthObservers(for: renderer)
@@ -320,14 +450,15 @@ final class VideoDisplayRenderer: @unchecked Sendable {
         renderQueue.async { [weak self] in
             guard let self else { return }
             self.sbRenderer = renderer
+            self.framePacer.setDisplayRefreshRate(hz: refreshHz)
             let wasConfigured = self.isConfiguredOnMainActor
             self.isConfiguredOnMainActor = true
             if !wasConfigured {
                 if !self.cachedGopPackets.isEmpty {
-                    self.lastScheduledPTS = 0
+                    self.framePacer.reset()
                     let snapshot = self.cachedGopPackets
                     for pkt in snapshot {
-                        self.processAnnexB(packet: pkt, cachePacket: false)
+                        self.processAnnexB(packet: pkt, cachePacket: false, receivedAt: CFAbsoluteTimeGetCurrent())
                     }
                 } else if self.sawPacketBeforeKeyframe {
                     self.maybeRequestKeyframe(now: CFAbsoluteTimeGetCurrent())
@@ -364,7 +495,7 @@ final class VideoDisplayRenderer: @unchecked Sendable {
         renderQueue.async { [weak self] in
             guard let self, let renderer = self.sbRenderer else { return }
             if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
-                self.lastScheduledPTS = 0
+                self.framePacer.reset()
                 self.cachedGopPackets.removeAll(keepingCapacity: true)
                 self.recoveryState.noteExplicitFlush()
                 renderer.flush()
@@ -376,7 +507,7 @@ final class VideoDisplayRenderer: @unchecked Sendable {
     func flushAndRequestKeyframe() {
         renderQueue.async { [weak self] in
             guard let self else { return }
-            self.lastScheduledPTS = 0
+            self.framePacer.reset()
             self.cachedGopPackets.removeAll(keepingCapacity: true)
             self.recoveryState.noteExplicitFlush()
             self.sbRenderer?.flush()
@@ -402,13 +533,13 @@ final class VideoDisplayRenderer: @unchecked Sendable {
                 idleThresholdSec: idleThresholdSec
             )
             if action.needsFlush {
-                self.lastScheduledPTS = 0
+                self.framePacer.reset()
                 self.cachedGopPackets.removeAll(keepingCapacity: true)
                 self.recoveryState.noteExplicitFlush()
                 self.sbRenderer?.flush()
                 self.maybeRequestKeyframe(now: now, force: true)
             } else if action.requestKeyframe {
-                self.lastScheduledPTS = 0
+                self.framePacer.reset()
                 self.maybeRequestKeyframe(now: now, force: false)
             }
         }
@@ -424,18 +555,20 @@ final class VideoDisplayRenderer: @unchecked Sendable {
 
     func setWanJitterMode(_ enabled: Bool) {
         renderQueue.async { [weak self] in
-            // Allow up to 75ms pacing buffer on WAN/Relay to absorb cellular & cross-ISP packet bursts cleanly
-            self?.maxJitterLeadSec = enabled ? 0.075 : 0.038
+            // Keep 75 ms pacing buffer on WAN Relay to absorb cellular/relay bursts,
+            // and 50 ms on direct paths (LAN & WAN Direct) so 2-3 frame bursts spread cleanly across 60 Hz refreshes.
+            self?.framePacer.setWanJitterMode(enabled)
         }
     }
 
     func enqueue(packet: EncodedVideoPacket) {
+        let receivedAt = CFAbsoluteTimeGetCurrent()
         renderQueue.async { [weak self] in
-            self?.processAnnexB(packet: packet, cachePacket: true)
+            self?.processAnnexB(packet: packet, cachePacket: true, receivedAt: receivedAt)
         }
     }
 
-    private func processAnnexB(packet: EncodedVideoPacket, cachePacket: Bool) {
+    private func processAnnexB(packet: EncodedVideoPacket, cachePacket: Bool, receivedAt: CFAbsoluteTime) {
         let startTime = CFAbsoluteTimeGetCurrent()
         let data = packet.data
         let ranges = splitAnnexBRanges(data)
@@ -562,34 +695,41 @@ final class VideoDisplayRenderer: @unchecked Sendable {
             return
         }
 
+        var lastScheduleLeadMs: Double = 0
         for au in accessUnits where au.totalAVCCLen > 0 && !au.ranges.isEmpty {
-            enqueueAccessUnit(
+            lastScheduleLeadMs = enqueueAccessUnit(
                 au,
                 data: data,
                 formatDesc: formatDesc,
+                hostTimestampUS: packet.timestampUS,
                 packetIsKeyframe: ((packet.flags & 0x01) != 0) || au.isIDR,
                 startTime: startTime
             )
         }
 
         let endTime = CFAbsoluteTimeGetCurrent()
+        let recvQueueWaitMs = max(0, (startTime - receivedAt) * 1000.0)
         let decodeMs = max(0, (endTime - startTime) * 1000.0)
         recordFrameTelemetry(
             packet: packet,
             formatDesc: formatDesc,
+            recvQueueWaitMs: recvQueueWaitMs,
             decodeMs: decodeMs,
+            scheduleLeadMs: lastScheduleLeadMs,
             wasSuppressed: false,
             now: endTime
         )
     }
 
+    @discardableResult
     private func enqueueAccessUnit(
         _ au: AccessUnitSlices,
         data: Data,
         formatDesc: CMVideoFormatDescription,
+        hostTimestampUS: UInt64,
         packetIsKeyframe: Bool,
         startTime: CFAbsoluteTime
-    ) {
+    ) -> Double {
         let totalAVCCLen = au.totalAVCCLen
         var blockBuffer: CMBlockBuffer?
         let status = CMBlockBufferCreateWithMemoryBlock(
@@ -603,7 +743,7 @@ final class VideoDisplayRenderer: @unchecked Sendable {
             flags: kCMBlockBufferAssureMemoryNowFlag,
             blockBufferOut: &blockBuffer
         )
-        guard status == kCMBlockBufferNoErr, let blockBuffer else { return }
+        guard status == kCMBlockBufferNoErr, let blockBuffer else { return 0 }
 
         var dstPtr: UnsafeMutablePointer<Int8>?
         guard CMBlockBufferGetDataPointer(
@@ -612,7 +752,7 @@ final class VideoDisplayRenderer: @unchecked Sendable {
             lengthAtOffsetOut: nil,
             totalLengthOut: nil,
             dataPointerOut: &dstPtr
-        ) == kCMBlockBufferNoErr, let dstPtr else { return }
+        ) == kCMBlockBufferNoErr, let dstPtr else { return 0 }
 
         data.withUnsafeBytes { rawBuf in
             guard let srcBase = rawBuf.baseAddress else { return }
@@ -627,27 +767,16 @@ final class VideoDisplayRenderer: @unchecked Sendable {
             }
         }
 
-        let isFirstFrame = (lastScheduledPTS == 0)
         let nowSec = controlTimebase.map { CMTimebaseGetTime($0).seconds }
             ?? CMClockGetTime(CMClockGetHostTimeClock()).seconds
-
-        let scheduledSec: Double
-        var shouldFlushBeforeEnqueue = false
-        let flushThreshold = maxJitterLeadSec * 0.72
-        if isFirstFrame || lastScheduledPTS <= nowSec {
-            scheduledSec = nowSec + 0.002
-        } else {
-            let backlog = lastScheduledPTS - nowSec
-            if packetIsKeyframe && backlog > flushThreshold {
-                // Fresh IDR keyframe arrived while old burst frames are queued: jump directly to present.
-                shouldFlushBeforeEnqueue = true
-                scheduledSec = nowSec + 0.002
-            } else {
-                let step = backlog > (maxJitterLeadSec * 0.52) ? 0.009 : 0.014
-                scheduledSec = min(nowSec + maxJitterLeadSec, lastScheduledPTS + step)
-            }
-        }
-        lastScheduledPTS = scheduledSec
+        let pace = framePacer.schedule(
+            nowSec: nowSec,
+            hostTimestampUS: hostTimestampUS,
+            isKeyframe: packetIsKeyframe
+        )
+        let scheduledSec = pace.scheduledSec
+        let isFirstFrame = pace.isFirstScheduledFrame
+        let shouldFlushBeforeEnqueue = pace.shouldFlushForBacklog
 
         var timing = CMSampleTimingInfo(
             duration: .invalid,
@@ -667,9 +796,9 @@ final class VideoDisplayRenderer: @unchecked Sendable {
             sampleSizeArray: &sampleSize,
             sampleBufferOut: &sampleBuffer
         )
-        guard sbStatus == noErr, let sampleBuffer else { return }
+        guard sbStatus == noErr, let sampleBuffer else { return 0 }
 
-        guard let renderer = sbRenderer else { return }
+        guard let renderer = sbRenderer else { return 0 }
         let decision = recoveryState.evaluateIncomingFrame(
             isKeyframe: packetIsKeyframe,
             isFirstScheduledFrame: isFirstFrame,
@@ -683,9 +812,9 @@ final class VideoDisplayRenderer: @unchecked Sendable {
             if flushFirst {
                 renderer.flush()
             }
-            lastScheduledPTS = 0
+            framePacer.reset()
             maybeRequestKeyframe(now: startTime)
-            return
+            return 0
 
         case .enqueue(let flushFirst, let displayImmediately):
             if flushFirst {
@@ -702,17 +831,54 @@ final class VideoDisplayRenderer: @unchecked Sendable {
             }
             renderer.enqueue(sampleBuffer)
         }
+        return max(0, (scheduledSec - nowSec) * 1000.0)
     }
 
     private func recordFrameTelemetry(
         packet: EncodedVideoPacket,
         formatDesc: CMVideoFormatDescription,
+        recvQueueWaitMs: Double,
         decodeMs: Double,
+        scheduleLeadMs: Double,
         wasSuppressed: Bool,
         now: CFAbsoluteTime
     ) {
         if statsWindowStartAt == 0 {
             statsWindowStartAt = now
+        }
+        if latencyLogWindowStartAt == 0 {
+            latencyLogWindowStartAt = now
+        }
+        let clientTotalMs = recvQueueWaitMs + decodeMs + scheduleLeadMs
+        if decodeSamplesMs.count < 512 {
+            recvQueueWaitSamplesMs.append(recvQueueWaitMs)
+            decodeSamplesMs.append(decodeMs)
+            scheduleLeadSamplesMs.append(scheduleLeadMs)
+            clientTotalSamplesMs.append(clientTotalMs)
+        }
+        if now - latencyLogWindowStartAt >= 5.0, !decodeSamplesMs.isEmpty {
+            let qSorted = recvQueueWaitSamplesMs.sorted()
+            let dSorted = decodeSamplesMs.sorted()
+            let sSorted = scheduleLeadSamplesMs.sorted()
+            let tSorted = clientTotalSamplesMs.sorted()
+            let modeLabel = framePacer.isWanJitterMode ? "relay" : "direct"
+            OpenUULogger.shared.info(
+                "LATENCY",
+                "client_render win=\(packet.windowID) mode=\(modeLabel) frames=\(dSorted.count) " +
+                    "q_p50_ms=\(String(format: "%.2f", Self.percentileMs(qSorted, pct: 50))) " +
+                    "q_p95_ms=\(String(format: "%.2f", Self.percentileMs(qSorted, pct: 95))) " +
+                    "dec_p50_ms=\(String(format: "%.2f", Self.percentileMs(dSorted, pct: 50))) " +
+                    "dec_p95_ms=\(String(format: "%.2f", Self.percentileMs(dSorted, pct: 95))) " +
+                    "sched_p50_ms=\(String(format: "%.2f", Self.percentileMs(sSorted, pct: 50))) " +
+                    "sched_p95_ms=\(String(format: "%.2f", Self.percentileMs(sSorted, pct: 95))) " +
+                    "total_p50_ms=\(String(format: "%.2f", Self.percentileMs(tSorted, pct: 50))) " +
+                    "total_p95_ms=\(String(format: "%.2f", Self.percentileMs(tSorted, pct: 95)))"
+            )
+            recvQueueWaitSamplesMs.removeAll(keepingCapacity: true)
+            decodeSamplesMs.removeAll(keepingCapacity: true)
+            scheduleLeadSamplesMs.removeAll(keepingCapacity: true)
+            clientTotalSamplesMs.removeAll(keepingCapacity: true)
+            latencyLogWindowStartAt = now
         }
         if lastFrameArrivalAt > 0 {
             let gapMs = Int(round(max(0, (now - lastFrameArrivalAt) * 1000.0)))
@@ -754,6 +920,9 @@ final class VideoDisplayRenderer: @unchecked Sendable {
         let logH = max(1, Int(packet.height) / 2)
         let scale = Double(encW) / Double(logW)
 
+        let decSorted = decodeSamplesMs.sorted()
+        let schedSorted = scheduleLeadSamplesMs.sorted()
+        let totalSorted = clientTotalSamplesMs.sorted()
         let snapshot = VideoStreamTelemetry(
             codecName: packet.codec == 2 ? "HEVC" : "H.264",
             fps: fps,
@@ -769,7 +938,13 @@ final class VideoDisplayRenderer: @unchecked Sendable {
             lastFrameBytes: packet.data.count,
             isLastKeyframe: (packet.flags & 0x01) != 0,
             skippedBurstFrames: statsSkippedFrames,
-            updatedAt: now
+            updatedAt: now,
+            p50DecodeMs: Self.percentileMs(decSorted, pct: 50),
+            p95DecodeMs: Self.percentileMs(decSorted, pct: 95),
+            p50ScheduleLeadMs: Self.percentileMs(schedSorted, pct: 50),
+            p95ScheduleLeadMs: Self.percentileMs(schedSorted, pct: 95),
+            p50ClientTotalMs: Self.percentileMs(totalSorted, pct: 50),
+            p95ClientTotalMs: Self.percentileMs(totalSorted, pct: 95)
         )
         lastTelemetrySnapshot = snapshot
         statsWindowStartAt = now

@@ -3,6 +3,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -28,12 +29,28 @@ public sealed class ClipboardSyncManager
     private DispatcherTimer? _pollTimer;
     private bool _isRunning;
     private uint _lastSequenceNumber;
-    private readonly Queue<string> _recentHashes = new();
-    private readonly HashSet<string> _recentHashSet = new(StringComparer.Ordinal);
+    private uint? _ignoredSequence;
+    private readonly Dictionary<string, DateTime> _recentReceivedHashes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DateTime> _recentSentHashes = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _lastAppliedHashes = new(StringComparer.Ordinal);
     private DateTime _postApplyCooldownUntilUtc = DateTime.MinValue;
     private bool _lastAppliedWasImage;
 
-    private const int MaxRecentHashes = 64;
+    private sealed class PeerClipboardState
+    {
+        public long ConnectedAtGeneration;
+        public long DirectUpdatedGeneration;
+        public string? DirectHash;
+        public string? DirectImagePixelHash;
+    }
+
+    private readonly ConditionalWeakTable<OpenUUBridge, PeerClipboardState> _peerStates = new();
+    private long _stateGeneration;
+    private long _lastBroadcastGeneration;
+    private string? _lastBroadcastHash;
+    private string? _lastBroadcastImagePixelHash;
+
+    private static readonly TimeSpan EchoGuardTtl = TimeSpan.FromSeconds(4.0);
     private static readonly HashSet<string> ImageExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".png", ".jpg", ".jpeg", ".tiff", ".tif", ".webp", ".bmp", ".gif"
@@ -65,55 +82,103 @@ public sealed class ClipboardSyncManager
         _isRunning = false;
         _pollTimer?.Stop();
         _pollTimer = null;
-        _recentHashes.Clear();
-        _recentHashSet.Clear();
+        _recentReceivedHashes.Clear();
+        _recentSentHashes.Clear();
+        _lastAppliedHashes.Clear();
+        _peerStates.Clear();
+        _lastBroadcastGeneration = 0;
+        _lastBroadcastHash = null;
+        _lastBroadcastImagePixelHash = null;
         _postApplyCooldownUntilUtc = DateTime.MinValue;
         _lastAppliedWasImage = false;
     }
 
-    public void SyncNowIfChanged()
+    /// <summary>
+    /// Resets per-peer clipboard knowledge when a session (re)connects so pre-connection local clipboard
+    /// content can be pushed on demand if the user pastes into that session.
+    /// </summary>
+    public void ResetPeerState(OpenUUBridge peer)
     {
-        if (!_isRunning || !IsEnabled) return;
-        CheckLocalClipboardIfChanged();
+        var state = _peerStates.GetOrCreateValue(peer);
+        state.ConnectedAtGeneration = ++_stateGeneration;
+        state.DirectUpdatedGeneration = 0;
+        state.DirectHash = null;
+        state.DirectImagePixelHash = null;
+    }
+
+    private PeerClipboardState GetPeerState(OpenUUBridge peer)
+        => _peerStates.GetOrCreateValue(peer);
+
+    private bool PeerCurrentlyHolds(OpenUUBridge peer, string dataHash, string? imagePixelHash = null)
+    {
+        var state = GetPeerState(peer);
+        string? effectiveHash;
+        string? effectivePxHash;
+        if (_lastBroadcastGeneration > state.ConnectedAtGeneration &&
+            _lastBroadcastGeneration >= state.DirectUpdatedGeneration)
+        {
+            effectiveHash = _lastBroadcastHash;
+            effectivePxHash = _lastBroadcastImagePixelHash;
+        }
+        else if (state.DirectUpdatedGeneration > state.ConnectedAtGeneration)
+        {
+            effectiveHash = state.DirectHash;
+            effectivePxHash = state.DirectImagePixelHash;
+        }
+        else
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrEmpty(dataHash) && string.Equals(dataHash, effectiveHash, StringComparison.Ordinal))
+            return true;
+        if (!string.IsNullOrEmpty(imagePixelHash) && string.Equals(imagePixelHash, effectivePxHash, StringComparison.Ordinal))
+            return true;
+        return false;
+    }
+
+    private void RecordPeerHolds(OpenUUBridge peer, string? dataHash, string? imagePixelHash)
+    {
+        var state = GetPeerState(peer);
+        state.DirectUpdatedGeneration = ++_stateGeneration;
+        state.DirectHash = dataHash;
+        state.DirectImagePixelHash = imagePixelHash;
+    }
+
+    private void RecordBroadcastHolds(string? dataHash, string? imagePixelHash)
+    {
+        _lastBroadcastGeneration = ++_stateGeneration;
+        _lastBroadcastHash = dataHash;
+        _lastBroadcastImagePixelHash = imagePixelHash;
+    }
+
+    public bool SyncNowIfChanged(OpenUUBridge? target = null)
+    {
+        if (!_isRunning || !IsEnabled) return false;
+        return CheckLocalClipboardIfChanged(target);
     }
 
     public void IgnoreCurrentClipboardChange()
     {
         _lastSequenceNumber = Win32Interop.GetClipboardSequenceNumber();
+        _ignoredSequence = _lastSequenceNumber;
     }
 
-    public void ApplyRemoteClipboardFiles(IReadOnlyList<string> filePaths, bool forceWriteForDropPaste = false)
+    public void ApplyRemoteClipboardFiles(IReadOnlyList<string> filePaths, bool forceWriteForDropPaste = false, bool isBatchUpdate = false)
     {
         if ((!IsEnabled && !forceWriteForDropPaste) || filePaths.Count == 0) return;
         var existing = filePaths.Where(File.Exists).ToList();
         if (existing.Count == 0) return;
 
-        var hashes = new List<string> { ComputeFileListContentHash(existing) };
         bool singleImage = existing.Count == 1 && IsImageFile(existing[0]);
-        if (singleImage)
-        {
-            if (ComputeCanonicalImagePixelHashFromFile(existing[0]) is { } pxHash)
-                hashes.Add(pxHash);
-            try
-            {
-                var fi = new FileInfo(existing[0]);
-                if (fi.Length > 0 && fi.Length <= MaxImageBytes)
-                {
-                    byte[] raw = File.ReadAllBytes(existing[0]);
-                    hashes.Add(Sha256Hex("image:", raw));
-                }
-            }
-            catch
-            {
-            }
-        }
+        var hashes = BuildFileHashes(existing, includeContentOnlyForCache: singleImage);
 
-        if (!forceWriteForDropPaste && HasSeenAny(hashes))
+        if (!forceWriteForDropPaste && !isBatchUpdate && HasActiveSent(hashes))
         {
             CleanupTempInboxFilesIfNeeded(existing);
             return;
         }
-        RecordSeen(hashes);
+        RecordReceived(hashes);
 
         RunOnStaClipboard(() =>
         {
@@ -132,10 +197,22 @@ public sealed class ClipboardSyncManager
         }
     }
 
-    public void ApplyRemoteClipboard(string hash, int clipKind, string? text, string? mimeType, string? imageBase64)
+    public void ApplyRemoteClipboard(
+        string hash,
+        int clipKind,
+        string? text,
+        string? mimeType,
+        string? imageBase64,
+        OpenUUBridge? sourceBridge = null
+    )
     {
         if (!IsEnabled || string.IsNullOrEmpty(hash)) return;
-        if (HasSeenAny(new[] { hash })) return;
+        if (HasActiveSent(new[] { hash }))
+        {
+            if (sourceBridge != null)
+                RecordPeerHolds(sourceBridge, hash, null);
+            return;
+        }
 
         switch (clipKind)
         {
@@ -144,13 +221,20 @@ public sealed class ClipboardSyncManager
                 if (string.IsNullOrEmpty(text)) return;
                 string localTextHash = Sha256Hex("text:", Encoding.UTF8.GetBytes(text));
                 var textHashes = new[] { hash, localTextHash };
-                if (HasSeenAny(textHashes)) return;
-                RecordSeen(textHashes);
+                if (HasActiveSent(textHashes))
+                {
+                    if (sourceBridge != null)
+                        RecordPeerHolds(sourceBridge, localTextHash, null);
+                    return;
+                }
+                RecordReceived(textHashes);
 
                 RunOnStaClipboard(() =>
                 {
                     System.Windows.Forms.Clipboard.SetText(text, System.Windows.Forms.TextDataFormat.UnicodeText);
                     _lastSequenceNumber = Win32Interop.GetClipboardSequenceNumber();
+                    if (sourceBridge != null)
+                        RecordPeerHolds(sourceBridge, localTextHash, null);
                 });
                 _postApplyCooldownUntilUtc = DateTime.UtcNow.AddMilliseconds(800);
                 _lastAppliedWasImage = false;
@@ -165,11 +249,18 @@ public sealed class ClipboardSyncManager
                 catch { return; }
                 if (bytes.Length == 0) return;
 
-                var hashes = new List<string> { hash, Sha256Hex("image:", bytes) };
-                if (ComputeCanonicalImagePixelHashFromBytes(bytes) is { } pxHash)
+                string localImageHash = Sha256Hex("image:", bytes);
+                var hashes = new List<string> { hash, localImageHash };
+                string? pxHash = ComputeCanonicalImagePixelHashFromBytes(bytes);
+                if (pxHash != null)
                     hashes.Add(pxHash);
-                if (HasSeenAny(hashes)) return;
-                RecordSeen(hashes);
+                if (HasActiveSent(hashes))
+                {
+                    if (sourceBridge != null)
+                        RecordPeerHolds(sourceBridge, localImageHash, pxHash);
+                    return;
+                }
+                RecordReceived(hashes);
 
                 RunOnStaClipboard(() =>
                 {
@@ -183,6 +274,8 @@ public sealed class ClipboardSyncManager
                     }
                     System.Windows.Forms.Clipboard.SetDataObject(dataObj, true);
                     _lastSequenceNumber = Win32Interop.GetClipboardSequenceNumber();
+                    if (sourceBridge != null)
+                        RecordPeerHolds(sourceBridge, localImageHash, pxHash);
                 });
                 _postApplyCooldownUntilUtc = DateTime.UtcNow.AddSeconds(1.0);
                 _lastAppliedWasImage = true;
@@ -193,70 +286,73 @@ public sealed class ClipboardSyncManager
         }
     }
 
-    private void CheckLocalClipboardIfChanged()
+    private bool CheckLocalClipboardIfChanged(OpenUUBridge? pasteTarget = null)
     {
-        if (!_isRunning || !IsEnabled) return;
+        if (!_isRunning || !IsEnabled) return false;
         uint curSeq = Win32Interop.GetClipboardSequenceNumber();
-        if (curSeq == _lastSequenceNumber) return;
-        _lastSequenceNumber = curSeq;
+        if (curSeq == _ignoredSequence)
+            return false;
+
+        bool seqChanged = curSeq != _lastSequenceNumber;
+        if (!seqChanged && pasteTarget == null)
+            return false;
 
         bool inPostApplyWindow = DateTime.UtcNow < _postApplyCooldownUntilUtc;
 
         try
         {
             var dataObj = System.Windows.Forms.Clipboard.GetDataObject();
-            if (dataObj == null) return;
+            if (dataObj == null || curSeq != Win32Interop.GetClipboardSequenceNumber())
+                return false;
 
             // Respect Windows password manager concealed clipboard markers (1Password, Bitwarden, KeePass, Windows Cloud Clipboard)
             if (dataObj.GetDataPresent("ExcludeClipboardContentFromMonitorProcessing") ||
                 dataObj.GetDataPresent("Clipboard Viewer Ignore"))
             {
-                return;
+                if (seqChanged)
+                    _lastSequenceNumber = curSeq;
+                return false;
             }
 
             // Priority 1: File drop list copied in Explorer / WeChat / clipboard manager
             if (System.Windows.Forms.Clipboard.ContainsFileDropList())
             {
+                if (!seqChanged)
+                    return false;
+                _lastSequenceNumber = curSeq;
                 var dropList = System.Windows.Forms.Clipboard.GetFileDropList();
                 var regularFiles = new List<string>();
                 foreach (string? item in dropList)
                 {
                     if (string.IsNullOrWhiteSpace(item)) continue;
                     var fi = new FileInfo(item);
-                    if (fi.Exists && fi.Length > 0 && fi.Length <= MaxFileBytes)
+                    if (fi.Exists && fi.Length >= 0 && fi.Length <= MaxFileBytes)
                         regularFiles.Add(fi.FullName);
                 }
                 if (regularFiles.Count > 0)
                 {
-                    var candidateHashes = new List<string> { ComputeFileListContentHash(regularFiles) };
                     bool singleImage = regularFiles.Count == 1 && IsImageFile(regularFiles[0]);
-                    if (singleImage)
-                    {
-                        if (ComputeCanonicalImagePixelHashFromFile(regularFiles[0]) is { } pxHash)
-                            candidateHashes.Add(pxHash);
-                        var fi = new FileInfo(regularFiles[0]);
-                        if (fi.Length <= MaxImageBytes)
-                        {
-                            byte[] raw = File.ReadAllBytes(regularFiles[0]);
-                            candidateHashes.Add(Sha256Hex("image:", raw));
-                        }
-                    }
+                    var candidateHashes = BuildFileHashes(regularFiles, includeContentOnlyForCache: singleImage);
+                    string? singlePxHash = singleImage ? ComputeCanonicalImagePixelHashFromFile(regularFiles[0]) : null;
 
-                    if (HasSeenAny(candidateHashes))
+                    if (IsEchoOfRecentReceive(candidateHashes))
                     {
-                        RecordSeen(candidateHashes);
-                        return;
+                        return false;
                     }
                     if (inPostApplyWindow && _lastAppliedWasImage && singleImage)
                     {
-                        RecordSeen(candidateHashes);
-                        return;
+                        RecordReceived(candidateHashes);
+                        return false;
                     }
-                    RecordSeen(candidateHashes);
+                    RecordSent(candidateHashes);
+                    RecordBroadcastHolds(candidateHashes.Count > 0 ? candidateHashes[0] : null, singlePxHash);
                     OnSendFiles?.Invoke(regularFiles);
+                    return true;
                 }
-                return;
+                return false;
             }
+
+            _lastSequenceNumber = curSeq;
 
             // Priority 2: Image on clipboard (Win+Shift+S Snipping Tool, browser Copy Image, WeChat Copy Image)
             var imgPayload = ExtractImageFromClipboard(dataObj);
@@ -267,17 +363,28 @@ public sealed class ClipboardSyncManager
                 {
                     string dataHash = Sha256Hex("image:", imgBytes);
                     var hashes = new List<string> { dataHash };
-                    if (ComputeCanonicalImagePixelHashFromBytes(imgBytes) is { } pxHash)
+                    string? pxHash = ComputeCanonicalImagePixelHashFromBytes(imgBytes);
+                    if (pxHash != null)
                         hashes.Add(pxHash);
-                    if (HasSeenAny(hashes) || (inPostApplyWindow && _lastAppliedWasImage))
+
+                    if (seqChanged && !IsEchoOfRecentReceive(hashes) && !(inPostApplyWindow && _lastAppliedWasImage))
                     {
-                        RecordSeen(hashes);
-                        return;
+                        RecordSent(hashes);
+                        RecordBroadcastHolds(dataHash, pxHash);
+                        OnSendImage?.Invoke(dataHash, mime, imgBytes);
+                        return true;
                     }
-                    RecordSeen(hashes);
-                    OnSendImage?.Invoke(dataHash, mime, imgBytes);
+
+                    if (pasteTarget != null && !PeerCurrentlyHolds(pasteTarget, dataHash, pxHash))
+                    {
+                        RecordSent(hashes);
+                        RecordPeerHolds(pasteTarget, dataHash, pxHash);
+                        pasteTarget.SendClipboardImage(dataHash, mime, imgBytes);
+                        OpenUULogger.Shared.Debug("CLIP", "pre-paste: pushed local clipboard image to active session");
+                        return true;
+                    }
                 }
-                return;
+                return false;
             }
 
             // Priority 3: UTF-8 text
@@ -290,10 +397,21 @@ public sealed class ClipboardSyncManager
                     if (utf8.Length <= MaxTextBytes)
                     {
                         string hash = Sha256Hex("text:", utf8);
-                        if (!HasSeenAny(new[] { hash }))
+                        if (seqChanged && !IsEchoOfRecentReceive(new[] { hash }))
                         {
-                            RecordSeen(new[] { hash });
+                            RecordSent(new[] { hash });
+                            RecordBroadcastHolds(hash, null);
                             OnSendText?.Invoke(hash, text);
+                            return true;
+                        }
+
+                        if (pasteTarget != null && !PeerCurrentlyHolds(pasteTarget, hash))
+                        {
+                            RecordSent(new[] { hash });
+                            RecordPeerHolds(pasteTarget, hash, null);
+                            pasteTarget.SendClipboardText(hash, text);
+                            OpenUULogger.Shared.Debug("CLIP", "pre-paste: pushed local clipboard text to active session");
+                            return true;
                         }
                     }
                 }
@@ -303,33 +421,104 @@ public sealed class ClipboardSyncManager
         {
             // Clipboard may be momentarily locked by another process; next tick or pre-paste will catch up
         }
+        return false;
     }
 
-    private bool HasSeenAny(IEnumerable<string> hashes)
+    private static void PruneExpired(Dictionary<string, DateTime> table, DateTime nowUtc)
     {
+        if (table.Count == 0) return;
+        List<string>? expired = null;
+        foreach (var kv in table)
+        {
+            if (kv.Value <= nowUtc)
+            {
+                expired ??= new List<string>();
+                expired.Add(kv.Key);
+            }
+        }
+        if (expired != null)
+        {
+            foreach (var k in expired) table.Remove(k);
+        }
+    }
+
+    private bool HasActiveSent(IEnumerable<string> hashes)
+    {
+        var now = DateTime.UtcNow;
+        PruneExpired(_recentSentHashes, now);
         foreach (var h in hashes)
         {
-            if (!string.IsNullOrEmpty(h) && _recentHashSet.Contains(h))
+            if (!string.IsNullOrEmpty(h) && _recentSentHashes.TryGetValue(h, out var exp) && exp > now)
                 return true;
         }
         return false;
     }
 
-    private void RecordSeen(IEnumerable<string> hashes)
+    private bool IsEchoOfRecentReceive(IEnumerable<string> hashes)
     {
+        var now = DateTime.UtcNow;
+        PruneExpired(_recentReceivedHashes, now);
         foreach (var h in hashes)
         {
             if (string.IsNullOrEmpty(h)) continue;
-            if (_recentHashSet.Add(h))
+            if ((_recentReceivedHashes.TryGetValue(h, out var exp) && exp > now) || _lastAppliedHashes.Contains(h))
+                return true;
+        }
+        return false;
+    }
+
+    private void RecordReceived(IEnumerable<string> hashes)
+    {
+        var now = DateTime.UtcNow;
+        PruneExpired(_recentReceivedHashes, now);
+        var expiry = now + EchoGuardTtl;
+        _lastAppliedHashes.Clear();
+        foreach (var h in hashes)
+        {
+            if (string.IsNullOrEmpty(h)) continue;
+            _recentReceivedHashes[h] = expiry;
+            _lastAppliedHashes.Add(h);
+        }
+    }
+
+    private void RecordSent(IEnumerable<string> hashes)
+    {
+        var now = DateTime.UtcNow;
+        PruneExpired(_recentSentHashes, now);
+        var expiry = now + EchoGuardTtl;
+        _lastAppliedHashes.Clear();
+        foreach (var h in hashes)
+        {
+            if (string.IsNullOrEmpty(h)) continue;
+            _recentSentHashes[h] = expiry;
+        }
+    }
+
+    private static List<string> BuildFileHashes(IReadOnlyList<string> paths, bool includeContentOnlyForCache)
+    {
+        var hashes = new List<string> { ComputeFileListIdentityHash(paths) };
+        if (includeContentOnlyForCache)
+        {
+            hashes.Add(ComputeFileListContentHash(paths));
+            if (paths.Count == 1 && IsImageFile(paths[0]))
             {
-                _recentHashes.Enqueue(h);
-                if (_recentHashes.Count > MaxRecentHashes)
+                if (ComputeCanonicalImagePixelHashFromFile(paths[0]) is { } pxHash)
+                    hashes.Add(pxHash);
+                try
                 {
-                    string evicted = _recentHashes.Dequeue();
-                    _recentHashSet.Remove(evicted);
+                    var fi = new FileInfo(paths[0]);
+                    if (fi.Length > 0 && fi.Length <= MaxImageBytes)
+                    {
+                        byte[] raw = File.ReadAllBytes(paths[0]);
+                        hashes.Add(Sha256Hex("image:", raw));
+                    }
+                }
+                catch
+                {
                 }
             }
         }
+        return hashes;
     }
 
     private static bool IsImageFile(string path)
@@ -517,6 +706,14 @@ public sealed class ClipboardSyncManager
         return Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
     }
 
+    private static string ComputeFileListIdentityHash(IEnumerable<string> paths)
+    {
+        var summary = string.Join("|", paths
+            .Select(p => $"{Path.GetFileName(p)}#{ComputeSingleFileContentHash(p)}")
+            .OrderBy(s => s, StringComparer.Ordinal));
+        return Sha256Hex("files-id:", Encoding.UTF8.GetBytes(summary));
+    }
+
     private static string ComputeFileListContentHash(IEnumerable<string> paths)
     {
         var summary = string.Join("|", paths
@@ -530,8 +727,10 @@ public sealed class ClipboardSyncManager
         try
         {
             var fi = new FileInfo(path);
-            if (!fi.Exists || fi.Length <= 0)
-                return $"{fi.Name}:0";
+            if (!fi.Exists)
+                return $"{fi.Name}:missing";
+            if (fi.Length == 0)
+                return "empty:0";
 
             const int sampleChunk = 1024 * 1024; // 1 MiB
             using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -545,6 +744,15 @@ public sealed class ClipboardSyncManager
 
             if (fi.Length > sampleChunk)
             {
+                if (fi.Length > sampleChunk * 2L)
+                {
+                    long midOffset = fi.Length / 2;
+                    int midLen = (int)Math.Min(64 * 1024, fi.Length - midOffset);
+                    fs.Seek(midOffset, SeekOrigin.Begin);
+                    int midRead = fs.Read(buf, 0, midLen);
+                    if (midRead > 0)
+                        sha.AppendData(buf.AsSpan(0, midRead));
+                }
                 long tailOffset = fi.Length > sampleChunk * 2L ? (fi.Length - sampleChunk) : sampleChunk;
                 fs.Seek(tailOffset, SeekOrigin.Begin);
                 int tailRead = fs.Read(buf, 0, buf.Length);

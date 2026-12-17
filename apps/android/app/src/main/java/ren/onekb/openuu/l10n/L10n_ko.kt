@@ -638,4 +638,7 @@ internal val l10nStrings_ko: Map<String, String> = buildMap(520) {
     put("core.tpl.update_list_req_fail", "업데이트 목록 요청 실패: %s")
     put("core.tpl.update_list_parse_fail", "버전 목록 파싱 실패: %s")
     put("core.tpl.http_client_init_fail", "HTTP 클라이언트 초기화 실패: %s")
+    put("display.primary", "주 화면")
+    put("display.secondary", "보조 화면")
+    put("display.switch_title", "디스플레이 전환")
 }

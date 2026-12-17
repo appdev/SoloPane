@@ -40,10 +40,13 @@ public sealed class ServiceHostWorker : IDisposable
     private readonly SleepPreventer _sleepPreventer = new();
     private readonly ClipboardSyncManager _clipboardSync = new();
     private readonly NotificationBadgeMonitor _notificationMonitor = new();
+    private readonly AutoUnlockSecretStore _unlockSecretStore = new();
+    private readonly WindowsAutoUnlocker _autoUnlocker;
 
     private readonly SemaphoreSlim _appListPushGate = new(1, 1);
     private readonly Dictionary<uint, List<string>> _pendingDroppedFiles = new();
     private readonly Dictionary<uint, CancellationTokenSource> _pendingDropCts = new();
+    private readonly List<(string BundleId, uint WindowId)> _pendingStartSessions = new();
 
     private ServiceHostConfigModel _cfg;
     private bool _isHostRunning;
@@ -53,10 +56,14 @@ public sealed class ServiceHostWorker : IDisposable
     private string _lastStatusLog = "";
     private bool _clientRequestedAudioEnabled = true;
     private bool? _clientRequestedMuteHost;
+    private bool _hasActiveHostClient;
+    private bool _unlockedByOpenUU;
+    private bool? _lastObservedSessionLocked;
 
     private CancellationTokenSource? _cts;
     private EventWaitHandle? _stopEvent;
     private DispatcherTimer? _identityRefreshTimer;
+    private DispatcherTimer? _lockPollTimer;
     private IdentitySnapshotModel? _cachedIdentity;
     private bool _disposed;
 
@@ -128,6 +135,11 @@ public sealed class ServiceHostWorker : IDisposable
         };
         _sessionId = sessionId;
         _runningAsSystem = Win32Interop.IsCurrentProcessSystem();
+        _autoUnlocker = new WindowsAutoUnlocker(
+            _unlockSecretStore,
+            (uint)Math.Max(0, _sessionId),
+            TriggerSoftwareSas
+        );
         _mobileViewport = new MobileViewportCoordinator(_configDir);
 
         _cfg = ServiceHostConfigStore.Load(_configPath);
@@ -188,6 +200,14 @@ public sealed class ServiceHostWorker : IDisposable
         );
         _identityRefreshTimer.Start();
 
+        _lockPollTimer = new DispatcherTimer(
+            TimeSpan.FromSeconds(1.0),
+            DispatcherPriority.Background,
+            (_, _) => PollSessionLockState(),
+            _dispatcher
+        );
+        _lockPollTimer.Start();
+
         if (_cfg.AutoStartHost)
         {
             _dispatcher.BeginInvoke(() => StartHostInternal(_cfg.HostPort, _cfg.HostPin));
@@ -202,6 +222,7 @@ public sealed class ServiceHostWorker : IDisposable
         try { _cts?.Cancel(); } catch { }
         StopHostInternal();
         _identityRefreshTimer?.Stop();
+        _lockPollTimer?.Stop();
         _dispatcher.BeginInvokeShutdown(DispatcherPriority.Normal);
     }
 
@@ -238,6 +259,21 @@ public sealed class ServiceHostWorker : IDisposable
         _captureManager.OnStatus = msg =>
         {
             _dispatcher.BeginInvoke(() => _lastStatusLog = L10n.F("host.log_prefix", msg));
+        };
+        _captureManager.OnFullDesktopMonitorChanged = mon => _inputInjector.SetFullDesktopMonitor(mon);
+        _captureManager.OnDisplaysTopologyChanged = () =>
+        {
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    var apps = WindowCatalog.BuildHostAppSummaries(false, _mobileViewport);
+                    _hostBridge.SendAppList(apps);
+                }
+                catch
+                {
+                }
+            });
         };
         SyncAudioPreferences();
 
@@ -290,6 +326,10 @@ public sealed class ServiceHostWorker : IDisposable
 
                 if (msg.StartsWith("client connected:", StringComparison.OrdinalIgnoreCase))
                 {
+                    _hasActiveHostClient = true;
+                    // Do NOT clear _unlockedByOpenUU here: if peer B replaces peer A without a
+                    // disconnect event, peer B disconnecting must still relock the session A unlocked.
+                    _pendingStartSessions.Clear();
                     _mobileViewport.CancelDisconnectGrace();
                     _clientRequestedAudioEnabled = true;
                     _clientRequestedMuteHost = null;
@@ -299,11 +339,20 @@ public sealed class ServiceHostWorker : IDisposable
                     RefreshIdentitySnapshot();
                     _clipboardSync.Start();
                     PushHostAppListToClient();
+                    PushCurrentLockStateToClient();
                     _notificationMonitor.Start();
                     _captureManager.RequestAllKeyframes();
                 }
                 else if (msg.Contains("disconnected", StringComparison.OrdinalIgnoreCase))
                 {
+                    bool wasConnected = _hasActiveHostClient;
+                    bool shouldRelock = wasConnected && (
+                        _cfg.LockScreenOnDisconnect
+                        || (_unlockedByOpenUU && _cfg.RelockAfterAutoUnlock)
+                    );
+                    _hasActiveHostClient = false;
+                    _unlockedByOpenUU = false;
+                    _pendingStartSessions.Clear();
                     _clientRequestedAudioEnabled = true;
                     _clientRequestedMuteHost = null;
                     _hostLinkBadge = "";
@@ -313,6 +362,8 @@ public sealed class ServiceHostWorker : IDisposable
                     _notificationMonitor.Stop();
                     _clipboardSync.Stop();
                     StopAllStreams();
+                    if (shouldRelock)
+                        SleepPreventer.LockScreen();
                 }
             });
         };
@@ -401,11 +452,12 @@ public sealed class ServiceHostWorker : IDisposable
                 {
                     string bid = evt.BundleId ?? "";
                     uint wid = evt.WindowId ?? 0;
-                    _dispatcher.BeginInvoke(() =>
-                    {
-                        if (wid != 0) _captureManager.FocusAndShareSpecificWindow(bid, wid);
-                        else _captureManager.AddSharedApp(bid);
-                    });
+                    _dispatcher.BeginInvoke(() => HandleStartSessionWithUnlockGate(bid, wid));
+                    break;
+                }
+                case "host_unlock_req":
+                {
+                    _dispatcher.BeginInvoke(() => TriggerOnHostAutoUnlock(fromStartSession: false));
                     break;
                 }
                 case "stop_session":
@@ -436,15 +488,23 @@ public sealed class ServiceHostWorker : IDisposable
                 }
                 case "clipboard_sync":
                 {
+                    var commitToken = _inputInjector.BeginPendingClipboardCommit();
                     _dispatcher.BeginInvoke(() =>
                     {
-                        _clipboardSync.ApplyRemoteClipboard(
-                            evt.ContentHash ?? "",
-                            evt.ClipKind ?? 0,
-                            evt.Text,
-                            evt.MimeType,
-                            evt.ImageB64
-                        );
+                        try
+                        {
+                            _clipboardSync.ApplyRemoteClipboard(
+                                evt.ContentHash ?? "",
+                                evt.ClipKind ?? 0,
+                                evt.Text,
+                                evt.MimeType,
+                                evt.ImageB64
+                            );
+                        }
+                        finally
+                        {
+                            commitToken.Complete();
+                        }
                     });
                     break;
                 }
@@ -587,7 +647,11 @@ public sealed class ServiceHostWorker : IDisposable
             list = new List<string>();
             _pendingDroppedFiles[key] = list;
         }
-        list.Add(filePath);
+        bool isBatchUpdate = list.Count > 0;
+        if (!list.Contains(filePath, StringComparer.OrdinalIgnoreCase))
+            list.Add(filePath);
+
+        _clipboardSync.ApplyRemoteClipboardFiles(list.ToList(), isBatchUpdate: isBatchUpdate);
 
         if (_pendingDropCts.Remove(key, out var old)) old.Cancel();
         var cts = new CancellationTokenSource();
@@ -598,12 +662,11 @@ public sealed class ServiceHostWorker : IDisposable
         {
             try
             {
-                await Task.Delay(140, ct);
+                await Task.Delay(400, ct);
                 _dispatcher.Invoke(() =>
                 {
                     _pendingDropCts.Remove(key);
-                    if (_pendingDroppedFiles.Remove(key, out var files) && files.Count > 0)
-                        _clipboardSync.ApplyRemoteClipboardFiles(files);
+                    _pendingDroppedFiles.Remove(key);
                 });
             }
             catch
@@ -825,6 +888,100 @@ public sealed class ServiceHostWorker : IDisposable
                     TriggerSoftwareSas();
                     return new ServiceIpcResponse { Ok = true };
 
+                case "set_unlock_secret":
+                {
+                    string kind = string.Equals(req.CredentialKind, "pin", StringComparison.OrdinalIgnoreCase)
+                        ? "pin"
+                        : "password";
+                    string rawSecret = req.Secret ?? "";
+                    if (string.IsNullOrEmpty(rawSecret))
+                    {
+                        return new ServiceIpcResponse
+                        {
+                            Ok = false,
+                            Error = "empty_secret",
+                            Status = BuildStatusDto(req.SinceLogId ?? 0)
+                        };
+                    }
+
+                    // For Windows password mode, verify locally via LogonUserW before saving (fail-closed).
+                    // For PIN mode, LogonUserW cannot validate Windows Hello NGC PINs.
+                    if (kind == "password")
+                    {
+                        var (user, domain) = Win32Interop.GetSessionUserAndDomain((uint)Math.Max(0, _sessionId));
+                        if (string.IsNullOrWhiteSpace(user))
+                        {
+                            return new ServiceIpcResponse
+                            {
+                                Ok = false,
+                                Error = "no_console_user",
+                                Status = BuildStatusDto(req.SinceLogId ?? 0)
+                            };
+                        }
+                        bool valid = Win32Interop.VerifyLocalUserPassword(user, domain, rawSecret, out int win32Err);
+                        if (!valid)
+                        {
+                            return new ServiceIpcResponse
+                            {
+                                Ok = false,
+                                Error = $"wrong_secret:{win32Err}",
+                                Status = BuildStatusDto(req.SinceLogId ?? 0)
+                            };
+                        }
+                    }
+
+                    char[] chars = rawSecret.ToCharArray();
+                    bool saved;
+                    try
+                    {
+                        saved = _unlockSecretStore.Save(chars);
+                    }
+                    finally
+                    {
+                        Array.Clear(chars, 0, chars.Length);
+                    }
+                    if (!saved)
+                    {
+                        return new ServiceIpcResponse
+                        {
+                            Ok = false,
+                            Error = "save_failed",
+                            Status = BuildStatusDto(req.SinceLogId ?? 0)
+                        };
+                    }
+
+                    _cfg.UnlockCredentialKind = kind;
+                    _cfg.UnlockSecretVerifiedAt = DateTime.Now.ToString("yyyy-MM-dd");
+                    _autoUnlocker.ResetFailureCounter();
+                    ServiceHostConfigStore.Save(_configPath, _cfg);
+                    PushCurrentLockStateToClient();
+                    return new ServiceIpcResponse
+                    {
+                        Ok = true,
+                        Status = BuildStatusDto(req.SinceLogId ?? 0)
+                    };
+                }
+
+                case "clear_unlock_secret":
+                    _unlockSecretStore.Clear();
+                    _cfg.AutoUnlockEnabled = false;
+                    _cfg.UnlockSecretVerifiedAt = "";
+                    _autoUnlocker.ResetFailureCounter();
+                    ServiceHostConfigStore.Save(_configPath, _cfg);
+                    PushCurrentLockStateToClient();
+                    return new ServiceIpcResponse
+                    {
+                        Ok = true,
+                        Status = BuildStatusDto(req.SinceLogId ?? 0)
+                    };
+
+                case "unlock_status":
+                    return new ServiceIpcResponse
+                    {
+                        Ok = true,
+                        Status = BuildStatusDto(req.SinceLogId ?? 0)
+                    };
+
                 case "shutdown":
                     _dispatcher.BeginInvoke(RequestShutdown);
                     return new ServiceIpcResponse { Ok = true };
@@ -906,6 +1063,28 @@ public sealed class ServiceHostWorker : IDisposable
             if (_isHostRunning)
                 _sleepPreventer.SetEnabled(_cfg.PreventDisplaySleep);
         }
+        if (p.LockScreenOnDisconnect.HasValue)
+        {
+            _cfg.LockScreenOnDisconnect = p.LockScreenOnDisconnect.Value;
+        }
+        if (p.AutoUnlockEnabled.HasValue)
+        {
+            // Cannot enable auto-unlock unless a secret is stored.
+            _cfg.AutoUnlockEnabled = p.AutoUnlockEnabled.Value && _unlockSecretStore.HasSecret();
+            if (_cfg.AutoUnlockEnabled)
+                _autoUnlocker.ResetFailureCounter();
+            PushCurrentLockStateToClient();
+        }
+        if (p.RelockAfterAutoUnlock.HasValue)
+        {
+            _cfg.RelockAfterAutoUnlock = p.RelockAfterAutoUnlock.Value;
+        }
+        if (!string.IsNullOrWhiteSpace(p.UnlockCredentialKind))
+        {
+            _cfg.UnlockCredentialKind = string.Equals(p.UnlockCredentialKind, "pin", StringComparison.OrdinalIgnoreCase)
+                ? "pin"
+                : "password";
+        }
         if (!string.IsNullOrWhiteSpace(p.AppLanguage))
         {
             _cfg.AppLanguage = p.AppLanguage.Trim();
@@ -968,8 +1147,162 @@ public sealed class ServiceHostWorker : IDisposable
             LastStatusLog = _lastStatusLog,
             WanConfig = _cfg.WanConfig ?? snap.WanConfig,
             TrustedPeers = snap.TrustedPeers,
-            RecentLogs = recent
+            RecentLogs = recent,
+            AutoUnlockEnabled = _cfg.AutoUnlockEnabled,
+            RelockAfterAutoUnlock = _cfg.RelockAfterAutoUnlock,
+            UnlockCredentialKind = _cfg.UnlockCredentialKind,
+            UnlockHasSecret = _unlockSecretStore.HasSecret(),
+            UnlockSecretVerifiedAt = _cfg.UnlockSecretVerifiedAt,
+            UnlockRecommendedKind = WindowsAutoUnlocker.DetectRecommendedCredentialKind(),
+            UnlockCircuitTripped = _autoUnlocker.IsCircuitTripped,
+            HostSessionLocked = _autoUnlocker.IsSessionLocked()
         };
+    }
+
+    private (bool Available, string Hint) EvaluateAutoUnlockEligibility()
+    {
+        if (!_runningAsSystem)
+            return (false, "unsupported");
+        if (!_cfg.AutoUnlockEnabled)
+            return (false, "disabled_on_host");
+        if (!_unlockSecretStore.HasSecret())
+            return (false, "no_secret");
+        if (_autoUnlocker.IsCircuitTripped)
+            return (false, "disabled_on_host");
+        if (_hostBridge.GetHostActivePeerTrusted() != 1)
+            return (false, "untrusted_peer");
+        return (true, "ok");
+    }
+
+    private void PushCurrentLockStateToClient(HostLockPhase? phaseOverride = null, string? hintOverride = null)
+    {
+        if (!_hasActiveHostClient) return;
+        bool locked = _autoUnlocker.IsSessionLocked();
+        _lastObservedSessionLocked = locked;
+        var (avail, hint) = EvaluateAutoUnlockEligibility();
+        HostLockPhase phase = phaseOverride ?? (locked ? HostLockPhase.Locked : HostLockPhase.Unlocked);
+        string effectiveHint = hintOverride ?? (phase == HostLockPhase.Unlocked ? "ok" : hint);
+        _hostBridge.SendHostLockState((uint)phase, avail, effectiveHint);
+    }
+
+    private void PollSessionLockState()
+    {
+        if (_autoUnlocker.IsInProgress) return;
+        bool locked = _autoUnlocker.IsSessionLocked();
+        if (locked)
+            _unlockedByOpenUU = false;
+        if (_hasActiveHostClient && _lastObservedSessionLocked != locked)
+        {
+            _lastObservedSessionLocked = locked;
+            PushCurrentLockStateToClient();
+        }
+    }
+
+    private void ExecuteStartSessionNow(string bundleId, uint windowId)
+    {
+        if (windowId != 0) _captureManager.FocusAndShareSpecificWindow(bundleId, windowId);
+        else _captureManager.AddSharedApp(bundleId);
+    }
+
+    private void FlushPendingStartSessions()
+    {
+        if (_pendingStartSessions.Count == 0) return;
+        var copy = new List<(string BundleId, uint WindowId)>(_pendingStartSessions);
+        _pendingStartSessions.Clear();
+        foreach (var (bid, wid) in copy)
+        {
+            ExecuteStartSessionNow(bid, wid);
+        }
+    }
+
+    private void HandleStartSessionWithUnlockGate(string bundleId, uint windowId)
+    {
+        if (!_autoUnlocker.IsSessionLocked())
+        {
+            ExecuteStartSessionNow(bundleId, windowId);
+            return;
+        }
+
+        var (avail, hint) = EvaluateAutoUnlockEligibility();
+        if (!avail)
+        {
+            PushCurrentLockStateToClient(HostLockPhase.Locked, hint);
+            ExecuteStartSessionNow(bundleId, windowId);
+            return;
+        }
+
+        // Start streaming immediately so the remote proxy window opens without waiting for unlock;
+        // the top banner will display "Unlocking..." while auto-unlock runs in parallel.
+        ExecuteStartSessionNow(bundleId, windowId);
+        _pendingStartSessions.Add((bundleId, windowId));
+        if (_autoUnlocker.IsInProgress)
+            return;
+
+        TriggerOnHostAutoUnlock(fromStartSession: true);
+    }
+
+    private void TriggerOnHostAutoUnlock(bool fromStartSession)
+    {
+        if (!_hasActiveHostClient) return;
+        if (!_autoUnlocker.IsSessionLocked())
+        {
+            PushCurrentLockStateToClient(HostLockPhase.Unlocked, "ok");
+            FlushPendingStartSessions();
+            return;
+        }
+
+        var (avail, hint) = EvaluateAutoUnlockEligibility();
+        if (!avail)
+        {
+            PushCurrentLockStateToClient(HostLockPhase.Locked, hint);
+            if (fromStartSession) FlushPendingStartSessions();
+            return;
+        }
+
+        if (_autoUnlocker.IsInProgress)
+            return;
+
+        PushCurrentLockStateToClient(HostLockPhase.Unlocking, "ok");
+        _ = _autoUnlocker.TryUnlockAsync(onCircuitBreakerTripped: () =>
+        {
+            _dispatcher.BeginInvoke(() =>
+            {
+                _cfg.AutoUnlockEnabled = false;
+                ServiceHostConfigStore.Save(_configPath, _cfg);
+                OpenUULogger.Shared.Warn("UNLOCK", "Auto-unlock disabled automatically after 2 consecutive failures.");
+            });
+        }).ContinueWith(t =>
+        {
+            var outcome = t.IsCompletedSuccessfully
+                ? t.Result
+                : new AutoUnlockOutcome(false, "wrong_secret");
+            _dispatcher.BeginInvoke(() =>
+            {
+                if (!_hasActiveHostClient)
+                {
+                    _pendingStartSessions.Clear();
+                    // Client disconnected while unlock was in flight: immediately relock if configured!
+                    if (outcome.Succeeded && (_cfg.LockScreenOnDisconnect || (outcome.UnlockedByOpenUU && _cfg.RelockAfterAutoUnlock)))
+                        SleepPreventer.LockScreen();
+                    return;
+                }
+                if (outcome.Succeeded)
+                {
+                    if (outcome.UnlockedByOpenUU)
+                        _unlockedByOpenUU = true;
+                    _lastObservedSessionLocked = false;
+                    PushCurrentLockStateToClient(HostLockPhase.Unlocked, "ok");
+                    // Refresh app list now that the user desktop is active, then re-focus active app(s).
+                    PushHostAppListToClient();
+                    FlushPendingStartSessions();
+                }
+                else
+                {
+                    _pendingStartSessions.Clear();
+                    PushCurrentLockStateToClient(HostLockPhase.Failed, outcome.StatusHint);
+                }
+            });
+        });
     }
 
     private static string? ParseFlag(string[] args, string flag)
@@ -988,6 +1321,7 @@ public sealed class ServiceHostWorker : IDisposable
         _disposed = true;
         try { _cts?.Cancel(); } catch { }
         _identityRefreshTimer?.Stop();
+        _lockPollTimer?.Stop();
         _captureManager.Dispose();
         _inputInjector.Dispose();
         _sleepPreventer.Dispose();

@@ -50,6 +50,7 @@ pub(crate) const STUN_SERVERS: &[&str] = match option_env!("OPENUU_STUN_MODE") {
 mod interface;
 pub(crate) use interface::{bound_route_stale, local_virtual_interface_ips};
 pub(crate) mod retry;
+pub(crate) mod punch;
 pub(crate) mod stun;
 const STUN_MAGIC_COOKIE: u32 = 0x2112_A442;
 
@@ -201,6 +202,39 @@ impl OpenUUTicket {
             .chain(second)
             .map(|ip| SocketAddr::new(ip, self.lan_quic_port))
             .collect()
+    }
+
+    /// Cross-subnet RFC1918 private IPv4 QUIC candidates (`lan_quic_port`) probed only when
+    /// `WanConfig::allow_cross_subnet_lan` is enabled (multi-VLAN intranet, `/16`–`/22` subnets,
+    /// or router-level Site-to-Site WireGuard / ZeroTier / EasyTier subnet routing).
+    /// Excludes addresses already covered by the same-`/24` physical LAN fast-path.
+    pub(crate) fn cross_subnet_private_quic_candidates(
+        &self,
+        local_lan_v4s: &[Ipv4Addr],
+    ) -> Vec<SocketAddr> {
+        if self.lan_quic_port == 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for sa in &self.direct_addrs {
+            if let IpAddr::V4(v4) = sa.ip().to_canonical() {
+                if v4.is_private()
+                    && !is_unusable_direct_ip(IpAddr::V4(v4))
+                    && !local_lan_v4s
+                        .iter()
+                        .any(|mine| shares_ipv4_lan_subnet(*mine, v4))
+                {
+                    let cand = SocketAddr::new(IpAddr::V4(v4), self.lan_quic_port);
+                    if !out.contains(&cand) {
+                        out.push(cand);
+                        if out.len() >= 4 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        out
     }
 
     pub fn to_endpoint_addr(&self, extra_relays: &[RelayUrl]) -> Result<EndpointAddr> {
@@ -1255,12 +1289,7 @@ async fn probe_reachable_relay_configs(
     if relays.is_empty() {
         return Vec::new();
     }
-    let Ok(client) = reqwest::Client::builder()
-        .timeout(Duration::from_millis(3500))
-        .connect_timeout(Duration::from_millis(2500))
-        .danger_accept_invalid_certs(allow_insecure_tls)
-        .build()
-    else {
+    let Ok(client) = build_http_client(allow_insecure_tls) else {
         return relays
             .iter()
             .cloned()
@@ -1277,7 +1306,12 @@ async fn probe_reachable_relay_configs(
         handles.push(tokio::spawn(async move {
             let base = relay_url.to_string();
             let ping_url = format!("{}/ping", base.trim_end_matches('/'));
-            match client.get(&ping_url).send().await {
+            match client
+                .get(&ping_url)
+                .timeout(Duration::from_millis(3500))
+                .send()
+                .await
+            {
                 Ok(resp) if resp.status().is_success() => {
                     Some(build_relay_config(relay_url, Some(resp.headers()), &tok))
                 }
@@ -1343,19 +1377,19 @@ pub async fn bind_iroh_endpoint_with_role(
 }
 
 /// Shared by production endpoints and the local relay benchmark.
+/// Uses BBRv3 congestion control by default for stability on lossy Wi-Fi / WAN links;
+/// set `OPENUU_QUIC_CC=cubic` to force legacy Cubic congestion control.
 pub fn wan_quic_config() -> Result<QuicTransportConfig> {
     let idle_timeout = Duration::from_secs(12)
         .try_into()
         .map_err(|e| OpenUUError::Wan(format!("idle timeout invalid: {e}")))?;
 
-    Ok(QuicTransportConfig::builder()
+    let mut builder = QuicTransportConfig::builder()
         .initial_mtu(1200)
         .min_mtu(1200)
-        // Noq also derives the UDP punch retransmission timer from this
-        // estimate. With 40 ms all nine probes are exhausted in ~512 ms,
-        // sometimes before the peer receives the request over a busy relay.
-        // Cover ~1.54 s without adding probes or delaying the first one.
-        .initial_rtt(Duration::from_millis(120))
+        // Noq derives punch backoff from this RTT. Keep ~960 ms for a busy
+        // relay to notify the peer, without the previous 1.54 s tail.
+        .initial_rtt(Duration::from_millis(75))
         .keep_alive_interval(Duration::from_secs(3))
         .max_idle_timeout(Some(idle_timeout))
         // Iroh uses this window for both relay and direct paths. At high
@@ -1363,7 +1397,23 @@ pub fn wan_quic_config() -> Result<QuicTransportConfig> {
         .stream_receive_window(VarInt::from_u32(512 * 1024))
         .receive_window(VarInt::from_u32(1536 * 1024))
         .send_window(384 * 1024)
-        .build())
+        .datagram_receive_buffer_size(Some(64 * 1024))
+        .datagram_send_buffer_size(16 * 1024);
+
+    if use_bbr3_congestion_control() {
+        tracing::info!("QUIC congestion controller: BBRv3");
+        builder = builder.congestion_controller_factory(Arc::new(
+            noq_proto::congestion::Bbr3Config::default(),
+        ));
+    }
+
+    Ok(builder.build())
+}
+
+pub(crate) fn use_bbr3_congestion_control() -> bool {
+    !std::env::var("OPENUU_QUIC_CC")
+        .map(|v| v.trim().eq_ignore_ascii_case("cubic"))
+        .unwrap_or(false)
 }
 
 /// Build a WAN-tuned `iroh::Endpoint` with concurrent domestic STUN NAT-mapping discovery,
@@ -1468,9 +1518,18 @@ pub async fn bind_iroh_endpoint_with_port(
             )));
         }
 
+        let mut net_report_cfg = iroh::endpoint::NetReportConfig::default();
+        // Cloudflare-fronted HTTPS relays redirect plain `http://<relay>/generate_204` -> 301/308
+        // instead of 204, which otherwise tricks iroh 1.5 into setting `captive_portal = Some(true)`
+        // and forcing 3x full TLS `/probe` handshakes every 20-26s (#55). Keep `https_probes = true`
+        // for non-QAD relay selection while letting `FULL_REPORT_INTERVAL` (5m) and OS `netmon`
+        // link-change events drive re-probes.
+        net_report_cfg.captive_portal_check = false;
+
         builder
             .secret_key(identity.iroh_secret.clone())
             .alpns(vec![ALPN_OPENUU.to_vec()])
+            .net_report_config(net_report_cfg)
             .transport_config(quic_cfg)
     };
 
@@ -1550,12 +1609,13 @@ pub fn inspect_iroh_connection(conn: &iroh::endpoint::Connection) -> LinkTelemet
             };
         }
         if let TransportAddr::Ip(sa) = p.remote_addr() {
-            let mode = if is_lan_or_private_ip(sa.ip()) {
+            let physical_lan =
+                is_lan_or_private_ip(sa.ip()) && is_verified_physical_lan_peer(sa.ip());
+            let mode = if physical_lan {
                 LinkMode::Lan
             } else {
                 LinkMode::WanDirect
             };
-            let physical_lan = mode == LinkMode::Lan && is_verified_physical_lan_peer(sa.ip());
             return LinkTelemetry {
                 link_transport: LinkTransport::Iroh,
                 mode,
@@ -1734,6 +1794,8 @@ pub struct CoordRegisterResp {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CoordResolveResp {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub punch_token: Option<String>,
     pub found: bool,
     #[serde(default)]
     pub device_code: String,
@@ -1786,13 +1848,32 @@ pub fn build_coord_signing_message(
     }
 }
 
-fn build_http_client(allow_insecure_tls: bool) -> Result<reqwest::Client> {
+fn build_pooled_http_client(allow_insecure_tls: bool) -> Result<reqwest::Client> {
     reqwest::Client::builder()
+        .danger_accept_invalid_certs(allow_insecure_tls)
         .timeout(Duration::from_secs(6))
         .connect_timeout(Duration::from_secs(4))
-        .danger_accept_invalid_certs(allow_insecure_tls)
+        .pool_idle_timeout(Duration::from_secs(90))
+        .pool_max_idle_per_host(2)
         .build()
         .map_err(|e| OpenUUError::Wan(format!("http client init failed: {e}")))
+}
+
+fn build_http_client(allow_insecure_tls: bool) -> Result<reqwest::Client> {
+    static STRICT_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    static INSECURE_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+
+    let slot = if allow_insecure_tls {
+        &INSECURE_CLIENT
+    } else {
+        &STRICT_CLIENT
+    };
+    if let Some(client) = slot.get() {
+        return Ok(client.clone());
+    }
+    let created = build_pooled_http_client(allow_insecure_tls)?;
+    let _ = slot.set(created.clone());
+    Ok(created)
 }
 
 pub async fn coord_register_heartbeat(
@@ -2020,6 +2101,7 @@ pub async fn coord_resolve_batch(
 impl Default for CoordResolveResp {
     fn default() -> Self {
         Self {
+            punch_token: None,
             found: false,
             device_code: String::new(),
             device_id: String::new(),

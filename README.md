@@ -49,7 +49,7 @@
 
 Most remote desktop tools show the other computer's entire screen inside one window. You get a second menu bar, a second Dock or taskbar, text scaled down to fit, and a box you have to click into before you can find the app you came for.
 
-OpenUU can stream one app window instead. It opens on your desktop next to your local apps, at its real size, and behaves like any other window. When you need the whole screen, Full Desktop is one click away.
+OpenUU can stream one app window instead. It opens on your desktop next to your local apps, at its real size, and behaves like any other window. When you need the whole screen, Full Desktop is one click away — with multi-monitor switching (toolbar picker, per-device memory, hot-unplug fallback, and `⌃⌥←/→` / `Ctrl+Alt+←/→` shortcuts) on macOS and Windows hosts.
 
 | | Traditional remote desktop | OpenUU Single-App Window |
 | :--- | :--- | :--- |
@@ -62,6 +62,7 @@ What that looks like day to day:
 
 - **Only the window you need.** Pull a single app from a Mac, Windows PC, Linux PC or Android device and put it next to your local apps.
 - **macOS: its own Dock icon.** Each remote app appears in `Cmd+Tab` and Mission Control, shows unread badges, and opens when you click its notification.
+- **macOS icon cache.** The client keeps the highest-resolution icon received for each app on each device and reuses it when the host omits the icon. Above 32 MiB the cache shrinks to 24 MiB, removing seldom-used icons first. Icons unused for 30 days expire on the next cache access.
 - **Windows: its own taskbar button.** Each remote app gets a separate `AppUserModelID`, so Windows doesn't group it under OpenUU.
 - **Linux: X11 and GNOME Wayland.** Native GTK4 + GStreamer windows, with `XComposite` per-window capture on X11 and `xdg-desktop-portal` + PipeWire + companion GNOME Shell Extension on GNOME Wayland.
 - **HarmonyOS NEXT: PC, Tablet and Phone.** One native ArkTS + N-API app runs across HarmonyOS PCs (independent borderless multi-window workbench, frosted HUD capsule bar, dynamic taskbar app icons with unread badges, and file drag-out), tablets and phones (adaptive touch canvas and soft-key bar).
@@ -174,6 +175,8 @@ xattr -cr /Applications/OpenUU.app
 ```
 
 Or open **System Settings → Privacy & Security** and click **Open Anyway**. The first time you enable Host Mode, grant **Screen Recording** and **Accessibility**. You can also enable **Launch at Login** and **Auto-Start Host Mode on Launch** in **Settings** for unattended remote access.
+
+- **Lock-Screen Auto-Unlock (Optional):** Enabling **Lock-Screen Auto-Unlock** in **Settings** installs a privileged system helper into `/Library/PrivilegedHelperTools/ren.onekb.openuu.unlockd` (requires one-time administrator authorization). You will also be guided to grant **Accessibility** permission to the unlock helper so it can enter your password on the lock screen; if that permission is later revoked in System Settings, auto-unlock pauses and Settings prompts you to re-authorize it. If you disable **OpenUU** under **System Settings → Login Items & Extensions → Allow in the Background**, re-enable it there or click **Enable** again in OpenUU Settings. Deleting `OpenUU.app` does **not** automatically remove this helper — before uninstalling OpenUU, click **Disable & Uninstall** under **Settings → Lock-Screen Auto-Unlock**.
 
 </details>
 
@@ -356,12 +359,34 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1
 # Output: ./build/OpenUU-Android.apk (pass --all-abis for arm64-v8a + x86_64)
 ```
 
+**Google Play controller build**
+
+Install Android SDK 36 and configure the release keystore locally using `OPENUU_ANDROID_KEYSTORE`, `OPENUU_ANDROID_KEY_ALIAS`, `OPENUU_ANDROID_STORE_PASS` and, if different, `OPENUU_ANDROID_KEY_PASS`. Keep keys and passwords outside version control.
+
+```bash
+./scripts/build-android.sh --play
+# build/play-<version>/ contains the signed AAB, a local QA APK and R8 mapping.
+```
+
+The Play build targets Android 16 and includes arm64-v8a and x86_64. It uses OpenUU's own STUN service and sends local clipboard text on request. Hosting, wireless ADB, the accessibility service and the APK updater are excluded. Both builds use `ren.onekb.openuu`. They cannot be installed side by side. A compatible, higher-version Play update can replace the full APK and remove hosting. Older Android 8 installations signed with the legacy key may be unable to update across channels.
+
 **iOS / iPadOS Client**
 ```bash
 ./scripts/build-ios.sh
 # Output: ./build/OpenUUMobile-iOS.app and ./build/OpenUUMobile-Sim.app
 # Pass --sim-only to build only the Simulator app
 ```
+
+**App Store archives for iOS, iPadOS and Mac Catalyst**
+
+Use an Apple Silicon Mac with Xcode, a development signing identity for your team, and a registered bundle ID shared by both platforms. Install the iOS Rust targets first. The script adds both Mac Catalyst Rust targets.
+
+```bash
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+APPLE_TEAM_ID=YOUR_TEAM_ID APPLE_BUNDLE_ID=com.example.openuu ./scripts/build-ios.sh --store-archives
+```
+
+The official store builds share `ren.1kb.openuu`. Set `APPLE_BUNDLE_ID` to your own ID for a fork. The command produces two signed archives under `build/store-*` for distribution through Xcode Organizer. It does not upload them. Both are controllers with updates managed by the store. The sandboxed Mac Catalyst build supports Apple Silicon and Intel on macOS 14 or later. To host sessions, build the native desktop app with `./scripts/build-macos.sh`.
 
 **Web Client (WASM core)**
 ```bash

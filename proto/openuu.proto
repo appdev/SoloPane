@@ -5,6 +5,9 @@ package openuu.v1;
 // Top-level reliable control message sent on QUIC Stream 0 (length-prefixed: [u32 BE len][payload]).
 message ControlEnvelope {
   uint64 seq = 1;
+  // Optional sender-local monotonic microsecond timestamp for InputClock stale-input rejection.
+  // Older peers leave this unset and are unaffected.
+  optional uint64 client_sent_us = 2;
   oneof payload {
     // 1. Handshake & App Discovery
     Hello hello = 10;
@@ -59,6 +62,10 @@ message ControlEnvelope {
 
     // Passive, optional video delivery feedback. Older peers ignore this field.
     RelayDelivery relay_delivery = 69;
+
+    // 11. Host lock state & on-host auto-unlock (desktop hosts, no credentials on wire)
+    HostLockState host_lock_state = 70;
+    HostUnlockRequest host_unlock_req = 71;
   }
 }
 
@@ -81,6 +88,7 @@ message Hello {
   string pairing_pin = 5;      // Pairing PIN / access password on first connection
   string public_key = 6;       // Ed25519 EndpointId or TLS cert SHA-256 fingerprint
   bool diagnostic_only = 7;    // Lightweight link check without evicting an active remote desktop session
+  uint32 capabilities = 8;     // Bitmask: 0x01=AudioDatagramRED, 0x02=CursorSlotCache, 0x04=InputClock
 }
 
 message HelloAck {
@@ -90,6 +98,7 @@ message HelloAck {
   string device_name = 4;
   string os = 5;
   string public_key = 6;       // Host Ed25519 EndpointId or TLS cert SHA-256 fingerprint
+  uint32 capabilities = 7;     // Bitmask: 0x01=AudioDatagramRED, 0x02=CursorSlotCache, 0x04=InputClock
 }
 
 message AppWindowBrief {
@@ -275,6 +284,9 @@ message CursorUpdate {
   bytes png_data = 2;
   float hotspot_x = 3;
   float hotspot_y = 4;
+  uint32 slot = 5;             // 1..=32 when slot caching is active; 0 = legacy uncached
+  uint32 generation = 6;       // Monotonic generation counter for the slot
+  bool image_omitted = 7;      // true when png_data is omitted because receiver already cached (slot, generation)
 }
 
 message Ping {
@@ -283,6 +295,7 @@ message Ping {
 
 message Pong {
   uint64 timestamp_us = 1;
+  uint64 responder_timestamp_us = 2;
 }
 
 message WebRtcSignal {
@@ -364,3 +377,20 @@ message HostScreenPowerState {
   bool screen_off_active = 4;  // current physical display panel off state
   string status_hint = 5;      // "ok", "disabled_on_host", "lan_only", "unsupported", "failed"
 }
+
+message HostLockState {
+  enum Phase {
+    UNKNOWN = 0;
+    UNLOCKED = 1;
+    LOCKED = 2;
+    UNLOCKING = 3;
+    FAILED = 4;
+  }
+  Phase phase = 1;
+  bool auto_unlock_available = 2; // true when this active peer can trigger on-host auto-unlock
+  string status_hint = 3;         // "ok" | "disabled_on_host" | "no_secret" | "needs_helper" | "needs_accessibility"
+                                  // | "untrusted_peer" | "rate_limited" | "wrong_secret" | "timeout" | "unsupported"
+}
+
+// Trigger-only request; never carries any password or credential on the wire.
+message HostUnlockRequest {}

@@ -2001,6 +2001,56 @@ private struct SessionControlSheet: View {
                         }
 
                         if viewModel.isFullDesktopActive {
+                            if viewModel.remoteDisplays.count >= 2 {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Label(L10n.t("display.switch_title"), systemImage: "display.2")
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .foregroundStyle(OpenUUTheme.textPrimary)
+                                    ForEach(viewModel.remoteDisplays, id: \.window_id) { display in
+                                        let isSelected = display.window_id == viewModel.activeDisplayWindowID
+                                        let roleTag: String = {
+                                            switch display.location_hint {
+                                            case "主屏": return L10n.t("display.primary")
+                                            case "副屏": return L10n.t("display.secondary")
+                                            default: return display.location_hint
+                                            }
+                                        }()
+                                        Button {
+                                            viewModel.selectFullDesktopDisplay(display.window_id)
+                                        } label: {
+                                            HStack(spacing: 8) {
+                                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                                    .font(.system(size: 14, weight: .semibold))
+                                                    .foregroundStyle(isSelected ? OpenUUTheme.liveDot : OpenUUTheme.textSecondary)
+                                                Text(display.title)
+                                                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                                                    .foregroundStyle(OpenUUTheme.textPrimary)
+                                                    .lineLimit(1)
+                                                Spacer()
+                                                if !roleTag.isEmpty {
+                                                    Text(roleTag)
+                                                        .font(.system(size: 10.5, weight: .medium))
+                                                        .foregroundStyle(isSelected ? OpenUUTheme.liveDot : OpenUUTheme.textSecondary)
+                                                        .padding(.horizontal, 6)
+                                                        .padding(.vertical, 2)
+                                                        .background(
+                                                            Capsule()
+                                                                .fill(isSelected ? OpenUUTheme.liveDot.opacity(0.16) : OpenUUTheme.hairline.opacity(0.45))
+                                                        )
+                                                }
+                                            }
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 8)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                                    .fill(isSelected ? OpenUUTheme.liveDot.opacity(0.10) : OpenUUTheme.elevated.opacity(0.6))
+                                            )
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .padding(.bottom, 4)
+                            }
                             Text(L10n.t("layout.full_desktop_note"))
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(OpenUUTheme.textSecondary)

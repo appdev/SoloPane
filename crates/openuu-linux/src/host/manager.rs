@@ -11,6 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::bridge::{BridgeEvent, CoreBridge};
+use crate::host::auto_unlock::LinuxAutoUnlocker;
 use crate::host::desktop_catalog::{
     is_zoomable_app_identifier, process_comm_name, resolve_icon_png_b64, DesktopAppCatalog,
 };
@@ -55,6 +56,7 @@ struct HostActiveSession {
     quality: ClientStreamQualityConfig,
     relay_budget: RelayBudget,
     wayland_portal: Option<WaylandPortalHandle>,
+    wayland_portal_attempted: bool,
     wayland_fs_encoder: Option<Arc<PipeWireVideoEncoder>>,
     gnome_streams: HashMap<u32, Arc<GnomeWindowStreamHandle>>,
 }
@@ -78,6 +80,7 @@ impl Default for HostActiveSession {
             quality: ClientStreamQualityConfig::default(),
             relay_budget: RelayBudget::default(),
             wayland_portal: None,
+            wayland_portal_attempted: false,
             wayland_fs_encoder: None,
             gnome_streams: HashMap::new(),
         }
@@ -123,7 +126,7 @@ impl HostActiveSession {
     fn uses_transport_budget(&self) -> bool {
         self.network_tier == StreamNetworkTier::WanRelay
             || (self.network_tier == StreamNetworkTier::WanDirect
-                && self.quality.mode == LOCKED_ORIGINAL)
+                && (self.quality.mode == LOCKED_ORIGINAL || self.relay_budget.cc))
     }
 
     fn effective_quality(&self) -> ClientStreamQualityConfig {
@@ -144,6 +147,7 @@ impl HostActiveSession {
         self.last_topology.clear();
         self.gnome_streams.clear();
         self.wayland_fs_encoder = None;
+        self.wayland_portal_attempted = false;
     }
 
     fn has_active_streams(&self) -> bool {
@@ -187,6 +191,14 @@ pub struct HostSessionCoordinator {
     running: AtomicBool,
     target_fps: AtomicU32,
     dynamic_res: AtomicBool,
+    lock_on_disconnect: AtomicBool,
+    auto_unlock_enabled: AtomicBool,
+    relock_after_auto_unlock: AtomicBool,
+    auto_unlock_method: Mutex<crate::models::AutoUnlockMethod>,
+    unlocker: Arc<LinuxAutoUnlocker>,
+    unlocked_by_openuu: AtomicBool,
+    pending_start_sessions: Mutex<Vec<(String, u32)>>,
+    has_active_client: AtomicBool,
     closed: AtomicBool,
 }
 
@@ -225,6 +237,14 @@ impl HostSessionCoordinator {
             running: AtomicBool::new(false),
             target_fps: AtomicU32::new(prefs.target_fps.clamp(20, 60)),
             dynamic_res: AtomicBool::new(prefs.dynamic_resolution),
+            lock_on_disconnect: AtomicBool::new(prefs.lock_screen_on_disconnect),
+            auto_unlock_enabled: AtomicBool::new(prefs.auto_unlock_enabled),
+            relock_after_auto_unlock: AtomicBool::new(prefs.relock_after_auto_unlock),
+            auto_unlock_method: Mutex::new(prefs.auto_unlock_method),
+            unlocker: Arc::new(LinuxAutoUnlocker::new()),
+            unlocked_by_openuu: AtomicBool::new(false),
+            pending_start_sessions: Mutex::new(Vec::new()),
+            has_active_client: AtomicBool::new(false),
             closed: AtomicBool::new(false),
         });
 
@@ -243,6 +263,34 @@ impl HostSessionCoordinator {
             .name("openuu-host-capture".to_string())
             .spawn(move || c_capture.x11_and_topology_worker_loop())
             .expect("spawn host capture loop");
+
+        let c_lock = coord.clone();
+        thread::Builder::new()
+            .name("openuu-host-lock-watch".to_string())
+            .spawn(move || {
+                // Warm the Secret Service cache off the main/control threads.
+                c_lock.unlocker.refresh_secret_cache();
+                let mut last_locked: Option<bool> = None;
+                while !c_lock.closed.load(Ordering::Relaxed) {
+                    thread::sleep(Duration::from_secs(1));
+                    if c_lock.unlocker.is_in_progress() {
+                        continue;
+                    }
+                    let locked = c_lock.unlocker.is_session_locked();
+                    if locked {
+                        c_lock.unlocked_by_openuu.store(false, Ordering::Relaxed);
+                    }
+                    if !c_lock.has_active_client.load(Ordering::Relaxed) {
+                        last_locked = None;
+                        continue;
+                    }
+                    if last_locked != Some(locked) {
+                        last_locked = Some(locked);
+                        c_lock.push_current_lock_state(None, None);
+                    }
+                }
+            })
+            .expect("spawn host lock watcher");
 
         coord
     }
@@ -300,12 +348,32 @@ impl HostSessionCoordinator {
                 BridgeEvent::Status(msg) => {
                     let lc = msg.to_ascii_lowercase();
                     if lc.starts_with("client connected:") {
+                        self.has_active_client.store(true, Ordering::Relaxed);
+                        // Do NOT clear unlocked_by_openuu on connect: if peer B replaces peer A
+                        // without a disconnect event, peer B disconnecting must still relock.
+                        if let Ok(mut pending) = self.pending_start_sessions.lock() {
+                            pending.clear();
+                        }
                         // Replacing an active peer need not emit a disconnect first.
                         if let Ok(mut sess) = self.session.lock() {
                             sess.reset_network();
                         }
+                        self.push_current_lock_state(None, None);
                     } else if lc == "client disconnected" {
+                        let was_connected = self.has_active_client.swap(false, Ordering::Relaxed);
+                        let was_auto_unlocked =
+                            self.unlocked_by_openuu.swap(false, Ordering::Relaxed);
+                        if let Ok(mut pending) = self.pending_start_sessions.lock() {
+                            pending.clear();
+                        }
                         self.on_client_disconnected();
+                        let should_relock = was_connected
+                            && (self.lock_on_disconnect.load(Ordering::Relaxed)
+                                || (was_auto_unlocked
+                                    && self.relock_after_auto_unlock.load(Ordering::Relaxed)));
+                        if should_relock {
+                            lock_linux_screen();
+                        }
                     }
                 }
                 BridgeEvent::Control(ctrl) => self.handle_control_event(ctrl),
@@ -315,6 +383,7 @@ impl HostSessionCoordinator {
     }
 
     fn on_client_disconnected(&self) {
+        self.has_active_client.store(false, Ordering::Relaxed);
         self.audio_streamer.set_active_scope(false);
         if let Ok(mut sess) = self.session.lock() {
             sess.clear_streams();
@@ -324,7 +393,7 @@ impl HostSessionCoordinator {
         self.sync_diag_state();
     }
 
-    fn handle_control_event(&self, ctrl: ControlEvent) {
+    fn handle_control_event(self: &Arc<Self>, ctrl: ControlEvent) {
         match ctrl {
             ControlEvent::ListAppsReq { include_installed } => {
                 let apps = self.build_app_catalog_response(include_installed);
@@ -334,7 +403,10 @@ impl HostSessionCoordinator {
                 bundle_id,
                 window_id,
             } => {
-                self.handle_start_session(&bundle_id, window_id);
+                self.handle_start_session_with_unlock_gate(&bundle_id, window_id);
+            }
+            ControlEvent::HostUnlockReq {} => {
+                self.trigger_on_host_auto_unlock(false);
             }
             ControlEvent::StopSession { window_id } => {
                 self.handle_stop_session(window_id);
@@ -673,22 +745,39 @@ impl HostSessionCoordinator {
         }
 
         if want_full {
-            let mut sess = self.session.lock().expect("session lock");
-            sess.clear_streams();
-            sess.is_full_desktop = true;
-
-            if matches!(
+            let is_wayland = matches!(
                 env.backend_kind,
                 HostBackendKind::WaylandPortalStandard | HostBackendKind::WaylandGnomeExtension
-            ) {
-                if sess.wayland_portal.is_none() {
-                    match WaylandPortalHandle::start_fullscreen_session() {
-                        Ok(portal) => sess.wayland_portal = Some(portal),
-                        Err(err) => {
-                            tracing::error!("Wayland Portal start failed: {err}");
+            );
+            let need_portal = {
+                let mut sess = self.session.lock().expect("session lock");
+                sess.clear_streams();
+                sess.is_full_desktop = true;
+                is_wayland && sess.wayland_portal.is_none()
+            };
+
+            if need_portal {
+                match WaylandPortalHandle::start_fullscreen_session() {
+                    Ok(portal) => {
+                        let mut sess = self.session.lock().expect("session lock");
+                        if !sess.is_full_desktop {
                             return;
                         }
+                        if sess.wayland_portal.is_none() {
+                            sess.wayland_portal = Some(portal);
+                        }
                     }
+                    Err(err) => {
+                        tracing::error!("Wayland Portal start failed: {err}");
+                        return;
+                    }
+                }
+            }
+
+            if is_wayland {
+                let mut sess = self.session.lock().expect("session lock");
+                if !sess.is_full_desktop {
+                    return;
                 }
                 if let Some(ref portal) = sess.wayland_portal {
                     let grant = portal.grant().clone();
@@ -1308,17 +1397,38 @@ impl HostSessionCoordinator {
                                 .collect();
                             let mon = gnome.monitor_geometry();
 
+                            // Ensure Portal input (+ fallback monitor stream) is initialized once
+                            // per session without holding the session lock across D-Bus prompts.
+                            let need_portal = {
+                                let mut sess = self.session.lock().expect("session lock");
+                                if sess.wayland_portal.is_none() && !sess.wayland_portal_attempted {
+                                    sess.wayland_portal_attempted = true;
+                                    true
+                                } else {
+                                    false
+                                }
+                            };
+                            if need_portal {
+                                match WaylandPortalHandle::start_fullscreen_session() {
+                                    Ok(portal) => {
+                                        let mut sess = self.session.lock().expect("session lock");
+                                        if sess.wayland_portal.is_none() {
+                                            sess.wayland_portal = Some(portal);
+                                        }
+                                    }
+                                    Err(err) => {
+                                        tracing::warn!(
+                                            "Wayland Portal input init failed for GNOME session: {err}"
+                                        );
+                                    }
+                                }
+                            }
+
                             let mut sess = self.session.lock().expect("session lock");
                             sess.shared_pids = pids;
                             let active_ids: HashSet<u32> =
                                 selected_wins.iter().map(|w| w.window_id).collect();
                             sess.gnome_streams.retain(|wid, _| active_ids.contains(wid));
-
-                            // Ensure Portal input (+ fallback monitor stream) is initialized once
-                            if sess.wayland_portal.is_none() {
-                                sess.wayland_portal =
-                                    WaylandPortalHandle::start_fullscreen_session().ok();
-                            }
                             let portal_grant =
                                 sess.wayland_portal.as_ref().map(|p| p.grant().clone());
 
@@ -1594,6 +1704,227 @@ impl HostUiController for HostSessionCoordinator {
         self.dynamic_res.store(dynamic_res, Ordering::Relaxed);
         self.sync_diag_state();
     }
+
+    fn set_lock_on_disconnect(&self, enabled: bool) {
+        self.lock_on_disconnect.store(enabled, Ordering::Relaxed);
+    }
+
+    fn set_auto_unlock_prefs(
+        &self,
+        enabled: bool,
+        method: crate::models::AutoUnlockMethod,
+        relock: bool,
+    ) {
+        self.auto_unlock_enabled.store(enabled, Ordering::Relaxed);
+        self.relock_after_auto_unlock
+            .store(relock, Ordering::Relaxed);
+        if let Ok(mut g) = self.auto_unlock_method.lock() {
+            *g = method;
+        }
+        if enabled {
+            self.unlocker.reset_failure_counter();
+        }
+        self.push_current_lock_state(None, None);
+    }
+
+    fn save_unlock_secret(&self, password: &str) -> Result<(), String> {
+        let res = self.unlocker.verify_and_save_secret(password);
+        if res.is_ok() {
+            self.push_current_lock_state(None, None);
+        }
+        res
+    }
+
+    fn clear_unlock_secret(&self) {
+        self.unlocker.clear_secret();
+        self.auto_unlock_enabled.store(false, Ordering::Relaxed);
+        self.push_current_lock_state(None, None);
+    }
+
+    fn has_unlock_secret(&self) -> bool {
+        self.unlocker.has_secret()
+    }
+}
+
+impl HostSessionCoordinator {
+    fn current_unlock_method(&self) -> crate::models::AutoUnlockMethod {
+        self.auto_unlock_method
+            .lock()
+            .map(|g| *g)
+            .unwrap_or_default()
+    }
+
+    fn push_current_lock_state(&self, phase_override: Option<u32>, hint_override: Option<&str>) {
+        if !self.has_active_client.load(Ordering::Relaxed) {
+            return;
+        }
+        let locked = self.unlocker.is_session_locked();
+        let peer_trusted = self.bridge.host_active_peer_trusted() == 1;
+        let (avail, hint) = self.unlocker.evaluate_eligibility(
+            self.auto_unlock_enabled.load(Ordering::Relaxed),
+            self.current_unlock_method(),
+            peer_trusted,
+        );
+        let phase = phase_override.unwrap_or(if locked { 2 } else { 1 });
+        let effective_hint = hint_override.unwrap_or(if phase == 1 { "ok" } else { hint });
+        let _ = self
+            .bridge
+            .send_host_lock_state(phase, avail, effective_hint);
+    }
+
+    fn flush_pending_start_sessions(&self) {
+        let queued = if let Ok(mut g) = self.pending_start_sessions.lock() {
+            std::mem::take(&mut *g)
+        } else {
+            Vec::new()
+        };
+        for (bid, wid) in queued {
+            self.handle_start_session(&bid, wid);
+        }
+    }
+
+    fn handle_start_session_with_unlock_gate(self: &Arc<Self>, bundle_id: &str, window_id: u32) {
+        if !self.unlocker.is_session_locked() {
+            self.handle_start_session(bundle_id, window_id);
+            return;
+        }
+        let peer_trusted = self.bridge.host_active_peer_trusted() == 1;
+        let (avail, hint) = self.unlocker.evaluate_eligibility(
+            self.auto_unlock_enabled.load(Ordering::Relaxed),
+            self.current_unlock_method(),
+            peer_trusted,
+        );
+        if !avail {
+            self.push_current_lock_state(Some(2), Some(hint));
+            self.handle_start_session(bundle_id, window_id);
+            return;
+        }
+        // Start streaming immediately so the remote proxy window appears without delay;
+        // the status banner shows "Unlocking..." while auto-unlock runs in parallel.
+        self.handle_start_session(bundle_id, window_id);
+        if let Ok(mut g) = self.pending_start_sessions.lock() {
+            g.push((bundle_id.to_string(), window_id));
+        }
+        if self.unlocker.is_in_progress() {
+            return;
+        }
+        self.trigger_on_host_auto_unlock(true);
+    }
+
+    fn trigger_on_host_auto_unlock(self: &Arc<Self>, from_start_session: bool) {
+        if !self.has_active_client.load(Ordering::Relaxed) {
+            return;
+        }
+        if !self.unlocker.is_session_locked() {
+            self.push_current_lock_state(Some(1), Some("ok"));
+            self.flush_pending_start_sessions();
+            return;
+        }
+        let peer_trusted = self.bridge.host_active_peer_trusted() == 1;
+        let method = self.current_unlock_method();
+        let (avail, hint) = self.unlocker.evaluate_eligibility(
+            self.auto_unlock_enabled.load(Ordering::Relaxed),
+            method,
+            peer_trusted,
+        );
+        if !avail {
+            self.push_current_lock_state(Some(2), Some(hint));
+            if from_start_session {
+                self.flush_pending_start_sessions();
+            }
+            return;
+        }
+        if let Err(err_hint) = self.unlocker.try_begin_unlock() {
+            self.push_current_lock_state(Some(2), Some(err_hint));
+            if from_start_session {
+                self.flush_pending_start_sessions();
+            }
+            return;
+        }
+        self.push_current_lock_state(Some(3), Some("ok"));
+        let coord = Arc::clone(self);
+        let spawned = thread::Builder::new()
+            .name("openuu-linux-unlock".to_string())
+            .spawn(move || {
+                let outcome = coord.unlocker.execute_reserved_unlock(method, || {
+                    coord.auto_unlock_enabled.store(false, Ordering::Relaxed);
+                    let mut disk_prefs = LinuxPrefs::load();
+                    disk_prefs.auto_unlock_enabled = false;
+                    disk_prefs.save();
+                });
+                if !coord.has_active_client.load(Ordering::Relaxed) {
+                    if let Ok(mut g) = coord.pending_start_sessions.lock() {
+                        g.clear();
+                    }
+                    // Client disconnected while unlock was in flight: immediately relock if configured!
+                    let should_relock = outcome.succeeded
+                        && (coord.lock_on_disconnect.load(Ordering::Relaxed)
+                            || (outcome.unlocked_by_openuu
+                                && coord.relock_after_auto_unlock.load(Ordering::Relaxed)));
+                    if should_relock {
+                        lock_linux_screen();
+                    }
+                    return;
+                }
+                if outcome.succeeded {
+                    if outcome.unlocked_by_openuu {
+                        coord.unlocked_by_openuu.store(true, Ordering::Relaxed);
+                    }
+                    coord.push_current_lock_state(Some(1), Some("ok"));
+                    let apps = coord.build_app_catalog_response(false);
+                    let _ = coord.bridge.send_app_list(&apps);
+                    coord.flush_pending_start_sessions();
+                } else {
+                    if let Ok(mut g) = coord.pending_start_sessions.lock() {
+                        g.clear();
+                    }
+                    coord.push_current_lock_state(Some(4), Some(outcome.status_hint));
+                }
+            });
+        if spawned.is_err() {
+            self.unlocker.abort_reserved_unlock();
+            self.push_current_lock_state(Some(4), Some("unsupported"));
+            self.flush_pending_start_sessions();
+        }
+    }
+}
+
+/// Locks the active Linux desktop session using `loginctl lock-session` (systemd-logind,
+/// works across GNOME/KDE/Wayland/X11), falling back to `xdg-screensaver` and D-Bus ScreenSaver.
+fn lock_linux_screen() {
+    let candidates: &[(&str, &[&str])] = &[
+        ("loginctl", &["lock-session"]),
+        ("xdg-screensaver", &["lock"]),
+        (
+            "dbus-send",
+            &[
+                "--type=method_call",
+                "--dest=org.gnome.ScreenSaver",
+                "/org/gnome/ScreenSaver",
+                "org.gnome.ScreenSaver.Lock",
+            ],
+        ),
+        (
+            "dbus-send",
+            &[
+                "--type=method_call",
+                "--dest=org.freedesktop.ScreenSaver",
+                "/ScreenSaver",
+                "org.freedesktop.ScreenSaver.Lock",
+            ],
+        ),
+    ];
+
+    for (program, args) in candidates {
+        match std::process::Command::new(program).args(*args).status() {
+            Ok(status) if status.success() => {
+                eprintln!("[openuu-linux] locked host screen via {program}");
+                return;
+            }
+            _ => continue,
+        }
+    }
+    eprintln!("[openuu-linux] warning: failed to lock host screen (no supported lock command succeeded)");
 }
 
 #[cfg(test)]
@@ -1654,6 +1985,7 @@ mod tests {
             max_long_edge: 960,
             max_fps: 15,
             max_bitrate_kbps: 500,
+            cc: false,
         });
         let p = params(&session, false);
         assert_eq!((p.enc_w, p.fps, p.bitrate_kbps), (960, 15, 500));

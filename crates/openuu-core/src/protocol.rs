@@ -276,6 +276,7 @@ mod tests {
     fn roundtrip_control_envelope() {
         let env = pb::ControlEnvelope {
             seq: 7,
+            client_sent_us: None,
             payload: Some(pb::control_envelope::Payload::TextCommit(
                 pb::TextCommitEvent {
                     window_id: 101,

@@ -10,7 +10,7 @@ use tokio::time::{sleep, timeout};
 // Leave the first few seconds to native discovery. Space out unsuccessful
 // attempts and avoid synchronized bursts after suspension or a slow dial.
 fn delay(round: usize) -> Duration {
-    const GAPS: [u64; 5] = [8, 9, 12, 16, 30];
+    const GAPS: [u64; 5] = [3, 6, 12, 16, 30];
     Duration::from_secs(GAPS[round.min(GAPS.len() - 1)])
 }
 
@@ -74,7 +74,10 @@ mod tests {
 
     #[test]
     fn retries_back_off_but_never_stop_on_a_persistent_relay() {
-        assert!(delay(0) >= Duration::from_secs(5));
+        assert_eq!(
+            [0, 1, 2, 3, 4].map(|i| delay(i).as_secs()),
+            [3, 6, 12, 16, 30]
+        );
         for i in 1..20 {
             assert!(delay(i) >= delay(i - 1));
         }

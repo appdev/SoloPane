@@ -17,6 +17,46 @@ struct WindowTopologyItem: Codable, Sendable, Equatable {
     let icon_png_b64: String?
 }
 
+struct HostPhysicalDisplayInfo: Equatable {
+    let index: Int
+    let selectorWindowID: UInt32
+    let displayID: CGDirectDisplayID
+    let name: String
+    let bounds: CGRect
+    let isPrimary: Bool
+
+    var displayTitle: String {
+        "\(name) · \(Int(bounds.width.rounded()))×\(Int(bounds.height.rounded()))"
+    }
+}
+
+@MainActor
+private enum DisplayReconfigurationNotifier {
+    nonisolated static let didReconfigureNotification = Notification.Name("openuu.host.displaysDidReconfigure")
+    private static var registered = false
+
+    static func ensureRegistered() {
+        guard !registered else { return }
+        registered = true
+        CGDisplayRegisterReconfigurationCallback(displayReconfigCallback, nil)
+    }
+}
+
+private let displayReconfigCallback: CGDisplayReconfigurationCallBack = { _, flags, _ in
+    // Ignore the "begin" phase; react once macOS finishes committing the new display topology.
+    if flags.contains(.beginConfigurationFlag) {
+        return
+    }
+    let relevant: CGDisplayChangeSummaryFlags = [
+        .addFlag, .removeFlag, .enabledFlag, .disabledFlag,
+        .movedFlag, .setMainFlag, .desktopShapeChangedFlag, .mirrorFlag, .unMirrorFlag
+    ]
+    guard !flags.intersection(relevant).isEmpty else { return }
+    DispatchQueue.main.async {
+        NotificationCenter.default.post(name: DisplayReconfigurationNotifier.didReconfigureNotification, object: nil)
+    }
+}
+
 /// Tracks ALL normal windows and floating popovers across one or more shared apps (e.g., WeChat + Safari + Finder),
 /// plus optional Full Remote Desktop mode (`__openuu_full_desktop__`).
 /// Automatically starts a ScreenCaptureEngine for each newly opened child window and stops it when closed.
@@ -24,6 +64,97 @@ struct WindowTopologyItem: Codable, Sendable, Equatable {
 final class MultiWindowCaptureManager {
     nonisolated static let fullDesktopBundleID = "__openuu_full_desktop__"
     nonisolated static let fullDesktopWindowID: UInt32 = 0x7FFF_FF00
+    nonisolated static let maxFullDesktopDisplays: Int = 16
+
+    nonisolated static func isFullDesktopDisplaySelector(_ windowID: UInt32) -> Bool {
+        windowID == 0 || (windowID >= fullDesktopWindowID && windowID < fullDesktopWindowID + UInt32(maxFullDesktopDisplays))
+    }
+
+    /// Enumerates active physical displays, excluding OpenUU's virtual display.
+    /// Primary display is always index 0; secondary displays are sorted left-to-right, top-to-bottom.
+    static func enumeratePhysicalDisplays(excluding virtualDisplayID: CGDirectDisplayID = 0) -> [HostPhysicalDisplayInfo] {
+        var count: UInt32 = 0
+        CGGetActiveDisplayList(0, nil, &count)
+        guard count > 0 else {
+            let mainID = CGMainDisplayID()
+            let b = CGDisplayBounds(mainID)
+            let name = L10n.f("display.fallback_name", 1)
+            return [HostPhysicalDisplayInfo(
+                index: 0,
+                selectorWindowID: fullDesktopWindowID,
+                displayID: mainID,
+                name: name,
+                bounds: b,
+                isPrimary: true
+            )]
+        }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        CGGetActiveDisplayList(count, &ids, &count)
+
+        var screenNameByID: [CGDirectDisplayID: String] = [:]
+        var virtualScreenIDs: Set<CGDirectDisplayID> = []
+        for screen in NSScreen.screens {
+            if let num = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
+                let did = CGDirectDisplayID(num.uint32Value)
+                let locName = screen.localizedName.trimmingCharacters(in: .whitespacesAndNewlines)
+                if locName.contains("OpenUU Virtual Display") {
+                    virtualScreenIDs.insert(did)
+                } else if !locName.isEmpty {
+                    screenNameByID[did] = locName
+                }
+            }
+        }
+
+        let mainID = CGMainDisplayID()
+        struct RawDisplay {
+            let id: CGDirectDisplayID
+            let bounds: CGRect
+            let isPrimary: Bool
+            let rawName: String?
+        }
+
+        var rawList: [RawDisplay] = []
+        for id in ids.prefix(Int(count)) {
+            if id == virtualDisplayID || virtualScreenIDs.contains(id) {
+                continue
+            }
+            if CGDisplayIsInMirrorSet(id) != 0 && CGDisplayMirrorsDisplay(id) != kCGNullDirectDisplay {
+                continue
+            }
+            let b = CGDisplayBounds(id)
+            guard b.width > 0 && b.height > 0 else { continue }
+            rawList.append(RawDisplay(id: id, bounds: b, isPrimary: id == mainID, rawName: screenNameByID[id]))
+        }
+
+        if rawList.isEmpty {
+            let b = CGDisplayBounds(mainID)
+            rawList.append(RawDisplay(id: mainID, bounds: b, isPrimary: true, rawName: screenNameByID[mainID]))
+        }
+
+        rawList.sort { lhs, rhs in
+            if lhs.isPrimary != rhs.isPrimary { return lhs.isPrimary }
+            if abs(lhs.bounds.origin.x - rhs.bounds.origin.x) > 1 {
+                return lhs.bounds.origin.x < rhs.bounds.origin.x
+            }
+            if abs(lhs.bounds.origin.y - rhs.bounds.origin.y) > 1 {
+                return lhs.bounds.origin.y < rhs.bounds.origin.y
+            }
+            return lhs.id < rhs.id
+        }
+
+        return rawList.prefix(maxFullDesktopDisplays).enumerated().map { idx, item in
+            let fallbackName = L10n.f("display.fallback_name", idx + 1)
+            let name = (item.rawName?.isEmpty == false) ? item.rawName! : fallbackName
+            return HostPhysicalDisplayInfo(
+                index: idx,
+                selectorWindowID: fullDesktopWindowID + UInt32(idx),
+                displayID: item.id,
+                name: name,
+                bounds: item.bounds,
+                isPrimary: item.isPrimary
+            )
+        }
+    }
 
     private struct SuppressedWindowState {
         let bundleID: String
@@ -64,6 +195,12 @@ final class MultiWindowCaptureManager {
     private var isStartingFullDesktop = false
     private var lastFullDesktopStartedAt: CFAbsoluteTime = 0
     private var fullDesktopSize = CGSize(width: 1920, height: 1080)
+    private var selectedFullDesktopDisplayID: CGDirectDisplayID = 0
+    private var selectedFullDesktopSelector: UInt32 = fullDesktopWindowID
+    private var selectedFullDesktopTitle: String = ""
+    private var pendingFullDesktopSelector: UInt32? = nil
+    private var displayReconfigObserver: NSObjectProtocol? = nil
+    private var displayReconfigDebounceTask: Task<Void, Never>? = nil
     private var windowIconStates: [UInt32: WindowIconState] = [:]
     private var windowContentInsets: [UInt32: CGPoint] = [:]
     private var windowCroppedSizes: [UInt32: CGSize] = [:]
@@ -71,6 +208,7 @@ final class MultiWindowCaptureManager {
     private var lastCGWindowSignature: [Int] = []
     private var knownOpenAXWindowIDs: Set<UInt32> = []
     private var knownStandardAXWindowIDs: Set<UInt32> = []
+    private var knownSmallDialogAXWindowIDs: Set<UInt32> = []
     private var knownOffSpaceCGWindowIDs: Set<UInt32> = []
     private var interactionSeq: UInt64 = 0
     private var contentClickSeqByBundle: [String: UInt64] = [:]
@@ -85,6 +223,8 @@ final class MultiWindowCaptureManager {
     var onTopologyChanged: (([WindowTopologyItem]) -> Void)?
     var onStatus: ((String) -> Void)?
     var onWindowContentInset: ((UInt32, CGPoint) -> Void)?
+    var onFullDesktopDisplayChanged: ((CGDirectDisplayID) -> Void)?
+    var onDisplaysTopologyChanged: (() -> Void)?
     var ensureDisplayAwakeForCapture: (() async -> Bool)?
     var isDisplayEffectivelyAsleep: (() -> Bool)?
     let audioStreamer = HostAudioStreamer()
@@ -204,6 +344,9 @@ final class MultiWindowCaptureManager {
         if let old, !old.retired {
             if old.isSharingFullDesktop {
                 resumeTargets[Self.fullDesktopWindowID] = Self.fullDesktopBundleID
+                selectedFullDesktopDisplayID = old.selectedFullDesktopDisplayID
+                selectedFullDesktopSelector = old.selectedFullDesktopSelector
+                selectedFullDesktopTitle = old.selectedFullDesktopTitle
             }
             for window in old.lastAppWindows where old.engines[window.windowID] != nil {
                 let bundle = window.owningApplication?.bundleIdentifier
@@ -213,6 +356,40 @@ final class MultiWindowCaptureManager {
         }
         audioStreamer.onEncodedAudio = { [weak self] codec, flags, channels, sampleRate, ptsUS, data in
             self?.onEncodedAudio?(codec, flags, channels, sampleRate, ptsUS, data)
+        }
+        DisplayReconfigurationNotifier.ensureRegistered()
+        displayReconfigObserver = NotificationCenter.default.addObserver(
+            forName: DisplayReconfigurationNotifier.didReconfigureNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.scheduleDisplayReconfigurationHandling()
+            }
+        }
+    }
+
+    private func scheduleDisplayReconfigurationHandling() {
+        guard !retired else { return }
+        displayReconfigDebounceTask?.cancel()
+        displayReconfigDebounceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled, let self, !self.retired else { return }
+            let physicalDisplays = Self.enumeratePhysicalDisplays(excluding: self.virtualDisplayManager?.displayID ?? 0)
+            self.onDisplaysTopologyChanged?()
+            guard self.isSharingFullDesktop else { return }
+            if self.selectedFullDesktopDisplayID != 0 && !physicalDisplays.contains(where: { $0.displayID == self.selectedFullDesktopDisplayID }) {
+                OpenUULogger.shared.warn("CAPTURE", "selected full_desktop display \(self.selectedFullDesktopDisplayID) disconnected; falling back to primary display")
+                self.selectedFullDesktopDisplayID = 0
+                self.selectedFullDesktopSelector = Self.fullDesktopWindowID
+                self.selectedFullDesktopTitle = ""
+                await self.startFullDesktopSharing(displaySelector: Self.fullDesktopWindowID)
+            } else if let current = physicalDisplays.first(where: { $0.displayID == self.selectedFullDesktopDisplayID }) {
+                self.selectedFullDesktopSelector = current.selectorWindowID
+                self.selectedFullDesktopTitle = physicalDisplays.count > 1 ? current.displayTitle : ""
+                self.fullDesktopSize = current.bounds.size
+                self.publishTopology(from: self.lastAppWindows, force: true)
+            }
         }
     }
 
@@ -257,7 +434,7 @@ final class MultiWindowCaptureManager {
     }
 
     /// Start (or add) sharing an app by its bundle ID (requested by Client or selected on Host).
-    func addSharedApp(bundleID: String) async {
+    func addSharedApp(bundleID: String, windowID: UInt32 = 0) async {
         guard !retired, !bundleID.isEmpty else { return }
         discardResumeTargets()
         if await ensureDisplayAwakeForCapture?() == true {
@@ -265,7 +442,7 @@ final class MultiWindowCaptureManager {
         }
         guard !retired else { return }
         if bundleID == Self.fullDesktopBundleID {
-            await startFullDesktopSharing()
+            await startFullDesktopSharing(displaySelector: windowID)
             return
         }
         isRelocationPaused = false
@@ -340,6 +517,10 @@ final class MultiWindowCaptureManager {
     /// Launches/activates `bundleID` and focuses a specific `windowID` (unminimizing/raising it if needed).
     func focusAndShareSpecificWindow(bundleID: String, windowID: UInt32) async {
         guard !bundleID.isEmpty else { return }
+        if bundleID == Self.fullDesktopBundleID {
+            await addSharedApp(bundleID: bundleID, windowID: windowID)
+            return
+        }
         if windowID != 0 {
             primaryWindowByBundle[bundleID] = windowID
             suppressedWindows.removeValue(forKey: windowID)
@@ -367,10 +548,50 @@ final class MultiWindowCaptureManager {
         }
     }
 
-    private func startFullDesktopSharing() async {
-        guard !retired, !isStartingFullDesktop else { return }
+    private func resolveTargetPhysicalDisplay(displaySelector: UInt32?) -> (display: HostPhysicalDisplayInfo?, totalPhysical: Int) {
+        let physicalDisplays = Self.enumeratePhysicalDisplays(excluding: virtualDisplayManager?.displayID ?? 0)
+        guard !physicalDisplays.isEmpty else { return (nil, 0) }
+
+        if let selector = displaySelector {
+            if selector == 0 || selector == Self.fullDesktopWindowID {
+                return (physicalDisplays.first, physicalDisplays.count)
+            }
+            if selector > Self.fullDesktopWindowID && selector < Self.fullDesktopWindowID + UInt32(Self.maxFullDesktopDisplays) {
+                let idx = Int(selector - Self.fullDesktopWindowID)
+                if idx < physicalDisplays.count {
+                    return (physicalDisplays[idx], physicalDisplays.count)
+                }
+                return (physicalDisplays.first, physicalDisplays.count)
+            }
+        }
+
+        // Preserve previously selected physical display on reconnect / wake / auto-restart.
+        if selectedFullDesktopDisplayID != 0,
+           let matched = physicalDisplays.first(where: { $0.displayID == selectedFullDesktopDisplayID }) {
+            return (matched, physicalDisplays.count)
+        }
+        return (physicalDisplays.first, physicalDisplays.count)
+    }
+
+    private func startFullDesktopSharing(displaySelector: UInt32? = nil) async {
+        guard !retired else { return }
+        if isStartingFullDesktop {
+            if let displaySelector {
+                pendingFullDesktopSelector = displaySelector
+            }
+            return
+        }
         isStartingFullDesktop = true
-        defer { isStartingFullDesktop = false }
+        defer {
+            isStartingFullDesktop = false
+            if let queued = pendingFullDesktopSelector {
+                pendingFullDesktopSelector = nil
+                Task { @MainActor [weak self] in
+                    guard let self, !self.retired, self.isSharingFullDesktop else { return }
+                    await self.startFullDesktopSharing(displaySelector: queued)
+                }
+            }
+        }
         if await ensureDisplayAwakeForCapture?() == true {
             screensCurrentlyAsleep = false
         }
@@ -384,8 +605,12 @@ final class MultiWindowCaptureManager {
             }
             do {
                 let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+                let resolved = resolveTargetPhysicalDisplay(displaySelector: displaySelector)
+                let targetDisplayID = resolved.display?.displayID ?? CGMainDisplayID()
                 let mainID = CGMainDisplayID()
-                guard let display = content.displays.first(where: { $0.displayID == mainID }) ?? content.displays.first else {
+                guard let display = content.displays.first(where: { $0.displayID == targetDisplayID })
+                    ?? content.displays.first(where: { $0.displayID == mainID })
+                    ?? content.displays.first else {
                     lastError = L10n.t("log.host_no_main_display")
                     OpenUULogger.shared.warn("CAPTURE", "startFullDesktopSharing: no SCDisplay ready on attempt=\(attempt + 1)")
                     continue
@@ -416,6 +641,15 @@ final class MultiWindowCaptureManager {
                         await self.startFullDesktopSharing()
                     }
                 }
+                selectedFullDesktopDisplayID = display.displayID
+                if let info = resolved.display, info.displayID == display.displayID {
+                    selectedFullDesktopSelector = info.selectorWindowID
+                    selectedFullDesktopTitle = resolved.totalPhysical > 1 ? info.displayTitle : ""
+                } else {
+                    selectedFullDesktopSelector = Self.fullDesktopWindowID
+                    selectedFullDesktopTitle = ""
+                }
+                onFullDesktopDisplayChanged?(display.displayID)
                 fullDesktopSize = CGSize(width: CGFloat(display.width), height: CGFloat(display.height))
                 isSharingFullDesktop = true
                 engines[Self.fullDesktopWindowID] = engine
@@ -430,7 +664,7 @@ final class MultiWindowCaptureManager {
                     return
                 }
                 lastFullDesktopStartedAt = CFAbsoluteTimeGetCurrent()
-                OpenUULogger.shared.info("CAPTURE", "started full_desktop logical=\(display.width)x\(display.height) requested_fps=\(targetFPS) attempt=\(attempt + 1)")
+                OpenUULogger.shared.info("CAPTURE", "started full_desktop display_id=\(display.displayID) selector=0x\(String(selectedFullDesktopSelector, radix: 16)) logical=\(display.width)x\(display.height) requested_fps=\(targetFPS) attempt=\(attempt + 1)")
                 onStatus?(L10n.f("log.host_desktop_started", display.width, display.height))
                 return
             } catch {
@@ -445,6 +679,13 @@ final class MultiWindowCaptureManager {
         let errMsg = lastError ?? "unknown"
         OpenUULogger.shared.error("CAPTURE", "startFullDesktopSharing failed after retries error=\(errMsg)")
         onStatus?(L10n.f("log.host_desktop_failed", errMsg))
+    }
+
+    func refreshDesktopPrivacyFilter() {
+        guard let desktopEngine = engines[Self.fullDesktopWindowID] else { return }
+        Task {
+            await desktopEngine.refreshDesktopExcludedWindows()
+        }
     }
 
     /// Start sharing a specific window (and its owning app's child windows).
@@ -495,8 +736,13 @@ final class MultiWindowCaptureManager {
     private func isNormalAppWindow(
         _ win: SCWindow,
         standardAXIDs: Set<UInt32>? = nil,
+        dialogAXIDs: Set<UInt32>? = nil,
         offSpaceIDs: Set<UInt32>? = nil
     ) -> Bool {
+        if win.windowLayer >= 0 && win.windowLayer <= 25 {
+            let smallDialogSet = dialogAXIDs ?? knownSmallDialogAXWindowIDs
+            if smallDialogSet.contains(win.windowID) { return true }
+        }
         guard win.frame.width >= 200, win.frame.height >= 180 else { return false }
         if win.windowLayer == 0 { return true }
         if win.windowLayer > 0 && win.windowLayer <= 25 {
@@ -558,6 +804,7 @@ final class MultiWindowCaptureManager {
         resumeTargets.removeValue(forKey: windowID)
         if windowID == Self.fullDesktopWindowID {
             isSharingFullDesktop = false
+            pendingFullDesktopSelector = nil
             if let engine = engines.removeValue(forKey: Self.fullDesktopWindowID) {
                 await engine.stopCapture()
             }
@@ -648,6 +895,7 @@ final class MultiWindowCaptureManager {
             minimizedWindows.removeAll()
             knownOpenAXWindowIDs.removeAll()
             knownStandardAXWindowIDs.removeAll()
+            knownSmallDialogAXWindowIDs.removeAll()
             knownOffSpaceCGWindowIDs.removeAll()
             // Keep the Full Remote Desktop entry alive if it is still being shared.
             publishTopology(from: [], force: false)
@@ -765,6 +1013,12 @@ final class MultiWindowCaptureManager {
     func retire() {
         guard !retired else { return }
         retired = true
+        displayReconfigDebounceTask?.cancel()
+        displayReconfigDebounceTask = nil
+        if let obs = displayReconfigObserver {
+            NotificationCenter.default.removeObserver(obs)
+            displayReconfigObserver = nil
+        }
         Task { await stopAll() }
     }
 
@@ -776,6 +1030,7 @@ final class MultiWindowCaptureManager {
         wakeRecoveryTask?.cancel()
         wakeRecoveryTask = nil
         screensCurrentlyAsleep = false
+        pendingFullDesktopSelector = nil
         audioStreamer.stop()
         for engine in engines.values {
             await engine.stopCapture()
@@ -792,6 +1047,7 @@ final class MultiWindowCaptureManager {
         contentClickSeqByBundle.removeAll()
         knownOpenAXWindowIDs.removeAll()
         knownStandardAXWindowIDs.removeAll()
+        knownSmallDialogAXWindowIDs.removeAll()
         knownOffSpaceCGWindowIDs.removeAll()
         isSharingFullDesktop = false
         isStartingFullDesktop = false
@@ -1159,13 +1415,14 @@ final class MultiWindowCaptureManager {
     private func snapshotOpenSharedAXWindows(
         pidToSharedBundle: [pid_t: String],
         memoryUsageByID: [UInt32: Int]
-    ) -> (items: [OpenAXWindowItem], openIDs: Set<UInt32>, standardIDs: Set<UInt32>, unminimizedAny: Bool, signature: [Int]) {
+    ) -> (items: [OpenAXWindowItem], openIDs: Set<UInt32>, standardIDs: Set<UInt32>, dialogIDs: Set<UInt32>, unminimizedAny: Bool, signature: [Int]) {
         guard AXIsProcessTrusted(), !pidToSharedBundle.isEmpty else {
-            return ([], [], [], false, [])
+            return ([], [], [], [], false, [])
         }
         var items: [OpenAXWindowItem] = []
         var openIDs: Set<UInt32> = []
         var standardIDs: Set<UInt32> = []
+        var dialogIDs: Set<UInt32> = []
         var seenMinimizedIDs: Set<UInt32> = []
         var unminimizedAny = false
         var sig: [Int] = []
@@ -1252,12 +1509,23 @@ final class MultiWindowCaptureManager {
                     }
                 }
                 guard let wid = AXWindowLookup.windowID(of: axWin), wid != 0,
-                      let frame = AXWindowLookup.frame(of: axWin),
-                      frame.width >= 200, frame.height >= 180 else {
+                      let frame = AXWindowLookup.frame(of: axWin) else {
                     continue
                 }
-                let isStd = AXWindowLookup.isStandardOrDialogWindow(axWin)
-                if isStd {
+                let isRegularSize = frame.width >= 200 && frame.height >= 180
+                let isSmallDialog: Bool
+                if isRegularSize {
+                    isSmallDialog = false
+                } else if frame.width >= 120, frame.height >= 60,
+                          AXWindowLookup.hasDialogOrWindowControls(axWin) {
+                    isSmallDialog = true
+                } else {
+                    continue
+                }
+                let isStd = isSmallDialog || AXWindowLookup.isStandardOrDialogWindow(axWin)
+                if isSmallDialog {
+                    dialogIDs.insert(wid)
+                } else if isStd {
                     standardIDs.insert(wid)
                 }
                 if openIDs.insert(wid).inserted {
@@ -1279,7 +1547,7 @@ final class MultiWindowCaptureManager {
             }
         }
         minimizedWindows = minimizedWindows.filter { seenMinimizedIDs.contains($0.key) }
-        return (items, openIDs, standardIDs, unminimizedAny, sig)
+        return (items, openIDs, standardIDs, dialogIDs, unminimizedAny, sig)
     }
 
     private func syncAppWindows(forcePublish: Bool) async {
@@ -1289,6 +1557,7 @@ final class MultiWindowCaptureManager {
             minimizedWindows.removeAll()
             knownOpenAXWindowIDs.removeAll()
             knownStandardAXWindowIDs.removeAll()
+            knownSmallDialogAXWindowIDs.removeAll()
             knownOffSpaceCGWindowIDs.removeAll()
             publishTopology(from: [], force: false)
             return
@@ -1431,6 +1700,7 @@ final class MultiWindowCaptureManager {
             : axPreSnap
         knownOpenAXWindowIDs = axPostSnap.openIDs
         knownStandardAXWindowIDs = axPostSnap.standardIDs
+        knownSmallDialogAXWindowIDs = axPostSnap.dialogIDs
         knownOffSpaceCGWindowIDs = cgsPostSnap.offSpaceOpenIDs
         let hasOffSpaceOpenWindows =
             axPostSnap.openIDs.contains { wid in suppressedWindows[wid] == nil && !postSnap.visibleIDs.contains(wid) } ||
@@ -1505,6 +1775,7 @@ final class MultiWindowCaptureManager {
                     )
                     knownOpenAXWindowIDs = axAfterVD.openIDs
                     knownStandardAXWindowIDs = axAfterVD.standardIDs
+                    knownSmallDialogAXWindowIDs = axAfterVD.dialogIDs
                     knownOffSpaceCGWindowIDs = cgsPostSnap.offSpaceOpenIDs
                     lastCGWindowSignature = postSnap.signature + [-999_999] + axAfterVD.signature + [-888_888] + cgsPostSnap.signature
                 }
@@ -1765,6 +2036,8 @@ final class MultiWindowCaptureManager {
 
         if isSharingFullDesktop {
             let hostName = Host.current().localizedName ?? "Mac"
+            let baseTitle = L10n.f("device.remote_desktop_title", hostName)
+            let fullTitle = selectedFullDesktopTitle.isEmpty ? baseTitle : "\(baseTitle) · \(selectedFullDesktopTitle)"
             items.append(
                 WindowTopologyItem(
                     window_id: Self.fullDesktopWindowID,
@@ -1774,7 +2047,7 @@ final class MultiWindowCaptureManager {
                     rel_y: 0,
                     width: Float(fullDesktopSize.width),
                     height: Float(fullDesktopSize.height),
-                    title: L10n.f("device.remote_desktop_title", hostName),
+                    title: fullTitle,
                     icon_png_b64: nil
                 )
             )

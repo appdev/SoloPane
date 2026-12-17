@@ -19,15 +19,17 @@ public sealed record ClientStreamQualityConfig(
 );
 
 // Host-local WAN limits. Client preferences survive both budget changes and P2P upgrades.
-internal sealed record RelayStreamBudget(int MaxLongEdge, int MaxFps, int MaxBitrateKbps)
+internal sealed record RelayStreamBudget(int MaxLongEdge, int MaxFps, int MaxBitrateKbps, bool Cc = false)
 {
     public static RelayStreamBudget? FromEvent(ControlEventMessage evt)
     {
         uint edge = evt.MaxLongEdge ?? 0;
         uint fps = evt.MaxFps ?? 0;
         uint kbps = evt.MaxBitrateKbps ?? 0;
+        bool cc = evt.Cc ?? false;
         if (edge == 0 || fps == 0 || kbps == 0) return null;
-        return new((int)Math.Min(edge, 65534u), (int)Math.Min(fps, 60u), (int)Math.Min(kbps, 9500u));
+        uint maxKbps = cc ? 30_000u : 9_500u;
+        return new((int)Math.Min(edge, 65534u), (int)Math.Min(fps, 60u), (int)Math.Min(kbps, maxKbps), cc);
     }
 }
 
@@ -54,6 +56,11 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
     private uint _targetWindowId;
     private bool _isFullDesktop;
     private bool _isFloatingPopover;
+    private int _desktopMonitorLeft;
+    private int _desktopMonitorTop;
+    private int _desktopMonitorWidth;
+    private int _desktopMonitorHeight;
+    private double _desktopMonitorDpiScale = 1.0;
 
     private float _logicalWidth;
     private float _logicalHeight;
@@ -112,11 +119,12 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
         }
     }
 
-    // Constrained direct paths share the transport callback. Keep the sample
-    // for a later switch into locked mode without changing other presets.
+    // Constrained direct paths share the transport callback. Honor congestion-control
+    // (`Cc == true`) budgets in all quality modes; non-CC direct budgets apply only to Locked.
     private RelayStreamBudget? ActiveBudget =>
         _networkTier == StreamNetworkTier.WanRelay ||
-        (_networkTier == StreamNetworkTier.WanDirect && _clientQuality.Mode == StreamQualityModes.Locked)
+        (_networkTier == StreamNetworkTier.WanDirect &&
+         (_clientQuality.Mode == StreamQualityModes.Locked || (_relayBudget?.Cc ?? false)))
             ? _relayBudget : null;
 
     internal RelayStreamBudget? RelayBudget
@@ -237,12 +245,20 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
         }
     }
 
-    public (int ScreenW, int ScreenH) StartDesktopCapture(uint windowId, int fps)
+    public (int ScreenW, int ScreenH) StartDesktopCapture(uint windowId, int fps, Win32Interop.HostMonitorInfo? targetMonitor = null)
     {
         Stop();
-        int screenW = Math.Max(640, Win32Interop.GetSystemMetrics(Win32Interop.SM_CXSCREEN));
-        int screenH = Math.Max(480, Win32Interop.GetSystemMetrics(Win32Interop.SM_CYSCREEN));
-        double dpiScale = Win32Interop.GetDpiScale(IntPtr.Zero);
+        int screenLeft = targetMonitor?.Left ?? 0;
+        int screenTop = targetMonitor?.Top ?? 0;
+        int screenW = targetMonitor != null && targetMonitor.Width > 0
+            ? targetMonitor.Width
+            : Math.Max(640, Win32Interop.GetSystemMetrics(Win32Interop.SM_CXSCREEN));
+        int screenH = targetMonitor != null && targetMonitor.Height > 0
+            ? targetMonitor.Height
+            : Math.Max(480, Win32Interop.GetSystemMetrics(Win32Interop.SM_CYSCREEN));
+        double dpiScale = targetMonitor != null && targetMonitor.DpiScale > 0.1
+            ? targetMonitor.DpiScale
+            : Win32Interop.GetDpiScale(IntPtr.Zero);
         if (dpiScale <= 0.1) dpiScale = 1.0;
 
         lock (_sync)
@@ -251,6 +267,11 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
             _targetWindowId = windowId;
             _isFullDesktop = true;
             _isFloatingPopover = false;
+            _desktopMonitorLeft = screenLeft;
+            _desktopMonitorTop = screenTop;
+            _desktopMonitorWidth = screenW;
+            _desktopMonitorHeight = screenH;
+            _desktopMonitorDpiScale = dpiScale;
             _physicalWidth = screenW;
             _physicalHeight = screenH;
             _logicalWidth = (float)(screenW / dpiScale);
@@ -462,23 +483,37 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
         long lastSentTickMs = 0;
         long lastSecureDeskWarnMs = -60_000;
         bool wasCaptureBlocked = false;
-        bool needsIdleRefine = false;
+        const int RefineMaxPasses = 8;
+        const int RefineInitialDelayMs = 200;
+        const int RefineStepMs = 45;
+        const int RefineDoneBytes = 512;
+        int refinePassesLeft = 0;
 
         try
         {
             if (_isFullDesktop)
             {
-                dxgiCap = OpenUUNativeMethods.openuu_dxgi_capturer_create(out int scrW, out int scrH);
+                int mLeft, mTop, mW, mH;
+                double mDpi;
+                lock (_sync)
+                {
+                    mLeft = _desktopMonitorLeft;
+                    mTop = _desktopMonitorTop;
+                    mW = _desktopMonitorWidth;
+                    mH = _desktopMonitorHeight;
+                    mDpi = _desktopMonitorDpiScale > 0.1 ? _desktopMonitorDpiScale : 1.0;
+                }
+                dxgiCap = (mW > 0 && mH > 0)
+                    ? OpenUUNativeMethods.openuu_dxgi_capturer_create_for_rect(mLeft, mTop, mW, mH, out int scrW, out int scrH)
+                    : OpenUUNativeMethods.openuu_dxgi_capturer_create(out scrW, out scrH);
                 if (scrW > 0 && scrH > 0)
                 {
-                    double dpi = Win32Interop.GetDpiScale(IntPtr.Zero);
-                    if (dpi <= 0.1) dpi = 1.0;
                     lock (_sync)
                     {
                         _physicalWidth = scrW;
                         _physicalHeight = scrH;
-                        _logicalWidth = (float)(scrW / dpi);
-                        _logicalHeight = (float)(scrH / dpi);
+                        _logicalWidth = (float)(scrW / mDpi);
+                        _logicalHeight = (float)(scrH / mDpi);
                     }
                 }
             }
@@ -574,15 +609,18 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                     effFps = Math.Min(effFps, rtt >= 250 ? 18 : rtt >= 160 ? 20 : 24);
                     if (q.MaxFps > 0) effFps = Math.Min(effFps, q.MaxFps);
                 }
-                if (budget != null) effFps = Math.Min(effFps, budget.MaxFps);
-                var dims = ComputeDimensions(snapLogW, snapLogH, snapPhysW, snapPhysH, tier, _dynamicResolutionEnabled, rtt, cong, q, budget);
+                if (budget != null && !budget.Cc) effFps = Math.Min(effFps, budget.MaxFps);
+                // A congestion-control (Cc) budget only limits bitrate, matching the
+                // macOS and Linux hosts: never shrink the encoded size or FPS for it.
+                var sizeBudget = budget is { Cc: true } ? null : budget;
+                var dims = ComputeDimensions(snapLogW, snapLogH, snapPhysW, snapPhysH, tier, _dynamicResolutionEnabled, rtt, cong, q, sizeBudget);
                 reportedW = dims.ReportedW;
                 reportedH = dims.ReportedH;
                 int bitrate = ComputeBitrate(dims.EncW, dims.EncH, effFps, tier, rtt, cong, q, originalRamp);
                 if (budget != null) bitrate = Math.Min(bitrate, budget.MaxBitrateKbps * 1000);
                 bool locked = q.Mode == StreamQualityModes.Locked;
                 long pixels = (long)dims.EncW * dims.EncH;
-                if (locked && tier != StreamNetworkTier.Lan)
+                if (locked && tier != StreamNetworkTier.Lan && budget is not { Cc: true })
                 {
                     // Reserve 0.08 bits per pixel per frame before the native encoder's rate floors.
                     int detailFps = (int)(bitrate * 100L / (pixels * 8L));
@@ -661,11 +699,102 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                     _forceKeyframe = true;
                     lastHash = 0;
                     sentFramesAfterStart = 0;
+                    if (_isFullDesktop && dxgiCap != IntPtr.Zero)
+                    {
+                        OpenUUNativeMethods.openuu_encoder_attach_dxgi(encoder, dxgiCap);
+                    }
                 }
 
                 bool wantForceIdr = _forceKeyframe || recoveryDue;
                 if (wantForceIdr)
                     sentFramesAfterStart = 0;
+
+                // Full-desktop GPU zero-copy fast path: DXGI texture -> GPU VideoProcessor NV12 -> HW MFT
+                // (includes GPU HDR->SDR tone-mapping; falls back transparently to CPU BGRA path on -20).
+                if (_isFullDesktop && dxgiCap != IntPtr.Zero)
+                {
+                    bool isInitialWarmupGpu = sentFramesAfterStart < 14;
+                    int gpuRefineHoldMs = refinePassesLeft == RefineMaxPasses ? RefineInitialDelayMs : RefineStepMs;
+                    bool gpuRefineReady = refinePassesLeft > 0 && (frameStartMs - lastSentTickMs >= gpuRefineHoldMs);
+                    bool forceEncodeLast = wantForceIdr || isInitialWarmupGpu || gpuRefineReady;
+                    if (wantForceIdr)
+                    {
+                        OpenUUNativeMethods.openuu_encoder_force_keyframe(encoder);
+                    }
+                    ulong gpuPtsUs = (ulong)(sw.Elapsed.TotalMicroseconds);
+                    int gpuEncoded;
+                    byte gpuIsKey;
+                    fixed (byte* pOut = annexBBuf)
+                    {
+                        gpuEncoded = OpenUUNativeMethods.openuu_encoder_encode_dxgi(
+                            encoder,
+                            dxgiCap,
+                            forceEncodeLast ? 1 : 0,
+                            gpuPtsUs,
+                            pOut,
+                            annexBBuf.Length,
+                            out gpuIsKey
+                        );
+                    }
+                    if (gpuEncoded == -10)
+                    {
+                        wasCaptureBlocked = true;
+                        if (frameStartMs - lastSecureDeskWarnMs >= 8000)
+                        {
+                            lastSecureDeskWarnMs = frameStartMs;
+                            OpenUULogger.Shared.Warn("CAPTURE", "Secure desktop (Winlogon/UAC) blocked desktop capture; install OpenUU Windows Service for lock-screen unlock support");
+                            OnSecureDesktopBlocked?.Invoke();
+                        }
+                        ct.WaitHandle.WaitOne(120);
+                        continue;
+                    }
+                    if (gpuEncoded >= 0)
+                    {
+                        if (gpuEncoded > 0)
+                        {
+                            if (wantForceIdr)
+                            {
+                                _forceKeyframe = false;
+                                if (recoveryDue && relay)
+                                    nextRelayRecoveryMs = frameStartMs + RelayRecoveryCooldownMs;
+                            }
+                            if (gpuIsKey != 0 && Interlocked.Exchange(ref _relayRecoveryPending, 0) != 0 && relay)
+                                nextRelayRecoveryMs = frameStartMs + RelayRecoveryCooldownMs;
+                            if (forceEncodeLast && !wantForceIdr && !isInitialWarmupGpu)
+                            {
+                                if (refinePassesLeft > 0)
+                                {
+                                    bool isFirstRefinePass = (refinePassesLeft == RefineMaxPasses);
+                                    refinePassesLeft = (!isFirstRefinePass && gpuEncoded < RefineDoneBytes)
+                                        ? 0
+                                        : refinePassesLeft - 1;
+                                }
+                            }
+                            else
+                            {
+                                refinePassesLeft = RefineMaxPasses;
+                            }
+                            sentFramesAfterStart++;
+                            lastSentTickMs = frameStartMs;
+                            byte flags = gpuIsKey != 0 ? (byte)0x01 : (byte)0x00;
+                            OnEncodedFrame?.Invoke(
+                                actualCodec,
+                                flags,
+                                _targetWindowId,
+                                gpuPtsUs,
+                                reportedW,
+                                reportedH,
+                                annexBBuf.AsSpan(0, gpuEncoded)
+                            );
+                        }
+                        int gpuIntervalMs = Math.Max(15, 1000 / Math.Max(1, effFps));
+                        int gpuElapsedMs = (int)(sw.ElapsedMilliseconds - frameStartMs);
+                        if (gpuIntervalMs - gpuElapsedMs > 1)
+                            ct.WaitHandle.WaitOne(gpuIntervalMs - gpuElapsedMs);
+                        continue;
+                    }
+                    // gpuEncoded == -20: GPU zero-copy unsupported/reset -> fall through seamlessly to CPU BGRA path
+                }
                 int capRc;
                 ulong curHash = 0;
 
@@ -726,21 +855,19 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                     lastHash = 0;
                 }
 
-                // Always emit an initial burst of 14 frames on stream start / keyframe request so any H.264/HEVC
-                // decoder DPB flushes immediately even on static windows, followed by a fast 140ms post-scroll
-                // quality refinement P-frame and lightweight 250ms keep-fresh (~30B).
+                // Emit an initial burst of 14 frames on stream start / keyframe request so any H.264/HEVC
+                // decoder DPB flushes immediately even on static windows, followed by multi-pass residual
+                // refinement (stopping early once encoded residual < 512 B) and 0 fps silence once converged.
                 bool isSameContent = (capRc == 0 || (capRc == 1 && curHash != 0 && curHash == lastHash));
                 bool isInitialWarmup = sentFramesAfterStart < 14;
-                int idleHoldMs = needsIdleRefine ? 140 : 250;
-                bool isUnchanged = !wantForceIdr &&
-                                   !isInitialWarmup &&
-                                   isSameContent &&
-                                   (frameStartMs - lastSentTickMs < idleHoldMs);
+                int refineHoldMs = refinePassesLeft == RefineMaxPasses ? RefineInitialDelayMs : RefineStepMs;
+                bool refineReady = refinePassesLeft > 0 && (frameStartMs - lastSentTickMs >= refineHoldMs);
+                bool shouldEncode = wantForceIdr || isInitialWarmup || !isSameContent || refineReady;
 
                 // Note: If DXGI AcquireNextFrame returned 0 (desktop unchanged) during initial warmup, keyframe request,
-                // or keep-fresh, bgraBuf already holds the latest valid desktop frame at activeEncW x activeEncH, so encode it!
+                // or residual refinement, bgraBuf already holds the latest valid desktop frame at activeEncW x activeEncH.
                 bool hasValidPixels = capRc == 1 || (capRc == 0 && hasValidBgraForActiveSize);
-                if (hasValidPixels && !isUnchanged)
+                if (hasValidPixels && shouldEncode)
                 {
                     if (wantForceIdr)
                     {
@@ -773,11 +900,17 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                             nextRelayRecoveryMs = frameStartMs + RelayRecoveryCooldownMs;
                         if (isSameContent)
                         {
-                            needsIdleRefine = false;
+                            if (refinePassesLeft > 0)
+                            {
+                                bool isFirstRefinePass = (refinePassesLeft == RefineMaxPasses);
+                                refinePassesLeft = (!isFirstRefinePass && encodedBytes < RefineDoneBytes)
+                                    ? 0
+                                    : refinePassesLeft - 1;
+                            }
                         }
                         else
                         {
-                            needsIdleRefine = true;
+                            refinePassesLeft = RefineMaxPasses;
                             if (capRc == 1)
                                 lastHash = curHash;
                         }

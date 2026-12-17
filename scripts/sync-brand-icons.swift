@@ -238,7 +238,7 @@ try androidBgXML.write(to: androidBgURL, atomically: true, encoding: .utf8)
 print("  -> Updated \(androidBgURL.path) (#FFFFFFFF)")
 
 // 2a. Adaptive launcher foreground (432x432 xxxhdpi):
-// Pure chameleon BrandMark centered at 276x276 inside 66% (285px) safe zone with subtle depth shadow
+// Pure BrandMark centered at 276x276 inside 66% (285px) safe zone with subtle depth shadow
 let adaptiveSize = 432
 let artBox: CGFloat = 276
 let artOffset = (CGFloat(adaptiveSize) - artBox) / 2.0
@@ -250,7 +250,7 @@ let adaptiveFg = renderRGBA(size: adaptiveSize) { ctx, rect in
         blur: 8,
         color: CGColor(colorSpace: CGColorSpaceCreateDeviceRGB(), components: [12.0/255.0, 58.0/255.0, 108.0/255.0, 0.18])
     )
-    ctx.draw(srcBrandMark, in: CGRect(x: artOffset + 1.5, y: artOffset, width: artBox, height: artBox))
+    ctx.draw(srcBrandMark, in: CGRect(x: artOffset, y: artOffset, width: artBox, height: artBox))
     ctx.restoreGState()
 }
 savePNG(adaptiveFg, to: androidResDir.appendingPathComponent("drawable-xxxhdpi/ic_launcher_foreground.png"))
@@ -287,7 +287,7 @@ for (folder, px) in mipmapSpecs {
             blur: max(2.0, rect.height * 0.03),
             color: CGColor(colorSpace: cs, components: [12.0/255.0, 58.0/255.0, 108.0/255.0, 0.18])
         )
-        ctx.draw(srcBrandMark, in: CGRect(x: inset + rect.width * 0.005, y: inset, width: box, height: box))
+        ctx.draw(srcBrandMark, in: CGRect(x: inset, y: inset, width: box, height: box))
         ctx.restoreGState()
         ctx.setStrokeColor(CGColor(colorSpace: cs, components: [15.0/255.0, 23.0/255.0, 42.0/255.0, 0.10])!)
         ctx.setLineWidth(max(1.0, rect.width * 0.012))
@@ -297,7 +297,7 @@ for (folder, px) in mipmapSpecs {
     savePNG(roundIcon, to: androidResDir.appendingPathComponent("\(folder)/ic_launcher_round.png"))
 }
 
-// 2c. In-app Android brand icon (256x256 transparent pure chameleon BrandMark)
+// 2c. In-app Android brand icon (256x256 transparent pure BrandMark)
 let androidBrandIcon = renderRGBA(size: 256) { ctx, rect in
     ctx.clear(rect)
     ctx.draw(srcBrandMark, in: rect)
@@ -310,10 +310,10 @@ savePNG(androidBrandIcon, to: androidResDir.appendingPathComponent("drawable-nod
 print("\n[iOS] Syncing brand & app icons...")
 let iosAssetsDir = rootDir.appendingPathComponent("apps/ios/Resources/Assets.xcassets")
 
-// 3a. iOS AppIcon (1024x1024 opaque full-bleed porcelain white + pure chameleon BrandMark)
+// 3a. iOS AppIcon (1024x1024 opaque full-bleed porcelain white + pure BrandMark)
 let iosAppIcon = renderOpaqueRGB(size: 1024) { ctx, rect in
     drawWhitePlateBackdrop(in: ctx, rect: rect)
-    let box: CGFloat = 860
+    let box: CGFloat = 820
     let offset = (1024.0 - box) / 2.0
     ctx.saveGState()
     ctx.setShadow(
@@ -321,12 +321,12 @@ let iosAppIcon = renderOpaqueRGB(size: 1024) { ctx, rect in
         blur: 22,
         color: CGColor(colorSpace: CGColorSpaceCreateDeviceRGB(), components: [12.0/255.0, 58.0/255.0, 108.0/255.0, 0.20])
     )
-    ctx.draw(srcBrandMark, in: CGRect(x: offset + 4.0, y: offset, width: box, height: box))
+    ctx.draw(srcBrandMark, in: CGRect(x: offset, y: offset, width: box, height: box))
     ctx.restoreGState()
 }
 savePNG(iosAppIcon, to: iosAssetsDir.appendingPathComponent("AppIcon.appiconset/AppIcon.png"))
 
-// 3b. iOS in-app BrandIcon.imageset (256x256 transparent pure chameleon BrandMark)
+// 3b. iOS in-app BrandIcon.imageset (256x256 transparent pure BrandMark)
 let iosBrandDir = iosAssetsDir.appendingPathComponent("BrandIcon.imageset")
 try? fm.createDirectory(at: iosBrandDir, withIntermediateDirectories: true)
 
@@ -410,7 +410,7 @@ for bytes in icoPayloads {
 }
 let winIcoURL = winResDir.appendingPathComponent("AppIcon.ico")
 try icoData.write(to: winIcoURL)
-print("  -> Wrote \(winIcoURL.path) (\(icoData.count) bytes, white squircle + chameleon)")
+print("  -> Wrote \(winIcoURL.path) (\(icoData.count) bytes, white squircle + brand mark)")
 
 // =========================================================================
 // 5. WEB ASSETS (deploy/cloudflare-worker/public)
@@ -419,7 +419,7 @@ print("\n[Web] Syncing website favicon, transparent logo, and app-icon...")
 let webPublicDir = rootDir.appendingPathComponent("deploy/cloudflare-worker/public")
 let webAssetsDir = webPublicDir.appendingPathComponent("assets")
 
-// 5a. favicon.png (64x64 transparent pure chameleon BrandMark)
+// 5a. favicon.png (64x64 transparent pure BrandMark)
 let favicon = renderRGBA(size: 64) { ctx, rect in
     ctx.clear(rect)
     ctx.draw(srcBrandMark, in: rect)
@@ -580,4 +580,19 @@ if fm.isExecutableFile(atPath: cwebpPath) {
     print("  -> Skipped .webp generation (cwebp not found)")
 }
 
-print("\nAll macOS, iOS, Android, Windows & Web brand icons synced successfully!")
+// =========================================================================
+// 6. HARMONYOS NEXT ASSETS (apps/ohos)
+// =========================================================================
+print("\n[HarmonyOS] Syncing app & brand icons...")
+let ohosTargets = [
+    rootDir.appendingPathComponent("apps/ohos/AppScope/resources/base/media/app_icon.png"),
+    rootDir.appendingPathComponent("apps/ohos/entry/src/main/resources/base/media/app_icon.png"),
+    rootDir.appendingPathComponent("apps/ohos/entry/src/main/resources/base/media/brand_mark.png"),
+    rootDir.appendingPathComponent("apps/ohos/entry/src/main/resources/base/media/icon.png"),
+    rootDir.appendingPathComponent("apps/ohos/entry/src/main/resources/base/media/startIcon.png"),
+]
+for target in ohosTargets {
+    savePNG(iosAppIcon, to: target)
+}
+
+print("\nAll macOS, iOS, Android, Windows, HarmonyOS & Web brand icons synced successfully!")

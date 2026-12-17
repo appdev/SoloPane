@@ -89,6 +89,7 @@ final class HostAppLibraryCatalog {
     func buildAppList(
         includeInstalled: Bool,
         compactIcons: Bool = false,
+        priorityIcon: String? = nil,
         zoomCoordinator: MobileViewportCoordinator,
         virtualDisplayID: CGDirectDisplayID
     ) async -> [RemoteAppSummary] {
@@ -106,8 +107,14 @@ final class HostAppLibraryCatalog {
             }
             guard remainingIconBytes > 0 else { return "" }
             let icon: String
-            if let live, let image = IconCompositor.decodeBase64PNG(live) {
-                icon = IconCompositor.encodeIconToBase64PNG(image, size: 32)
+            if let live, !live.isEmpty, bid == priorityIcon, live.utf8.count <= remainingIconBytes {
+                icon = live
+            } else if let live, let image = IconCompositor.decodeBase64PNG(live) {
+                icon = IconCompositor.encodeIconToBase64PNG(image, size: bid == priorityIcon ? 64 : 32)
+            } else if bid == priorityIcon {
+                let raw = fallback()
+                let full = cachedIconB64(for: bid, rawIcon: raw)
+                icon = full.utf8.count <= remainingIconBytes ? full : IconCompositor.encodeIconToBase64PNG(raw, size: 64)
             } else if let cached = compactIconCache[bid] {
                 icon = cached
             } else {
@@ -179,6 +186,7 @@ final class HostAppLibraryCatalog {
         struct RunningCandidate {
             var summary: RemoteAppSummary
             var sortKey: (Int, Int, String)
+            let icon: @MainActor () -> String
         }
         var runningCandidates: [RunningCandidate] = []
 
@@ -269,14 +277,13 @@ final class HostAppLibraryCatalog {
 
             let isZoomable = MobileZoomBook.isZoomable(bid)
             let zoomSteps = Int32(zoomCoordinator.currentZoomSteps(for: bid, deviceKind: zoomCoordinator.activeSpec?.deviceKind ?? "phone"))
-            let iconB64 = listIcon(bid, fallback: app.icon)
 
             let summary = RemoteAppSummary(
                 bundle_id: bid,
                 name: appName,
                 pid: UInt32(max(pid, 0)),
                 window_count: UInt32(briefs.count),
-                icon_png_b64: iconB64,
+                icon_png_b64: nil,
                 is_installed_only: false,
                 mru_rank: 0,
                 windows: briefs,
@@ -285,7 +292,9 @@ final class HostAppLibraryCatalog {
                 zoom_steps: zoomSteps,
                 is_zoomable: isZoomable
             )
-            runningCandidates.append(RunningCandidate(summary: summary, sortKey: sortTuple))
+            runningCandidates.append(RunningCandidate(summary: summary, sortKey: sortTuple) {
+                listIcon(bid, fallback: app.icon)
+            })
         }
 
         // Also keep helper AppEx windows (such as WeChat Mini-Programs / Built-in Browser) if visible on screen
@@ -317,8 +326,6 @@ final class HostAppLibraryCatalog {
                 runningBundleIDs.insert(bid)
                 let pid = first.window.owningApplication?.processID ?? 0
                 let live = liveIcons[first.windowID]
-                let iconB64 = listIcon(bid, live: live?.iconB64,
-                                       fallback: NSRunningApplication(processIdentifier: pid)?.icon)
                 let displayName: String = {
                     if let dt = live?.dockTitle, !dt.isEmpty { return dt }
                     if bid.localizedCaseInsensitiveContains("AppEx") && !first.title.isEmpty { return first.title }
@@ -331,7 +338,7 @@ final class HostAppLibraryCatalog {
                     name: displayName,
                     pid: UInt32(max(pid, 0)),
                     window_count: UInt32(briefs.count),
-                    icon_png_b64: iconB64,
+                    icon_png_b64: nil,
                     is_installed_only: false,
                     mru_rank: 0,
                     windows: briefs,
@@ -340,7 +347,9 @@ final class HostAppLibraryCatalog {
                     zoom_steps: 0,
                     is_zoomable: false
                 )
-                runningCandidates.append(RunningCandidate(summary: summary, sortKey: (1, topZ, displayName)))
+                runningCandidates.append(RunningCandidate(summary: summary, sortKey: (1, topZ, displayName)) {
+                    listIcon(bid, live: live?.iconB64, fallback: NSRunningApplication(processIdentifier: pid)?.icon)
+                })
             }
         }
 
@@ -350,8 +359,14 @@ final class HostAppLibraryCatalog {
             return lhs.sortKey.2.localizedStandardCompare(rhs.sortKey.2) == .orderedAscending
         }
 
+        // Reserve the requested icon first, then spend the remaining budget in MRU order.
+        if compactIcons, let priorityIcon,
+           let index = runningCandidates.firstIndex(where: { $0.summary.bundle_id == priorityIcon }) {
+            runningCandidates[index].summary.icon_png_b64 = runningCandidates[index].icon()
+        }
         var result: [RemoteAppSummary] = runningCandidates.enumerated().map { idx, cand in
             var s = cand.summary
+            s.icon_png_b64 = s.icon_png_b64 ?? cand.icon()
             s.mru_rank = UInt32(idx + 1)
             return s
         }
@@ -386,6 +401,18 @@ final class HostAppLibraryCatalog {
 
         // 4. Insert Full Desktop entry at index 0
         let hostName = Host.current().localizedName ?? "Mac"
+        let physicalDisplays = MultiWindowCaptureManager.enumeratePhysicalDisplays(excluding: virtualDisplayID)
+        let desktopDisplayWindows: [RemoteAppWindowBrief] = physicalDisplays.count >= 2
+            ? physicalDisplays.map { d in
+                RemoteAppWindowBrief(
+                    window_id: d.selectorWindowID,
+                    title: d.displayTitle,
+                    is_minimized: false,
+                    is_fullscreen: false,
+                    location_hint: d.isPrimary ? "主屏" : "副屏"
+                )
+            }
+            : []
         let desktopEntry = RemoteAppSummary(
             bundle_id: MultiWindowCaptureManager.fullDesktopBundleID,
             name: L10n.f("device.full_desktop_name", hostName),
@@ -394,7 +421,7 @@ final class HostAppLibraryCatalog {
             icon_png_b64: desktopB64,
             is_installed_only: false,
             mru_rank: 0,
-            windows: [],
+            windows: desktopDisplayWindows,
             english_name: "Full Desktop",
             cannot_quit: true,
             zoom_steps: 0,

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use axum::extract::{Path, State};
+use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -33,6 +33,8 @@ const RATE_LIMIT_MSG: &str = "尝试次数过多，请稍后再试";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredDeviceRecord {
+    #[serde(skip)]
+    punch: Arc<std::sync::Mutex<PunchInbox>>,
     device_code: String,
     device_id: String,
     device_name: String,
@@ -87,6 +89,8 @@ struct CoordRegisterResp {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct CoordResolveResp {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    punch_token: Option<String>,
     found: bool,
     device_code: String,
     device_id: String,
@@ -105,6 +109,7 @@ fn unified_auth_error() -> (StatusCode, Json<CoordResolveResp>) {
     (
         StatusCode::UNAUTHORIZED,
         Json(CoordResolveResp {
+            punch_token: None,
             found: false,
             device_code: String::new(),
             device_id: String::new(),
@@ -123,6 +128,7 @@ fn rate_limited_error() -> (StatusCode, Json<CoordResolveResp>) {
     (
         StatusCode::TOO_MANY_REQUESTS,
         Json(CoordResolveResp {
+            punch_token: None,
             found: false,
             device_code: String::new(),
             device_id: String::new(),
@@ -428,6 +434,12 @@ async fn register_handler(
         };
 
         let record = StoredDeviceRecord {
+            punch: store
+                .by_code
+                .get(&final_code)
+                .filter(|r| r.pubkey_hex == canonical_pk && r.pin_proof_hex == pin_proof_hex)
+                .map(|r| r.punch.clone())
+                .unwrap_or_default(),
             device_code: final_code.clone(),
             device_id: req.device_id.chars().take(128).collect(),
             device_name: req.device_name.chars().take(128).collect(),
@@ -500,6 +512,7 @@ async fn resolve_handler(
             return (
                 StatusCode::OK,
                 Json(CoordResolveResp {
+                    punch_token: punch_token(&rec, !stored_proof.is_empty()),
                     found: true,
                     device_code: rec.device_code,
                     device_id: rec.device_id,
@@ -553,6 +566,7 @@ async fn resolve_endpoint_handler(
             return (
                 StatusCode::OK,
                 Json(CoordResolveResp {
+                    punch_token: punch_token(rec, false),
                     found: true,
                     device_code: rec.device_code.clone(),
                     device_id: rec.device_id.clone(),
@@ -691,10 +705,139 @@ async fn resolve_batch_handler(
     Ok(Json(CoordResolveBatchResp { items }))
 }
 
+// One short-lived capability per successful lookup. None of these addresses,
+// signatures or tokens are included in the persistent device store.
+#[derive(Debug, Default)]
+struct PunchInbox {
+    pending: Option<tokio::sync::oneshot::Sender<PunchHint>>,
+    tokens: Vec<(String, u64, bool)>,
+    last_poll: u64,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct PunchHint {
+    addr: SocketAddr,
+    client: String,
+    signature: String,
+    token: String,
+    #[serde(default, skip_deserializing)]
+    pin_verified: bool,
+}
+
+fn punch_token(rec: &StoredDeviceRecord, pin_verified: bool) -> Option<String> {
+    use ring::rand::{SecureRandom, SystemRandom};
+    let mut inbox = rec.punch.lock().ok()?;
+    if inbox.pending.as_ref()?.is_closed() {
+        return None;
+    }
+    let mut nonce = [0; 16];
+    SystemRandom::new().fill(&mut nonce).ok()?;
+    let token = hex::encode(nonce);
+    if inbox.tokens.len() >= 8 {
+        inbox.tokens.remove(0);
+    }
+    inbox
+        .tokens
+        .push((token.clone(), now_epoch_ms(), pin_verified));
+    Some(token)
+}
+
+#[derive(Deserialize)]
+struct PunchPoll {
+    code: String,
+    timestamp_ms: u64,
+    signature: String,
+}
+
+async fn punch_poll(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<PunchPoll>,
+) -> Result<Json<Option<PunchHint>>, StatusCode> {
+    let denied = StatusCode::UNAUTHORIZED;
+    let now = now_epoch_ms();
+    let rec = state
+        .store
+        .read()
+        .await
+        .by_code
+        .get(&req.code)
+        .cloned()
+        .ok_or(denied)?;
+    if now.abs_diff(req.timestamp_ms) > MAX_CLOCK_SKEW_MS
+        || now.saturating_sub(rec.updated_at_ms) > ONLINE_TTL_MS
+        || rec.pubkey_hex != rec.endpoint_id
+    {
+        return Err(denied);
+    }
+    let pk = hex::decode(&rec.pubkey_hex).map_err(|_| denied)?;
+    let sig = hex::decode(req.signature).map_err(|_| denied)?;
+    let msg = format!("openuu-poll-v1:{}:{}", req.code, req.timestamp_ms);
+    UnparsedPublicKey::new(&ED25519, pk)
+        .verify(msg.as_bytes(), &sig)
+        .map_err(|_| denied)?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    {
+        let mut inbox = rec.punch.lock().map_err(|_| denied)?;
+        if req.timestamp_ms <= inbox.last_poll {
+            return Err(denied);
+        }
+        inbox.last_poll = req.timestamp_ms;
+        inbox.pending = Some(tx);
+    }
+    Ok(Json(
+        tokio::time::timeout(Duration::from_secs(50), rx)
+            .await
+            .ok()
+            .and_then(Result::ok),
+    ))
+}
+
+async fn punch_send(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Path(code): Path<String>,
+    Json(mut hint): Json<PunchHint>,
+) -> StatusCode {
+    // A container proxy must be explicitly trusted and sanitize forwarded headers.
+    let proxy = env::var("OPENUU_COORD_TRUSTED_PROXY_IP")
+        .ok()
+        .and_then(|ip| ip.parse().ok());
+    let source = if peer.ip().is_loopback() || Some(peer.ip()) == proxy {
+        client_ip_key(&headers).parse().unwrap_or(peer.ip())
+    } else {
+        peer.ip()
+    };
+    if hint.addr.ip() == source.to_canonical()
+        && hint.addr.port() >= 1024
+        && hint.client.len() == 64
+        && hint.signature.len() == 128
+        && hint.token.len() == 32
+    {
+        let store = state.store.read().await;
+        if let Some(rec) = store.by_code.get(&code) {
+            if let Ok(mut inbox) = rec.punch.lock() {
+                let now = now_epoch_ms();
+                if let Some(i) = inbox.tokens.iter().position(|(t, at, _)| {
+                    now.abs_diff(*at) <= 5000 && constant_time_eq(t, &hint.token)
+                }) {
+                    hint.pin_verified = inbox.tokens.swap_remove(i).2;
+                    if let Some(tx) = inbox.pending.take() {
+                        let _ = tx.send(hint);
+                    }
+                }
+            }
+        }
+    }
+    StatusCode::NO_CONTENT
+}
+
 fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/health", get(health_handler))
         .route("/v1/register", post(register_handler))
+        .route("/v1/punch/poll", post(punch_poll))
+        .route("/v1/punch/{code}", post(punch_send))
         .route("/v1/resolve-batch", post(resolve_batch_handler))
         .route("/v1/resolve-endpoint/{ep}", get(resolve_endpoint_handler))
         .route("/v1/resolve/{code}", get(resolve_handler))
@@ -748,28 +891,38 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = build_router(Arc::clone(&state));
     let addr: SocketAddr = bind_str.parse()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    let shutdown = Arc::clone(&state);
     info!("OpenUU Coordination Server listening on http://{addr}");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let ctrl_c = async {
-                let _ = tokio::signal::ctrl_c().await;
-            };
-            #[cfg(unix)]
-            let terminate = async {
-                if let Ok(mut sig) =
-                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                {
-                    sig.recv().await;
-                }
-            };
-            #[cfg(not(unix))]
-            let terminate = std::future::pending::<()>();
-            tokio::select! {
-                _ = ctrl_c => {},
-                _ = terminate => {},
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        let ctrl_c = async {
+            let _ = tokio::signal::ctrl_c().await;
+        };
+        #[cfg(unix)]
+        let terminate = async {
+            if let Ok(mut sig) =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            {
+                sig.recv().await;
             }
-        })
-        .await?;
+        };
+        #[cfg(not(unix))]
+        let terminate = std::future::pending::<()>();
+        tokio::select! {
+            _ = ctrl_c => {},
+            _ = terminate => {},
+        }
+        // Release outstanding long polls before waiting for HTTP shutdown.
+        for rec in shutdown.store.read().await.by_code.values() {
+            if let Ok(mut inbox) = rec.punch.lock() {
+                inbox.pending.take();
+            }
+        }
+    })
+    .await?;
     flush_store_if_dirty(&state).await;
     Ok(())
 }
@@ -874,6 +1027,66 @@ mod tests {
         assert_eq!(st_ok, StatusCode::OK);
         assert!(body_ok.found);
         assert_eq!(body_ok.ticket, ticket_a);
+        assert!(body_ok.punch_token.is_none(), "legacy host is not polling");
+
+        let poll = |signature| PunchPoll {
+            code: code_a.clone(),
+            timestamp_ms: ts,
+            signature,
+        };
+        let invalid = punch_poll(State(state.clone()), Json(poll(String::new()))).await;
+        assert_eq!(invalid.unwrap_err(), StatusCode::UNAUTHORIZED);
+        let sig = kp_a.sign(format!("openuu-poll-v1:{code_a}:{ts}").as_bytes());
+        let req = poll(hex::encode(sig.as_ref()));
+        let receive = punch_poll(State(state.clone()), Json(req));
+        tokio::pin!(receive);
+        tokio::select! {
+            biased;
+            _ = &mut receive => panic!("poll ended before a hint was submitted"),
+            _ = tokio::task::yield_now() => {}
+        }
+        let (_, Json(resolved)) = resolve_handler(
+            State(state.clone()),
+            ok_headers.clone(),
+            Path(code_a.clone()),
+        )
+        .await;
+        let token = resolved.punch_token.unwrap();
+        let send = |source: &str| {
+            punch_send(
+                State(state.clone()),
+                ConnectInfo(source.parse().unwrap()),
+                HeaderMap::new(),
+                Path(code_a.clone()),
+                Json(PunchHint {
+                    addr: "8.8.8.8:55000".parse().unwrap(),
+                    client: ep_a.clone(),
+                    signature: "0".repeat(128),
+                    token: token.clone(),
+                    pin_verified: false,
+                }),
+            )
+        };
+        send("8.8.4.4:9999").await;
+        assert!(state.store.read().await.by_code[&code_a]
+            .punch
+            .lock()
+            .unwrap()
+            .pending
+            .is_some());
+        send("8.8.8.8:9999").await;
+        let hint = tokio::time::timeout(Duration::from_secs(1), receive)
+            .await
+            .unwrap()
+            .unwrap()
+            .0
+            .unwrap();
+        assert!(hint.pin_verified);
+        let store = state.store.read().await;
+        let rec = &store.by_code[&code_a];
+        assert!(rec.punch.lock().unwrap().tokens.is_empty());
+        assert!(!serde_json::to_string(rec).unwrap().contains(&token));
+        drop(store);
 
         // 4. 5 consecutive wrong PINs freeze the target code (still returning identical 401!)
         for i in 1..=5 {

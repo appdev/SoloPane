@@ -30,6 +30,7 @@ enum WindowsQuickKeyAction: Int {
     case winR = 6
     case copy = 7
     case paste = 8
+    case typeClipboard = 9
 }
 
 /// Native macOS proxy window that renders the remote app like a local Coherence window,
@@ -85,8 +86,14 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
     private var currentTitle: String = ""
     private var currentAudioMuted = false
     private var currentQualityMode: StreamQualityMode = .auto
+    private var currentEnhanceLevel: VideoEnhanceLevel = .off
     private var currentRemoteHostOS: String = ""
     private var currentHostScreenPower = HostScreenPowerSnapshot()
+    private var currentHostLockState = HostLockStateSnapshot()
+    var onRequestHostUnlock: (() -> Void)?
+    var onSelectHostDisplay: ((UInt32) -> Void)?
+    private var currentHostDisplays: [HostDisplayOptionSnapshot] = []
+    private var currentSelectedDisplayWindowID: UInt32 = MultiWindowCaptureManager.fullDesktopWindowID
     private var isClosingProgrammatically = false
     private var isLiveResizing = false
     private var isApplyingProgrammaticFrame = false
@@ -151,6 +158,9 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
         interactiveView.onSendWindowsQuickKey = { [weak self] action in
             self?.sendWindowsQuickKey(action)
         }
+        interactiveView.onSelectEnhanceLevel = { [weak self] level in
+            self?.setEnhanceLevel(level)
+        }
         if renderer.onRequestKeyframe == nil {
             renderer.onRequestKeyframe = { [weak self] in
                 Task { @MainActor [weak self] in
@@ -199,6 +209,10 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
             barView.setFullDesktopMode(currentWindowID == MultiWindowCaptureManager.fullDesktopWindowID)
             barView.setRemoteHostOS(currentRemoteHostOS)
             barView.setHostScreenPower(currentHostScreenPower)
+            barView.setHostDisplays(currentHostDisplays, selectedWindowID: currentSelectedDisplayWindowID)
+            barView.onSelectHostDisplay = { [weak self] displayWinID in
+                self?.onSelectHostDisplay?(displayWinID)
+            }
             barView.setSystemShortcutCapture(
                 enabled: isSystemShortcutCaptureEnabled,
                 active: systemShortcutTap?.isRunning == true,
@@ -219,6 +233,10 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
             }
             barView.onSelectQualityMode = { [weak self] mode in
                 self?.onSelectQualityMode?(mode)
+            }
+            barView.setEnhanceLevel(currentEnhanceLevel)
+            barView.onSelectEnhanceLevel = { [weak self] level in
+                self?.setEnhanceLevel(level)
             }
             barView.onRequestHostScreenOff = { [weak self] screenOff in
                 self?.onRequestHostScreenOff?(screenOff)
@@ -365,6 +383,9 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        if !isFloatingPopover, let win = window, win.firstResponder !== interactiveView {
+            win.makeFirstResponder(interactiveView)
+        }
         if !isFloatingPopover && currentWindowID == MultiWindowCaptureManager.fullDesktopWindowID {
             syncSystemShortcutTapState()
         }
@@ -426,6 +447,9 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func notifySurfacedFromDock() {
+        if !isFloatingPopover, let win = window, win.firstResponder !== interactiveView {
+            win.makeFirstResponder(interactiveView)
+        }
         if currentWindowID != 0 {
             if isDisplayLayerStillBlank() {
                 renderer.flushAndRequestKeyframe()
@@ -740,6 +764,10 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
         interactiveView.setDebugHUDVisible(visible)
     }
 
+    func setLink(_ link: SessionLink?) {
+        interactiveView.setLink(link)
+    }
+
     func setAudioMuted(_ muted: Bool) {
         currentAudioMuted = muted
         interactiveView.setAudioMuted(muted)
@@ -750,6 +778,13 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
         currentQualityMode = mode
         interactiveView.setQualityMode(mode)
         detachedBarView?.setQualityMode(mode)
+    }
+
+    func setEnhanceLevel(_ level: VideoEnhanceLevel) {
+        currentEnhanceLevel = level
+        renderer.setEnhanceLevel(level)
+        interactiveView.setEnhanceLevel(level)
+        detachedBarView?.setEnhanceLevel(level)
     }
 
     func setRemoteHostOS(_ os: String) {
@@ -763,6 +798,24 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
         currentHostScreenPower = state
         interactiveView.setHostScreenPower(state)
         detachedBarView?.setHostScreenPower(state)
+    }
+
+    func setHostLockState(_ state: HostLockStateSnapshot) {
+        currentHostLockState = state
+        interactiveView.onRequestHostUnlock = { [weak self] in
+            self?.onRequestHostUnlock?()
+        }
+        interactiveView.setHostLockState(state)
+    }
+
+    func setHostDisplays(_ displays: [HostDisplayOptionSnapshot], selectedWindowID: UInt32) {
+        currentHostDisplays = displays
+        currentSelectedDisplayWindowID = selectedWindowID
+        interactiveView.onSelectHostDisplay = { [weak self] displayWinID in
+            self?.onSelectHostDisplay?(displayWinID)
+        }
+        interactiveView.setHostDisplays(displays, selectedWindowID: selectedWindowID)
+        detachedBarView?.setHostDisplays(displays, selectedWindowID: selectedWindowID)
     }
 
     private func sendWindowsQuickKey(_ action: WindowsQuickKeyAction) {
@@ -799,13 +852,43 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
             bridge.sendKey(windowID: winID, keyCode: 55, isDown: false, isRepeat: false, modifiers: 0)
         case .copy:
             // Ctrl (2) + C (8)
+            interactiveView.noteRemoteCopyIssued()
             bridge.sendKey(windowID: winID, keyCode: 8, isDown: true, isRepeat: false, modifiers: 2)
             bridge.sendKey(windowID: winID, keyCode: 8, isDown: false, isRepeat: false, modifiers: 2)
         case .paste:
-            // Flush local clipboard first, then Ctrl (2) + V (9)
-            onBeforePasteShortcut?()
+            // Flush local clipboard first (unless a remote copy was just issued and has not arrived locally yet)
+            if interactiveView.shouldPushClipboardBeforePaste() {
+                onBeforePasteShortcut?()
+            }
             bridge.sendKey(windowID: winID, keyCode: 9, isDown: true, isRepeat: false, modifiers: 2)
             bridge.sendKey(windowID: winID, keyCode: 9, isDown: false, isRepeat: false, modifiers: 2)
+        case .typeClipboard:
+            typeClipboardAsKeystrokes(windowID: winID)
+        }
+    }
+
+    /// Reads local clipboard plain text and sends it as typed keystrokes/text-commits
+    /// (useful for lock screens, UAC prompts, VMs, or password fields that block Cmd+V/Ctrl+V).
+    func typeClipboardAsKeystrokes(windowID: UInt32) {
+        guard windowID != 0,
+              let raw = NSPasteboard.general.string(forType: .string),
+              !raw.isEmpty else { return }
+        let normalized = raw.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let lines = normalized.components(separatedBy: "\n")
+        for (idx, line) in lines.enumerated() {
+            if !line.isEmpty {
+                var start = line.startIndex
+                while start < line.endIndex {
+                    let end = line.index(start, offsetBy: 128, limitedBy: line.endIndex) ?? line.endIndex
+                    bridge.sendTextCommit(windowID: windowID, text: String(line[start..<end]))
+                    start = end
+                }
+            }
+            if idx + 1 < lines.count {
+                // Return key (CGKeyCode 36)
+                bridge.sendKey(windowID: windowID, keyCode: 36, isDown: true, isRepeat: false, modifiers: 0)
+                bridge.sendKey(windowID: windowID, keyCode: 36, isDown: false, isRepeat: false, modifiers: 0)
+            }
         }
     }
 
@@ -822,10 +905,14 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     var onBeforePasteShortcut: (() -> Void)?
     var onToggleAudioMute: (() -> Void)?
     var onSelectQualityMode: ((StreamQualityMode) -> Void)?
+    var onSelectEnhanceLevel: ((VideoEnhanceLevel) -> Void)?
     var onRequestHostScreenOff: ((Bool) -> Void)?
     var onToggleDockBar: (() -> Void)?
     var onToggleShortcutCapture: (() -> Void)?
     var onSendWindowsQuickKey: ((WindowsQuickKeyAction) -> Void)?
+    var onSelectHostDisplay: ((UInt32) -> Void)?
+    private var currentHostDisplays: [HostDisplayOptionSnapshot] = []
+    private var currentSelectedDisplayWindowID: UInt32 = MultiWindowCaptureManager.fullDesktopWindowID
     var isHoverBarSuppressed: Bool = false {
         didSet {
             if isHoverBarSuppressed {
@@ -857,6 +944,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     private let debugHUD = DebugStatsHUDView()
     private let dropOverlay = FileDropOverlayView()
     private var isDebugHUDEnabled = false
+    private var debugHUDCustomOrigin: NSPoint?
     private var lastTelemetry: VideoStreamTelemetry?
     private var lastTelemetryIPCAt: CFAbsoluteTime = 0
     var onTelemetrySnapshot: ((VideoStreamTelemetry) -> Void)?
@@ -878,6 +966,15 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     private var didStartLocalDragOut = false
     private var activeSentKeys: [UInt16: TrackedKeyPress] = [:]
     private var localKeyUpMonitor: Any?
+    private var remoteCopyChangeCount: Int?
+
+    func noteRemoteCopyIssued() {
+        remoteCopyChangeCount = NSPasteboard.general.changeCount
+    }
+
+    func shouldPushClipboardBeforePaste() -> Bool {
+        NSPasteboard.general.changeCount != remoteCopyChangeCount
+    }
 
     init(bridge: any ProxyInputSink, renderer: VideoDisplayRenderer, onDebugLog: ((String) -> Void)? = nil) {
         self.bridge = bridge
@@ -885,12 +982,20 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
         self.onDebugLog = onDebugLog
         super.init(frame: .zero)
         wantsLayer = true
+        layerUsesCoreImageFilters = true
         layer?.cornerRadius = 10
         layer?.masksToBounds = true
         renderer.configureOnMainActor()
         layer?.addSublayer(renderer.displayLayer)
 
         debugHUD.isHidden = true
+        debugHUD.onMoved = { [weak self] origin in
+            self?.debugHUDCustomOrigin = origin
+        }
+        debugHUD.onHoverEnded = { [weak self] in
+            guard let self, self.isMouseInside else { return }
+            self.currentRemoteCursor.set()
+        }
         addSubview(debugHUD)
 
         dropOverlay.isHidden = true
@@ -932,6 +1037,10 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
         hoverBar.onSelectQualityMode = { [weak self] mode in
             self?.onSelectQualityMode?(mode)
         }
+        hoverBar.onSelectEnhanceLevel = { [weak self] level in
+            self?.renderer.setEnhanceLevel(level)
+            self?.onSelectEnhanceLevel?(level)
+        }
         hoverBar.onRequestHostScreenOff = { [weak self] screenOff in
             self?.onRequestHostScreenOff?(screenOff)
         }
@@ -959,6 +1068,10 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
         hoverBar.setQualityMode(mode)
     }
 
+    func setEnhanceLevel(_ level: VideoEnhanceLevel) {
+        hoverBar.setEnhanceLevel(level)
+    }
+
     func setRemoteHostOS(_ os: String) {
         hoverBar.setRemoteHostOS(os)
     }
@@ -967,12 +1080,86 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
         hoverBar.setHostScreenPower(state)
     }
 
+    func setHostDisplays(_ displays: [HostDisplayOptionSnapshot], selectedWindowID: UInt32) {
+        currentHostDisplays = displays
+        currentSelectedDisplayWindowID = selectedWindowID
+        hoverBar.onSelectHostDisplay = { [weak self] displayWinID in
+            self?.onSelectHostDisplay?(displayWinID)
+        }
+        hoverBar.setHostDisplays(displays, selectedWindowID: selectedWindowID)
+    }
+
+    private func handleLocalDisplaySwitchShortcut(_ event: NSEvent) -> Bool {
+        guard remoteWindowID == MultiWindowCaptureManager.fullDesktopWindowID,
+              !isFloatingPopover,
+              currentHostDisplays.count >= 2,
+              !event.isARepeat,
+              event.keyCode == 123 || event.keyCode == 124 else {
+            return false
+        }
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        guard mods.contains(.control), mods.contains(.option),
+              !mods.contains(.command), !mods.contains(.shift) else {
+            return false
+        }
+        let currentIdx = currentHostDisplays.firstIndex(where: { $0.windowID == currentSelectedDisplayWindowID }) ?? 0
+        let count = currentHostDisplays.count
+        let nextIdx = event.keyCode == 123 ? (currentIdx - 1 + count) % count : (currentIdx + 1) % count
+        let nextID = currentHostDisplays[nextIdx].windowID
+        currentSelectedDisplayWindowID = nextID
+        hoverBar.setHostDisplays(currentHostDisplays, selectedWindowID: nextID)
+        onSelectHostDisplay?(nextID)
+        return true
+    }
+
+    var onRequestHostUnlock: (() -> Void)?
+    private var lockBannerView: HostLockOverlayBannerView?
+    private var lastHostLockState = HostLockStateSnapshot()
+
+    func setHostLockState(_ state: HostLockStateSnapshot) {
+        lastHostLockState = state
+        guard !isFloatingPopover else { return }
+        if state.phase == 2 || state.phase == 3 || state.phase == 4 {
+            let banner: HostLockOverlayBannerView
+            if let existing = lockBannerView {
+                banner = existing
+            } else {
+                let created = HostLockOverlayBannerView()
+                created.translatesAutoresizingMaskIntoConstraints = false
+                addSubview(created, positioned: .below, relativeTo: hoverBar)
+                NSLayoutConstraint.activate([
+                    created.leadingAnchor.constraint(equalTo: leadingAnchor),
+                    created.trailingAnchor.constraint(equalTo: trailingAnchor),
+                    created.topAnchor.constraint(equalTo: topAnchor),
+                    created.bottomAnchor.constraint(equalTo: bottomAnchor),
+                ])
+                lockBannerView = created
+                banner = created
+            }
+            banner.onRetry = { [weak self] in
+                self?.onRequestHostUnlock?()
+            }
+            banner.update(state: state)
+            banner.isHidden = false
+        } else {
+            lockBannerView?.isHidden = true
+        }
+    }
+
     func setSystemShortcutCapture(enabled: Bool, active: Bool, needsPermission: Bool) {
         hoverBar.setSystemShortcutCapture(enabled: enabled, active: active, needsPermission: needsPermission)
     }
 
+    func setLink(_ link: SessionLink?) {
+        debugHUD.setLink(link)
+    }
+
     func refreshLocalizedStrings() {
         hoverBar.refreshLocalizedStrings()
+        debugHUD.refreshLinkText()
+        if let banner = lockBannerView, !banner.isHidden {
+            banner.update(state: lastHostLockState)
+        }
         if let snap = lastTelemetry {
             let isIdle = (CFAbsoluteTimeGetCurrent() - snap.updatedAt) >= 0.65
             debugHUD.update(with: snap, isIdle: isIdle)
@@ -1105,14 +1292,16 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
         default: cursor = .arrow
         }
         currentRemoteCursor = cursor
-        if isMouseInside {
+        if isMouseInside && !debugHUD.isHoveredOrDragging {
             cursor.set()
         }
     }
 
     override func mouseEntered(with event: NSEvent) {
         isMouseInside = true
-        currentRemoteCursor.set()
+        if !debugHUD.isHoveredOrDragging {
+            currentRemoteCursor.set()
+        }
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -1125,7 +1314,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     }
 
     override func cursorUpdate(with event: NSEvent) {
-        if isMouseInside {
+        if isMouseInside && !debugHUD.isHoveredOrDragging {
             currentRemoteCursor.set()
         }
     }
@@ -1156,8 +1345,23 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
             width: barWidth,
             height: barHeight
         )
-        debugHUD.frame = NSRect(x: 10, y: 10, width: 368, height: 62)
+        let hudSize = NSSize(width: 368, height: 76)
+        let hudOrigin = clampedDebugHUDOrigin(debugHUDCustomOrigin ?? NSPoint(x: 10, y: 10), size: hudSize)
+        debugHUD.frame = NSRect(origin: hudOrigin, size: hudSize)
+        if debugHUDCustomOrigin != nil {
+            debugHUDCustomOrigin = hudOrigin
+        }
         dropOverlay.frame = bounds
+    }
+
+    private func clampedDebugHUDOrigin(_ origin: NSPoint, size: NSSize) -> NSPoint {
+        let margin: CGFloat = 10
+        let maxX = max(margin, bounds.width - size.width - margin)
+        let maxY = max(margin, bounds.height - size.height - margin)
+        return NSPoint(
+            x: min(max(origin.x, margin), maxX),
+            y: min(max(origin.y, margin), maxY)
+        )
     }
 
     // MARK: - NSDraggingDestination (Drag-and-Drop Files/Images into Remote Window)
@@ -1247,6 +1451,9 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     }
 
     override func mouseMoved(with event: NSEvent) {
+        if debugHUD.isHoveredOrDragging {
+            return
+        }
         let local = convert(event.locationInWindow, from: nil)
         let nearTop = !isFloatingPopover && !isHoverBarSuppressed && (bounds.height - local.y) <= 34
         setHoverBarVisible(nearTop)
@@ -1432,20 +1639,80 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
         )
     }
 
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        // Intercept `⌘W` / `⇧⌘W` BEFORE AppKit's Menu Bar `File -> Close` calls `NSWindow.performClose(_:)`,
-        // which would otherwise close ONLY the local proxy window (`stop_session` -> Host `suppressedWindows`)
-        // while leaving singleton remote child windows (like WeChat Image Viewer / Built-in Browser) open & suppressed!
-        if event.type == .keyDown, remoteWindowID != 0 {
-            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            if (mods == .command || mods == [.command, .shift]) && event.keyCode == 13 /* W */ {
-                let mask = modifierMask(mods)
-                bridge.sendKey(windowID: remoteWindowID, keyCode: 13, isDown: true, isRepeat: event.isARepeat, modifiers: mask)
-                bridge.sendKey(windowID: remoteWindowID, keyCode: 13, isDown: false, isRepeat: false, modifiers: mask)
+    /// Returns `true` for shortcuts intentionally reserved for the local Dock Proxy window's own menu bar
+    /// (`⌘0` Open Main Panel, `⌘H` / `⌥⌘H` Hide, `⌘Q` Quit Proxy App, `⌘M` Minimize).
+    /// Note: in Full Desktop mode with system shortcut capture enabled, `FullDesktopSystemShortcutTap`
+    /// intercepts `⌘H` / `⌥⌘H` / `⌘Q` / `⌘M` at the HID/session level before AppKit sees them.
+    static func isLocalProxyMenuShortcut(keyCode: UInt16, modifiers: NSEvent.ModifierFlags) -> Bool {
+        let relevantMods = modifiers.intersection([.shift, .control, .option, .command])
+        if relevantMods == .command {
+            switch keyCode {
+            case 29, // ⌘0 (Open OpenUU Main Panel)
+                 4,  // ⌘H (Hide)
+                 12, // ⌘Q (Quit Proxy App)
+                 46: // ⌘M (Minimize)
                 return true
+            default:
+                return false
             }
         }
+        if relevantMods == [.command, .option], keyCode == 4 /* ⌥⌘H (Hide Others) */ {
+            return true
+        }
+        return false
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // Intercept remote Command shortcuts (`⌘C`, `⌘V`, `⌘X`, `⌘A`, `⌘Z`, `⌘W`, `⌘S`, `⌘F`, etc.) directly
+        // in `performKeyEquivalent` BEFORE AppKit's menu bar or key-equivalent fallback swallows them.
+        // Only the few shortcuts explicitly bound on `DockProxyRunner`'s local menu bar pass through.
+        guard event.type == .keyDown,
+              remoteWindowID != 0,
+              !isFloatingPopover,
+              window?.isKeyWindow == true else {
+            return super.performKeyEquivalent(with: event)
+        }
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if handleLocalDisplaySwitchShortcut(event) {
+            return true
+        }
+        if mods.contains(.command),
+           !Self.isLocalProxyMenuShortcut(keyCode: event.keyCode, modifiers: mods) {
+            forwardShortcutOrControlKeyDown(event, isShortcut: true)
+            return true
+        }
         return super.performKeyEquivalent(with: event)
+    }
+
+    private func forwardShortcutOrControlKeyDown(_ event: NSEvent, isShortcut: Bool) {
+        let mods = event.modifierFlags
+        let wireKey = Self.normalizedRemoteKeyCode(for: event.keyCode, isShortcut: isShortcut)
+        if !event.isARepeat && isShortcut && (wireKey == 8 /* C */ || wireKey == 7 /* X */) {
+            noteRemoteCopyIssued()
+        }
+        // Flush local clipboard BEFORE forwarding Cmd+V / Ctrl+V unless a remote copy is still in flight.
+        if !event.isARepeat && isShortcut && wireKey == 9 /* V */ && shouldPushClipboardBeforePaste() {
+            onBeforePasteShortcut?()
+        }
+        let mask = modifierMask(mods)
+        if let prev = activeSentKeys[event.keyCode],
+           !event.isARepeat,
+           (prev.windowID != remoteWindowID || prev.wireKeyCode != wireKey || prev.modifiers != mask) {
+            releaseTrackedKey(rawKeyCode: event.keyCode)
+        }
+        activeSentKeys[event.keyCode] = TrackedKeyPress(
+            windowID: remoteWindowID,
+            wireKeyCode: wireKey,
+            modifiers: mask,
+            hadCommand: mods.contains(.command)
+        )
+        bridge.sendKey(
+            windowID: remoteWindowID,
+            keyCode: wireKey,
+            isDown: true,
+            isRepeat: event.isARepeat,
+            modifiers: mask
+        )
     }
 
     /// Normalizes macOS hardware keyCodes to OpenUU's canonical cross-platform wire keyCodes:
@@ -1493,35 +1760,15 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     ]
 
     override func keyDown(with event: NSEvent) {
+        if handleLocalDisplaySwitchShortcut(event) {
+            return
+        }
         let mods = event.modifierFlags
         // Shortcuts (Cmd/Ctrl) and control keys bypass IME and go straight as KeyEvents.
         let isShortcut = mods.contains(.command) || mods.contains(.control)
         let isControlKey = Self.nonTextControlKeyCodes.contains(event.keyCode)
         if isShortcut || (isControlKey && !hasMarkedText()) {
-            // Flush any brand-new local clipboard content BEFORE forwarding Cmd+V so paste is always up-to-date.
-            if mods.contains(.command) && event.keyCode == 9 /* V */ {
-                onBeforePasteShortcut?()
-            }
-            let wireKey = Self.normalizedRemoteKeyCode(for: event.keyCode, isShortcut: isShortcut)
-            let mask = modifierMask(mods)
-            if let prev = activeSentKeys[event.keyCode],
-               !event.isARepeat,
-               (prev.windowID != remoteWindowID || prev.wireKeyCode != wireKey || prev.modifiers != mask) {
-                releaseTrackedKey(rawKeyCode: event.keyCode)
-            }
-            activeSentKeys[event.keyCode] = TrackedKeyPress(
-                windowID: remoteWindowID,
-                wireKeyCode: wireKey,
-                modifiers: mask,
-                hadCommand: mods.contains(.command)
-            )
-            bridge.sendKey(
-                windowID: remoteWindowID,
-                keyCode: wireKey,
-                isDown: true,
-                isRepeat: event.isARepeat,
-                modifiers: mask
-            )
+            forwardShortcutOrControlKeyDown(event, isShortcut: isShortcut)
             return
         }
         // Route normal typing through macOS local Chinese/English IME!
@@ -1634,6 +1881,7 @@ private final class HoverTitlebarView: NSVisualEffectView {
     private let titleLabel = NSTextField(labelWithString: "")
     private let closeRemoteButton = NSButton()
     private let windowsKeysButton = NSButton()
+    private let displayButton = NSButton()
     private let shortcutCaptureButton = NSButton()
     private let dockToggleButton = NSButton()
     private let qualityButton = NSButton()
@@ -1645,6 +1893,7 @@ private final class HoverTitlebarView: NSVisualEffectView {
     var onCloseRemoteClicked: (() -> Void)?
     var onMuteClicked: (() -> Void)?
     var onSelectQualityMode: ((StreamQualityMode) -> Void)?
+    var onSelectEnhanceLevel: ((VideoEnhanceLevel) -> Void)?
     var onRequestHostScreenOff: ((Bool) -> Void)?
     var onToggleDockClicked: (() -> Void)?
     var onToggleShortcutCaptureClicked: (() -> Void)?
@@ -1692,6 +1941,22 @@ private final class HoverTitlebarView: NSVisualEffectView {
         windowsKeysButton.target = self
         windowsKeysButton.action = #selector(handleWindowsKeysMenu)
         addSubview(windowsKeysButton)
+
+        displayButton.bezelStyle = .inline
+        displayButton.isBordered = false
+        displayButton.imagePosition = .imageLeading
+        displayButton.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+        displayButton.contentTintColor = .labelColor
+        displayButton.wantsLayer = true
+        displayButton.layer?.cornerRadius = 7
+        displayButton.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.11).cgColor
+        displayButton.layer?.borderWidth = 0.5
+        displayButton.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
+        displayButton.refusesFirstResponder = true
+        displayButton.isHidden = true
+        displayButton.target = self
+        displayButton.action = #selector(handleDisplayMenu)
+        addSubview(displayButton)
 
         shortcutCaptureButton.bezelStyle = .inline
         shortcutCaptureButton.isBordered = false
@@ -1765,9 +2030,15 @@ private final class HoverTitlebarView: NSVisualEffectView {
 
     private var currentMuted = false
     private var currentQualityMode: StreamQualityMode = .auto
+    private var currentEnhanceLevel: VideoEnhanceLevel = .off
     private var currentIsDesktop = false
     private var currentRemoteHostOS = ""
     private var currentHostScreenPower = HostScreenPowerSnapshot()
+    private var currentHostLockState = HostLockStateSnapshot()
+    var onRequestHostUnlock: (() -> Void)?
+    var onSelectHostDisplay: ((UInt32) -> Void)?
+    private var currentHostDisplays: [HostDisplayOptionSnapshot] = []
+    private var currentSelectedDisplayWindowID: UInt32 = MultiWindowCaptureManager.fullDesktopWindowID
     private var currentDetached = false
     private var currentShortcutEnabled = true
     private var currentShortcutActive = false
@@ -1781,6 +2052,9 @@ private final class HoverTitlebarView: NSVisualEffectView {
         windowsKeysButton.title = " " + L10n.t("proxy.win_keys_btn") + " ▾"
         windowsKeysButton.image = NSImage(systemSymbolName: "keyboard", accessibilityDescription: L10n.t("proxy.win_keys_a11y"))?.withSymbolConfiguration(keysCfg)
         windowsKeysButton.toolTip = L10n.t("proxy.win_keys_tip")
+        displayButton.title = " " + L10n.t("proxy.display_btn") + " ▾"
+        displayButton.image = NSImage(systemSymbolName: "display.2", accessibilityDescription: L10n.t("proxy.display_btn_a11y"))?.withSymbolConfiguration(keysCfg)
+        displayButton.toolTip = L10n.t("proxy.display_btn_tip")
         closeButton.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: L10n.t("proxy.close_stream_a11y"))
         setDetached(currentDetached)
         setAudioMuted(currentMuted)
@@ -1817,6 +2091,10 @@ private final class HoverTitlebarView: NSVisualEffectView {
         )
         muteButton.contentTintColor = muted ? .secondaryLabelColor : .systemGreen
         muteButton.toolTip = muted ? L10n.t("proxy.audio_off_tip") : L10n.t("proxy.audio_on_tip")
+    }
+
+    func setEnhanceLevel(_ level: VideoEnhanceLevel) {
+        currentEnhanceLevel = level
     }
 
     func setQualityMode(_ mode: StreamQualityMode) {
@@ -1866,7 +2144,8 @@ private final class HoverTitlebarView: NSVisualEffectView {
     }
 
     private func updateHostScreenButtonVisuals() {
-        let show = currentRemoteHostOS == "android" && currentHostScreenPower.supported
+        let isAndroidHost = currentRemoteHostOS == "android"
+        let show = isAndroidHost && currentHostScreenPower.supported
         hostScreenButton.isHidden = !show
         guard show else { return }
         let cfg = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
@@ -1905,10 +2184,18 @@ private final class HoverTitlebarView: NSVisualEffectView {
         }
     }
 
+    func setHostDisplays(_ displays: [HostDisplayOptionSnapshot], selectedWindowID: UInt32) {
+        currentHostDisplays = displays
+        currentSelectedDisplayWindowID = selectedWindowID
+        displayButton.isHidden = !(currentIsDesktop && currentHostDisplays.count >= 2)
+        needsLayout = true
+    }
+
     func setFullDesktopMode(_ isDesktop: Bool) {
         currentIsDesktop = isDesktop
         closeRemoteButton.isHidden = isDesktop
         windowsKeysButton.isHidden = !(isDesktop && currentRemoteHostOS == "windows")
+        displayButton.isHidden = !(isDesktop && currentHostDisplays.count >= 2)
         shortcutCaptureButton.isHidden = !isDesktop
         closeButton.title = isDesktop ? L10n.t("proxy.exit_remote") : L10n.t("proxy.close_stream")
         closeButton.toolTip = isDesktop
@@ -1929,6 +2216,7 @@ private final class HoverTitlebarView: NSVisualEffectView {
             leftBtnW = 0
         }
         let shortcutBtnW: CGFloat = shortcutCaptureButton.isHidden ? 0 : 24
+        let displayBtnW: CGFloat = displayButton.isHidden ? 0 : max(64, ceil(displayButton.fittingSize.width) + 12)
         let dockBtnW: CGFloat = 24
         let qualityBtnW: CGFloat = max(56, ceil(qualityButton.fittingSize.width) + 12)
         let hostScreenBtnW: CGFloat = hostScreenButton.isHidden ? 0 : 24
@@ -1948,7 +2236,12 @@ private final class HoverTitlebarView: NSVisualEffectView {
             leftOfAudioX = hostScreenButton.frame.minX
         }
         qualityButton.frame = NSRect(x: leftOfAudioX - qualityBtnW - 4, y: (bounds.height - btnH) / 2, width: qualityBtnW, height: btnH)
-        dockToggleButton.frame = NSRect(x: qualityButton.frame.minX - dockBtnW - 4, y: (bounds.height - btnH) / 2, width: dockBtnW, height: btnH)
+        var leftOfQualityX = qualityButton.frame.minX
+        if !displayButton.isHidden {
+            displayButton.frame = NSRect(x: leftOfQualityX - displayBtnW - 4, y: (bounds.height - btnH) / 2, width: displayBtnW, height: btnH)
+            leftOfQualityX = displayButton.frame.minX
+        }
+        dockToggleButton.frame = NSRect(x: leftOfQualityX - dockBtnW - 4, y: (bounds.height - btnH) / 2, width: dockBtnW, height: btnH)
         var titleEndX = dockToggleButton.frame.minX - 6
         if !shortcutCaptureButton.isHidden {
             shortcutCaptureButton.frame = NSRect(x: dockToggleButton.frame.minX - shortcutBtnW - 2, y: (bounds.height - btnH) / 2, width: shortcutBtnW, height: btnH)
@@ -1995,6 +2288,37 @@ private final class HoverTitlebarView: NSVisualEffectView {
         onMuteClicked?()
     }
 
+    @objc private func handleDisplayMenu() {
+        guard currentHostDisplays.count >= 2 else { return }
+        let menu = NSMenu()
+        for display in currentHostDisplays {
+            let roleTag: String
+            switch display.locationHint {
+            case "主屏": roleTag = L10n.t("display.primary")
+            case "副屏": roleTag = L10n.t("display.secondary")
+            default: roleTag = display.locationHint
+            }
+            let title = roleTag.isEmpty ? display.title : "\(display.title)  [\(roleTag)]"
+            let item = NSMenuItem(
+                title: title,
+                action: #selector(handleDisplayMenuItem(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.tag = Int(display.windowID)
+            item.state = (display.windowID == currentSelectedDisplayWindowID) ? .on : .off
+            menu.addItem(item)
+        }
+        let anchor = NSPoint(x: 0, y: -4)
+        menu.popUp(positioning: nil, at: anchor, in: displayButton)
+    }
+
+    @objc private func handleDisplayMenuItem(_ sender: NSMenuItem) {
+        let winID = UInt32(sender.tag)
+        currentSelectedDisplayWindowID = winID
+        onSelectHostDisplay?(winID)
+    }
+
     @objc private func handleQualityMenu() {
         let menu = NSMenu()
         for mode in StreamQualityMode.allCases {
@@ -2009,7 +2333,31 @@ private final class HoverTitlebarView: NSVisualEffectView {
             menu.addItem(item)
         }
         let anchor = NSPoint(x: 0, y: -4)
+        menu.addItem(.separator())
+        let sharpenHeader = NSMenuItem(title: L10n.t("proxy.enhance_title"), action: nil, keyEquivalent: "")
+        sharpenHeader.isEnabled = false
+        menu.addItem(sharpenHeader)
+        let levels: [(VideoEnhanceLevel, String)] = [
+            (.off, L10n.t("proxy.enhance_off")),
+            (.low, L10n.t("proxy.enhance_low")),
+            (.medium, L10n.t("proxy.enhance_medium")),
+            (.high, L10n.t("proxy.enhance_high")),
+        ]
+        for (idx, pair) in levels.enumerated() {
+            let item = NSMenuItem(title: pair.1, action: #selector(handleEnhanceMenuItem(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = idx
+            item.state = (pair.0 == currentEnhanceLevel) ? .on : .off
+            menu.addItem(item)
+        }
         menu.popUp(positioning: nil, at: anchor, in: qualityButton)
+    }
+
+    @objc private func handleEnhanceMenuItem(_ sender: NSMenuItem) {
+        let all = VideoEnhanceLevel.allCases
+        guard sender.tag >= 0, sender.tag < all.count else { return }
+        currentEnhanceLevel = all[sender.tag]
+        onSelectEnhanceLevel?(currentEnhanceLevel)
     }
 
     @objc private func handleQualityMenuItem(_ sender: NSMenuItem) {
@@ -2065,6 +2413,7 @@ private final class HoverTitlebarView: NSVisualEffectView {
         menu.addItem(.separator())
         addItem("Ctrl + C  (\(L10n.t("proxy.win_key_copy")))", symbol: "doc.on.doc", action: .copy)
         addItem("Ctrl + V  (\(L10n.t("proxy.win_key_paste")))", symbol: "doc.on.clipboard", action: .paste)
+        addItem(L10n.t("proxy.win_key_type_clipboard"), symbol: "keyboard", action: .typeClipboard)
 
         let anchor = NSPoint(x: 0, y: -4)
         menu.popUp(positioning: nil, at: anchor, in: windowsKeysButton)
@@ -2077,12 +2426,36 @@ private final class HoverTitlebarView: NSVisualEffectView {
     }
 }
 
-/// Click-through translucent debug HUD in the bottom-left corner of the remote proxy window.
+/// Draggable translucent debug HUD (defaults to the bottom-left corner of the remote proxy window).
 /// Displays live FPS, bitrate, actual H.264 encoded resolution & dynamic scale factor (e.g. 2.0x Retina vs 1.25x Motion Boost),
 /// hardware VTDecompressionSession decode latency, and burst frame skip stats.
 @MainActor
 private final class DebugStatsHUDView: NSView {
     private let textLabel = NSTextField(labelWithString: L10n.t("proxy.hud_waiting"))
+    private var link: SessionLink?
+    private var statsText = L10n.t("proxy.hud_waiting")
+    private var trackingArea: NSTrackingArea?
+    private var dragStartMouseInSuperview: NSPoint?
+    private var dragStartOrigin: NSPoint = .zero
+    private(set) var isHovered = false
+    private(set) var isDragging = false
+
+    var isHoveredOrDragging: Bool { isHovered || isDragging }
+    var onMoved: ((NSPoint) -> Void)?
+    var onHoverEnded: (() -> Void)?
+
+    override var isHidden: Bool {
+        didSet {
+            if isHidden {
+                isHovered = false
+                isDragging = false
+                dragStartMouseInSuperview = nil
+            }
+        }
+    }
+
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     init() {
         super.init(frame: .zero)
@@ -2094,7 +2467,7 @@ private final class DebugStatsHUDView: NSView {
 
         textLabel.font = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .medium)
         textLabel.textColor = NSColor(calibratedRed: 0.45, green: 0.98, blue: 0.65, alpha: 1.0)
-        textLabel.maximumNumberOfLines = 3
+        textLabel.maximumNumberOfLines = 4
         textLabel.lineBreakMode = .byTruncatingTail
         addSubview(textLabel)
     }
@@ -2104,8 +2477,84 @@ private final class DebugStatsHUDView: NSView {
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        nil
+        guard !isHidden, frame.contains(point) else { return nil }
+        return self
     }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .cursorUpdate, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        (isDragging ? NSCursor.closedHand : NSCursor.openHand).set()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        if !isDragging {
+            onHoverEnded?()
+        }
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        (isDragging ? NSCursor.closedHand : NSCursor.openHand).set()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let superview else { return }
+        isDragging = true
+        dragStartMouseInSuperview = superview.convert(event.locationInWindow, from: nil)
+        dragStartOrigin = frame.origin
+        NSCursor.closedHand.set()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard isDragging, let superview, let startMouse = dragStartMouseInSuperview else { return }
+        let current = superview.convert(event.locationInWindow, from: nil)
+        let dx = current.x - startMouse.x
+        let dy = current.y - startMouse.y
+        let margin: CGFloat = 10
+        let maxX = max(margin, superview.bounds.width - frame.width - margin)
+        let maxY = max(margin, superview.bounds.height - frame.height - margin)
+        let nextOrigin = NSPoint(
+            x: min(max(dragStartOrigin.x + dx, margin), maxX),
+            y: min(max(dragStartOrigin.y + dy, margin), maxY)
+        )
+        frame.origin = nextOrigin
+        onMoved?(nextOrigin)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard isDragging else { return }
+        isDragging = false
+        dragStartMouseInSuperview = nil
+        let local = convert(event.locationInWindow, from: nil)
+        if bounds.contains(local) {
+            isHovered = true
+            NSCursor.openHand.set()
+        } else {
+            isHovered = false
+            onHoverEnded?()
+        }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {}
+    override func rightMouseUp(with event: NSEvent) {}
+    override func otherMouseDown(with event: NSEvent) {}
+    override func otherMouseUp(with event: NSEvent) {}
+    override func scrollWheel(with event: NSEvent) {}
 
     override func layout() {
         super.layout()
@@ -2136,7 +2585,25 @@ private final class DebugStatsHUDView: NSView {
             frameKB,
             frameKind
         )
-        textLabel.stringValue = "\(line1)\n\(line2)\n\(line3)"
+        statsText = "\(line1)\n\(line2)\n\(line3)"
+        render()
+    }
+
+    func setLink(_ link: SessionLink?) {
+        self.link = link
+        render()
+    }
+
+    func refreshLinkText() {
+        render()
+    }
+
+    private func render() {
+        guard let link else {
+            textLabel.stringValue = statsText
+            return
+        }
+        textLabel.stringValue = "\(statsText)\n" + L10n.f("proxy.hud_link", link.badge)
     }
 }
 
@@ -2193,5 +2660,138 @@ private final class FileDropOverlayView: NSView {
         let ph: CGFloat = 42
         pill.frame = NSRect(x: (bounds.width - pw) / 2, y: (bounds.height - ph) / 2, width: pw, height: ph)
         label.frame = NSRect(x: 12, y: (ph - 20) / 2, width: pw - 24, height: 20)
+    }
+}
+
+@MainActor
+private final class HostLockOverlayBannerView: NSView {
+    var onRetry: (() -> Void)?
+
+    private let blurView = NSVisualEffectView()
+    private let tintView = NSView()
+    private let cardView = NSView()
+    private let stack = NSStackView()
+    private let spinner = NSProgressIndicator()
+    private let iconLabel = NSTextField(labelWithString: "🔒")
+    private let textLabel = NSTextField(wrappingLabelWithString: "")
+    private let retryButton = NSButton(title: "", target: nil, action: nil)
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 12
+        layer?.masksToBounds = true
+
+        blurView.blendingMode = .behindWindow
+        blurView.material = .hudWindow
+        blurView.appearance = NSAppearance(named: .darkAqua)
+        blurView.state = .active
+        blurView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(blurView)
+
+        tintView.wantsLayer = true
+        tintView.layer?.backgroundColor = NSColor(white: 0.05, alpha: 0.48).cgColor
+        tintView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(tintView)
+
+        cardView.wantsLayer = true
+        cardView.layer?.backgroundColor = NSColor(white: 0.09, alpha: 0.78).cgColor
+        cardView.layer?.cornerRadius = 14
+        cardView.layer?.borderWidth = 1
+        cardView.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
+        cardView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(cardView)
+
+        spinner.style = .spinning
+        spinner.controlSize = .regular
+        spinner.isDisplayedWhenStopped = false
+        spinner.appearance = NSAppearance(named: .darkAqua)
+
+        iconLabel.font = .systemFont(ofSize: 26)
+        iconLabel.alignment = .center
+
+        textLabel.font = .systemFont(ofSize: 13.5, weight: .medium)
+        textLabel.textColor = .white
+        textLabel.alignment = .center
+        textLabel.maximumNumberOfLines = 4
+
+        retryButton.bezelStyle = .rounded
+        retryButton.controlSize = .regular
+        retryButton.refusesFirstResponder = true
+        retryButton.target = self
+        retryButton.action = #selector(retryClicked)
+
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 10
+        stack.edgeInsets = NSEdgeInsets(top: 20, left: 26, bottom: 20, right: 26)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.addArrangedSubview(spinner)
+        stack.addArrangedSubview(iconLabel)
+        stack.addArrangedSubview(textLabel)
+        stack.addArrangedSubview(retryButton)
+        cardView.addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            blurView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            blurView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            blurView.topAnchor.constraint(equalTo: topAnchor),
+            blurView.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            tintView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            tintView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            tintView.topAnchor.constraint(equalTo: topAnchor),
+            tintView.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            cardView.centerXAnchor.constraint(equalTo: centerXAnchor),
+            cardView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            cardView.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -48),
+            cardView.widthAnchor.constraint(lessThanOrEqualToConstant: 380),
+
+            stack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: cardView.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: cardView.bottomAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func update(state: HostLockStateSnapshot) {
+        retryButton.title = L10n.t("lock.btn_retry")
+        if state.phase == 3 {
+            spinner.isHidden = false
+            spinner.startAnimation(nil)
+            iconLabel.isHidden = true
+            textLabel.stringValue = L10n.t("lock.overlay_unlocking")
+            retryButton.isHidden = true
+        } else {
+            spinner.stopAnimation(nil)
+            spinner.isHidden = true
+            iconLabel.isHidden = false
+            iconLabel.stringValue = state.phase == 4 ? "⚠️" : "🔒"
+            textLabel.stringValue = Self.hintMessage(phase: state.phase, hint: state.statusHint)
+            retryButton.isHidden = !state.autoUnlockAvailable
+        }
+    }
+
+    @objc private func retryClicked() {
+        onRetry?()
+    }
+
+    private static func hintMessage(phase: Int, hint: String) -> String {
+        switch hint {
+        case "disabled_on_host": return L10n.t("lock.hint_disabled")
+        case "no_secret": return L10n.t("lock.hint_no_secret")
+        case "needs_helper": return L10n.t("lock.hint_needs_helper")
+        case "needs_accessibility": return L10n.t("lock.hint_needs_accessibility")
+        case "untrusted_peer": return L10n.t("lock.hint_untrusted")
+        case "rate_limited": return L10n.t("lock.hint_rate_limited")
+        case "wrong_secret": return L10n.t("lock.hint_wrong_secret")
+        case "timeout": return L10n.t("lock.hint_timeout")
+        case "unsupported": return L10n.t("lock.hint_unsupported")
+        default:
+            return phase == 4 ? L10n.t("lock.hint_failed_generic") : L10n.t("lock.hint_locked_generic")
+        }
     }
 }

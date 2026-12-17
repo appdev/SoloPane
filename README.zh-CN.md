@@ -49,7 +49,7 @@
 
 大多数远程桌面工具，会把对方电脑的整块屏幕装进一个窗口里：多出一条菜单栏、多出一个程序坞或任务栏，文字被缩小，想用某个软件还得先点进这个框，再在里面翻找。
 
-OpenUU 可以只传一个软件窗口。它按原尺寸出现在你的桌面上，摆在本地软件旁边，用起来和其他窗口没有区别。需要整块屏幕时，一键切到整屏桌面。
+OpenUU 可以只传一个软件窗口。它按原尺寸出现在你的桌面上，摆在本地软件旁边，用起来和其他窗口没有区别。需要整块屏幕时，一键切到整屏桌面；macOS 与 Windows 被控端支持多显示器实时切换（工具栏选屏、按设备记忆上次显示器、热插拔自动回退主屏，以及桌面端 `⌃⌥←/→` / `Ctrl+Alt+←/→` 快捷切屏）。
 
 | | 传统远程桌面 | OpenUU 窗口独立远程 |
 | :--- | :--- | :--- |
@@ -62,6 +62,7 @@ OpenUU 可以只传一个软件窗口。它按原尺寸出现在你的桌面上�
 
 - **只拉需要的那个窗口。** 从 Mac、Windows 电脑、Linux 电脑或安卓设备上拉出单个软件，摆在本地软件旁边。
 - **macOS：独立的程序坞图标。** 每个远端软件都会出现在 `Cmd+Tab` 和调度中心里，有未读角标，点通知就能打开。
+- **macOS 图标缓存。** 控制端按设备为每个应用保留收到过的最高分辨率图标，远端未传回图标时也能复用。缓存超过 32 MiB 时优先淘汰近期少用的图标，清理至 24 MiB 以内。连续 30 天未使用的图标会在下次访问缓存时清理。
 - **Windows：独立的任务栏按钮。** 每个远端软件使用独立的 `AppUserModelID`，不会被合并到 OpenUU 名下。
 - **Linux：原生支持 X11 与 GNOME Wayland。** 基于 GTK4 + GStreamer 原生窗口呈现；X11 下通过 `XComposite` 直接抓取单窗口，GNOME Wayland 下通过 `xdg-desktop-portal` + PipeWire 与配套 GNOME Shell 扩展实现单窗口与整屏远控。
 - **鸿蒙 HarmonyOS NEXT：PC、平板与手机三端通用。** 一套原生 ArkTS + N-API 应用同时适配鸿蒙 PC（独立无边框多窗口工作台、毛玻璃极简悬浮胶囊条、动态任务栏应用图标与未读角标、文件拖出到桌面）以及鸿蒙平板与手机（自适应触控画布与虚拟功能键盘）。
@@ -174,6 +175,8 @@ xattr -cr /Applications/OpenUU.app
 ```
 
 也可以打开 **系统设置 → 隐私与安全性**，点击 **「仍要打开」**。首次开启被控模式时，请授予**屏幕录制**与**辅助功能**权限；如需无人值守，可在**设置**中启用**开机自动启动**与**启动后自动开启被控远程**。
+
+- **锁屏自动解锁（可选）：** 在**设置**中启用「锁屏自动解锁」时，会经管理员授权安装系统解锁助手到 `/Library/PrivilegedHelperTools/ren.onekb.openuu.unlockd`。启用时需要为解锁助手开启**辅助功能**权限（设置页会引导完成）；若之后在系统设置里关掉了这项权限，自动解锁会停止工作并在设置页提示重新授权。如果在 **系统设置 → 登录项与扩展 → 允许在后台** 中关闭了 OpenUU，请先在那里重新打开或在 OpenUU 设置中重新点击「启用」。直接删除 `OpenUU.app` 不会顺带移除该助手；卸载 OpenUU 前，请先在**设置 → 锁屏自动解锁**中点击**「关闭并卸载」**。
 
 </details>
 
@@ -356,12 +359,34 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1
 # 产物：./build/OpenUU-Android.apk（传入 --all-abis 同时编译 arm64-v8a + x86_64）
 ```
 
+**Google Play 控制端构建**
+
+安装 Android SDK 36。在本地配置正式签名所需的 `OPENUU_ANDROID_KEYSTORE`、`OPENUU_ANDROID_KEY_ALIAS` 和 `OPENUU_ANDROID_STORE_PASS`。若密钥密码不同，还需设置 `OPENUU_ANDROID_KEY_PASS`。请勿将密钥和密码提交到版本库。
+
+```bash
+./scripts/build-android.sh --play
+# build/play-<版本号>/ 包含已签名的 AAB、本地测试 APK 和 R8 映射文件。
+```
+
+Play 版以 Android 16 为目标，包含 arm64-v8a 和 x86_64。该版本仅使用 OpenUU 自有的 STUN 服务，手动发送本机剪贴板文字，移除了本机被控、无线 ADB、无障碍服务和 APK 自更新功能。两个渠道共用包名 `ren.onekb.openuu`，无法同时安装。签名兼容且版本号更高的 Play 版可覆盖官网 APK，升级后将失去本机被控能力。使用旧签名的 Android 8 安装可能无法跨渠道升级。
+
 **iOS / iPadOS 控制端**
 ```bash
 ./scripts/build-ios.sh
 # 产物：./build/OpenUUMobile-iOS.app 与 ./build/OpenUUMobile-Sim.app
 # 传入 --sim-only 只构建模拟器包
 ```
+
+**iOS、iPadOS 和 Mac Catalyst 的 App Store 归档**
+
+在安装了 Xcode 的 Apple Silicon Mac 上，准备好团队开发签名和两个平台共用的已注册 Bundle ID。先安装 iOS 的 Rust 目标，脚本会补齐两种 Mac Catalyst 架构。
+
+```bash
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+APPLE_TEAM_ID=YOUR_TEAM_ID APPLE_BUNDLE_ID=com.example.openuu ./scripts/build-ios.sh --store-archives
+```
+
+两个官方商店版本共用 `ren.1kb.openuu`。自行分发时，请将 `APPLE_BUNDLE_ID` 设为自己注册的标识。命令会在 `build/store-*` 下生成两份已签名的归档，供 Xcode Organizer 分发，不会自动上传。两端均为控制端，由商店管理更新。Mac Catalyst 沙盒版支持 macOS 14 及以上的 Apple Silicon 和 Intel 电脑。如需在 Mac 上开启被控，请用 `./scripts/build-macos.sh` 构建原生桌面版。
 
 **网页客户端（WASM 内核）**
 ```bash

@@ -563,10 +563,17 @@ final class DockProxyRunner: NSObject, NSApplicationDelegate {
     private var currentQualityMode: StreamQualityMode = .auto
     private var remoteHostOS: String = ""
     private var currentHostScreenPower = HostScreenPowerSnapshot()
+    private var currentHostLockState = HostLockStateSnapshot()
+    private var currentHostDisplays: [HostDisplayOptionSnapshot] = []
+    private var currentSelectedDisplayWindowID: UInt32 = MultiWindowCaptureManager.fullDesktopWindowID
+    private var currentLink: SessionLink?
     private var isTerminatingProgrammatically = false
     private var parentWatchTimer: Timer?
+    private static let lockPlaceholderWindowID: UInt32 = 0
     private var hasLaunched = false
     private var hasEverHostedNormalWindow = false
+    private var awaitingWindowOpen = true
+    private var placeholderCleanupTask: Task<Void, Never>?
     private var visibleDecodeActivity: NSObjectProtocol?
 
     init(
@@ -664,6 +671,10 @@ final class DockProxyRunner: NSObject, NSApplicationDelegate {
                     guard let self else { return }
                     if self.locallyClosedWindows.contains(winID) {
                         return
+                    }
+                    if winID != Self.lockPlaceholderWindowID {
+                        self.dismissLockPlaceholder()
+                        self.awaitingWindowOpen = false
                     }
                     let ctrl = self.ensureProxyWindow(for: winID)
                     ctrl.syncRemoteFrameSize(windowID: winID, width: w, height: h)
@@ -814,6 +825,8 @@ final class DockProxyRunner: NSObject, NSApplicationDelegate {
             if msg.stringValue == "clear_suppressed" {
                 locallyClosedWindows.removeAll()
                 fastVideoRouter.unsuppressAll()
+                awaitingWindowOpen = true
+                materializeLockedWindowIfNeeded()
             }
 
         case .windowTopologyItem:
@@ -823,6 +836,8 @@ final class DockProxyRunner: NSObject, NSApplicationDelegate {
                 ctrl.hasKnownTopologySpec = true
                 applyWindowSpec(spec, to: ctrl)
                 ctrl.completeDeferredAutoSizeIfNeeded()
+            } else if spec.kind == 0 && !locallyClosedWindows.contains(spec.windowID) && isHostLockOverlayActive {
+                materializeLockedWindowIfNeeded()
             }
 
         case .closeWindow:
@@ -837,6 +852,10 @@ final class DockProxyRunner: NSObject, NSApplicationDelegate {
         case .focusWindows:
             locallyClosedWindows.removeAll()
             fastVideoRouter.unsuppressAll()
+            if !proxyWindows.keys.contains(where: { $0 != Self.lockPlaceholderWindowID }) {
+                awaitingWindowOpen = true
+                materializeLockedWindowIfNeeded()
+            }
             focusHostedWindows(preferredWindowID: msg.windowID, fromPID: msg.targetPID)
 
         case .cursorUpdate:
@@ -888,6 +907,46 @@ final class DockProxyRunner: NSObject, NSApplicationDelegate {
                 currentHostScreenPower = snap
                 for ctrl in proxyWindows.values {
                     ctrl.setHostScreenPower(snap)
+                }
+            }
+
+        case .setHostDisplays:
+            let displays = msg.hostDisplays ?? []
+            let selID = msg.selectedDisplayWindowID ?? MultiWindowCaptureManager.fullDesktopWindowID
+            currentHostDisplays = displays
+            currentSelectedDisplayWindowID = selID
+            for ctrl in proxyWindows.values {
+                ctrl.setHostDisplays(displays, selectedWindowID: selID)
+            }
+
+        case .setHostLockState:
+            if let snap = msg.hostLockState {
+                currentHostLockState = snap
+                for ctrl in proxyWindows.values {
+                    ctrl.setHostLockState(snap)
+                }
+                if isHostLockOverlayActive {
+                    placeholderCleanupTask?.cancel()
+                    placeholderCleanupTask = nil
+                    materializeLockedWindowIfNeeded()
+                } else if snap.phase == 1 && proxyWindows[Self.lockPlaceholderWindowID] != nil {
+                    placeholderCleanupTask?.cancel()
+                    placeholderCleanupTask = Task { @MainActor [weak self] in
+                        try? await Task.sleep(nanoseconds: 3_000_000_000)
+                        guard let self, !Task.isCancelled else { return }
+                        if !self.isHostLockOverlayActive {
+                            self.dismissLockPlaceholder()
+                        }
+                    }
+                }
+            }
+
+        case .setLinkMode:
+            if let raw = msg.stringValue, let tier = StreamNetworkTier(rawValue: raw) {
+                let link = SessionLink(tier: tier, transport: msg.linkTransport, rtt: msg.uint32Value ?? 0)
+                currentLink = link
+                for ctrl in proxyWindows.values {
+                    ctrl.setLink(link)
                 }
             }
 
@@ -987,6 +1046,47 @@ final class DockProxyRunner: NSObject, NSApplicationDelegate {
 
     // MARK: - Hosted Window Management
 
+    private var isHostLockOverlayActive: Bool {
+        currentHostLockState.phase == 2 || currentHostLockState.phase == 3 || currentHostLockState.phase == 4
+    }
+
+    private func dismissLockPlaceholder() {
+        placeholderCleanupTask?.cancel()
+        placeholderCleanupTask = nil
+        if let placeholder = proxyWindows.removeValue(forKey: Self.lockPlaceholderWindowID) {
+            placeholder.closeProgrammatically()
+        }
+    }
+
+    /// While the remote host is locked / unlocking / unlock-failed, ScreenCaptureKit may not emit
+    /// video frames until unlock finishes. Materialize the proxy window immediately (from known
+    /// window topology if available, or a temporary lock placeholder) so the user sees the full-window
+    /// blur lock overlay right away instead of nothing happening after clicking "Open".
+    private func materializeLockedWindowIfNeeded() {
+        guard isHostLockOverlayActive else { return }
+        let hasRealNormalWindow = proxyWindows.contains {
+            $0.key != Self.lockPlaceholderWindowID && !$0.value.isFloatingPopover
+        }
+        if hasRealNormalWindow {
+            dismissLockPlaceholder()
+            return
+        }
+        if let spec = knownWindows.values.first(where: { $0.kind == 0 && !locallyClosedWindows.contains($0.windowID) }) {
+            dismissLockPlaceholder()
+            awaitingWindowOpen = false
+            let ctrl = ensureProxyWindow(for: spec.windowID)
+            ctrl.hasKnownTopologySpec = true
+            let pxW = UInt16(clamping: max(640, Int(spec.width) * 2))
+            let pxH = UInt16(clamping: max(480, Int(spec.height) * 2))
+            ctrl.syncRemoteFrameSize(windowID: spec.windowID, width: pxW, height: pxH)
+            return
+        }
+        guard awaitingWindowOpen, proxyWindows[Self.lockPlaceholderWindowID] == nil else { return }
+        let ctrl = ensureProxyWindow(for: Self.lockPlaceholderWindowID)
+        ctrl.hasKnownTopologySpec = true
+        ctrl.syncRemoteFrameSize(windowID: Self.lockPlaceholderWindowID, width: 1920, height: 1200)
+    }
+
     private func ensureProxyWindow(for windowID: UInt32) -> ProxyWindowController {
         if let existing = proxyWindows[windowID] {
             return existing
@@ -1033,11 +1133,24 @@ final class DockProxyRunner: NSObject, NSApplicationDelegate {
         controller.setQualityMode(currentQualityMode)
         controller.setRemoteHostOS(remoteHostOS)
         controller.setHostScreenPower(currentHostScreenPower)
+        controller.setHostLockState(currentHostLockState)
+        controller.setHostDisplays(currentHostDisplays, selectedWindowID: currentSelectedDisplayWindowID)
+        controller.setLink(currentLink)
+        controller.onSelectHostDisplay = { [weak self] displayWinID in
+            self?.currentSelectedDisplayWindowID = displayWinID
+            for ctrl in self?.proxyWindows.values ?? [:].values {
+                ctrl.setHostDisplays(self?.currentHostDisplays ?? [], selectedWindowID: displayWinID)
+            }
+            self?.ipcClient.sendControl(ProxyToParentControl(kind: .selectHostDisplay, windowID: displayWinID))
+        }
         controller.onToggleAudioMute = { [weak self] in
             self?.ipcClient.sendControl(ProxyToParentControl(kind: .toggleAudioMute))
         }
         controller.onSelectQualityMode = { [weak self] mode in
             self?.ipcClient.sendControl(ProxyToParentControl(kind: .setQualityMode, qualityMode: mode.rawValue))
+        }
+        controller.onRequestHostUnlock = { [weak self] in
+            self?.ipcClient.sendControl(ProxyToParentControl(kind: .requestHostUnlock))
         }
         controller.onRequestHostScreenOff = { [weak self] screenOff in
             self?.ipcClient.sendControl(ProxyToParentControl(kind: .setHostScreenOff, boolValue: screenOff))
@@ -1058,18 +1171,27 @@ final class DockProxyRunner: NSObject, NSApplicationDelegate {
         }
         controller.onFirstNormalWindowShown = { [weak self] winID in
             guard let self else { return }
-            self.hasEverHostedNormalWindow = true
             self.reconcileAppNapActivity()
             self.activateCurrentProcessCooperatively(fromPID: nil)
             if let win = self.proxyWindows[winID]?.window {
                 win.makeKeyAndOrderFront(nil)
             }
+            guard winID != Self.lockPlaceholderWindowID else { return }
+            self.hasEverHostedNormalWindow = true
             self.ipcClient.sendControl(
                 ProxyToParentControl(kind: .firstWindowShown, windowID: winID)
             )
         }
         controller.onWindowClosedByUser = { [weak self] closedID in
             guard let self else { return }
+            if closedID == Self.lockPlaceholderWindowID {
+                self.awaitingWindowOpen = false
+                self.placeholderCleanupTask?.cancel()
+                self.placeholderCleanupTask = nil
+                self.proxyWindows.removeValue(forKey: closedID)
+                self.reconcileAppNapActivity()
+                return
+            }
             self.locallyClosedWindows.insert(closedID)
             self.proxyWindows.removeValue(forKey: closedID)
             self.fastVideoRouter.suppress(windowID: closedID)

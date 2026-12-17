@@ -270,9 +270,12 @@ fn has_hevc_encoder() -> bool {
         .any(|&name| gst::ElementFactory::find(name).is_some())
 }
 
-fn build_encoder_stage(codec: u8, bitrate_kbps: u32, fps: u32) -> Result<(u8, String), String> {
+fn build_encoder_stage(codec: u8, bitrate_kbps: u32, _fps: u32) -> Result<(u8, String), String> {
     let _ = gst::init();
-    let gop = (fps * 2).max(30);
+    // Use ultra-long GOPs within each GStreamer plugin's valid ParamSpec range so encoders never
+    // blow bitrate every 2 seconds on periodic IDRs; keyframes are triggered on demand via UpstreamForceKeyUnit.
+    const VA_MAX_GOP: u32 = 1024; // GstVa key-int-max ParamSpec ceiling
+    const SW_MAX_GOP: u32 = 36_000;
     let bps = bitrate_kbps * 1000;
 
     if codec == VIDEO_CODEC_HEVC {
@@ -280,7 +283,7 @@ fn build_encoder_stage(codec: u8, bitrate_kbps: u32, fps: u32) -> Result<(u8, St
             return Ok((
                 VIDEO_CODEC_HEVC,
                 format!(
-                    "vah265lpenc name=codec bitrate={bitrate_kbps} key-int-max={gop} target-usage=7 ! \
+                    "vah265lpenc name=codec bitrate={bitrate_kbps} key-int-max={VA_MAX_GOP} target-usage=7 ! \
                      h265parse config-interval=-1 ! video/x-h265,stream-format=byte-stream,alignment=au"
                 ),
             ));
@@ -289,7 +292,7 @@ fn build_encoder_stage(codec: u8, bitrate_kbps: u32, fps: u32) -> Result<(u8, St
             return Ok((
                 VIDEO_CODEC_HEVC,
                 format!(
-                    "vah265enc name=codec bitrate={bitrate_kbps} key-int-max={gop} target-usage=7 ! \
+                    "vah265enc name=codec bitrate={bitrate_kbps} key-int-max={VA_MAX_GOP} target-usage=7 ! \
                      h265parse config-interval=-1 ! video/x-h265,stream-format=byte-stream,alignment=au"
                 ),
             ));
@@ -298,7 +301,7 @@ fn build_encoder_stage(codec: u8, bitrate_kbps: u32, fps: u32) -> Result<(u8, St
             return Ok((
                 VIDEO_CODEC_HEVC,
                 format!(
-                    "nvh265enc name=codec bitrate={bitrate_kbps} gop-size={gop} preset=low-latency-hq zerolatency=true ! \
+                    "nvh265enc name=codec bitrate={bitrate_kbps} gop-size=-1 preset=low-latency-hq zerolatency=true ! \
                      h265parse config-interval=-1 ! video/x-h265,stream-format=byte-stream,alignment=au"
                 ),
             ));
@@ -310,7 +313,7 @@ fn build_encoder_stage(codec: u8, bitrate_kbps: u32, fps: u32) -> Result<(u8, St
         return Ok((
             VIDEO_CODEC_H264,
             format!(
-                "vah264lpenc name=codec bitrate={bitrate_kbps} key-int-max={gop} target-usage=7 ! \
+                "vah264lpenc name=codec bitrate={bitrate_kbps} key-int-max={VA_MAX_GOP} target-usage=7 ! \
                  h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au"
             ),
         ));
@@ -319,7 +322,7 @@ fn build_encoder_stage(codec: u8, bitrate_kbps: u32, fps: u32) -> Result<(u8, St
         return Ok((
             VIDEO_CODEC_H264,
             format!(
-                "vah264enc name=codec bitrate={bitrate_kbps} key-int-max={gop} target-usage=7 ! \
+                "vah264enc name=codec bitrate={bitrate_kbps} key-int-max={VA_MAX_GOP} target-usage=7 ! \
                  h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au"
             ),
         ));
@@ -328,7 +331,7 @@ fn build_encoder_stage(codec: u8, bitrate_kbps: u32, fps: u32) -> Result<(u8, St
         return Ok((
             VIDEO_CODEC_H264,
             format!(
-                "nvh264enc name=codec bitrate={bitrate_kbps} gop-size={gop} preset=low-latency-hq zerolatency=true ! \
+                "nvh264enc name=codec bitrate={bitrate_kbps} gop-size=-1 preset=low-latency-hq zerolatency=true ! \
                  h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au"
             ),
         ));
@@ -337,7 +340,7 @@ fn build_encoder_stage(codec: u8, bitrate_kbps: u32, fps: u32) -> Result<(u8, St
         return Ok((
             VIDEO_CODEC_H264,
             format!(
-                "openh264enc name=codec bitrate={bps} gop-size={gop} complexity=low rate-control=bitrate usage-type=screen ! \
+                "openh264enc name=codec bitrate={bps} gop-size={SW_MAX_GOP} complexity=low rate-control=bitrate usage-type=screen ! \
                  video/x-h264,profile=constrained-baseline ! \
                  h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au"
             ),
@@ -347,7 +350,7 @@ fn build_encoder_stage(codec: u8, bitrate_kbps: u32, fps: u32) -> Result<(u8, St
         return Ok((
             VIDEO_CODEC_H264,
             format!(
-                "x264enc name=codec bitrate={bitrate_kbps} key-int-max={gop} tune=zerolatency speed-preset=ultrafast bframes=0 threads=4 ! \
+                "x264enc name=codec bitrate={bitrate_kbps} key-int-max={SW_MAX_GOP} tune=zerolatency speed-preset=ultrafast bframes=0 threads=4 ! \
                  video/x-h264,profile=constrained-baseline ! \
                  h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au"
             ),
@@ -401,6 +404,12 @@ fn now_us() -> u64 {
         .unwrap_or(0)
 }
 
+/// Multi-pass static-frame residual refinement parameters (200 ms idle -> up to 8 passes -> stop < 512 B).
+const REFINE_MAX_PASSES: u8 = 8;
+const REFINE_INITIAL_DELAY_MS: u64 = 200;
+const REFINE_STEP_MS: u64 = 45;
+const REFINE_DONE_BYTES: usize = 512;
+
 /// Raw BGRx frame encoder used by X11 full-screen and `XComposite` single-window capture.
 pub struct BgraVideoEncoder {
     pipeline: gst::Pipeline,
@@ -410,6 +419,10 @@ pub struct BgraVideoEncoder {
     start_instant: Instant,
     last_hash: u64,
     frames_pushed: u64,
+    refine_passes_left: u8,
+    last_change_at: Instant,
+    last_refine_at: Instant,
+    last_encoded_bytes: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl BgraVideoEncoder {
@@ -456,6 +469,8 @@ impl BgraVideoEncoder {
 
         let rep_w = params.reported_w;
         let rep_h = params.reported_h;
+        let last_encoded_bytes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let last_encoded_bytes_cb = Arc::clone(&last_encoded_bytes);
 
         appsink.set_callbacks(
             gst_app::AppSinkCallbacks::builder()
@@ -466,6 +481,7 @@ impl BgraVideoEncoder {
                     let map = buffer.map_readable().map_err(|_| gst::FlowError::Error)?;
                     let data = map.as_slice();
                     if !data.is_empty() {
+                        last_encoded_bytes_cb.store(data.len(), std::sync::atomic::Ordering::Relaxed);
                         let kf = !is_delta || is_annexb_keyframe(actual_codec, data);
                         let flags = if kf { VIDEO_FLAG_KEYFRAME } else { 0 };
                         on_encoded(actual_codec, flags, window_id, now_us(), rep_w, rep_h, data);
@@ -479,14 +495,19 @@ impl BgraVideoEncoder {
             .set_state(gst::State::Playing)
             .map_err(|e| format!("failed to start encoder pipeline: {e}"))?;
 
+        let now = Instant::now();
         Ok(Self {
             pipeline,
             appsrc,
             params,
             actual_codec,
-            start_instant: Instant::now(),
+            start_instant: now,
             last_hash: 0,
             frames_pushed: 0,
+            refine_passes_left: 0,
+            last_change_at: now,
+            last_refine_at: now,
+            last_encoded_bytes,
         })
     }
 
@@ -524,13 +545,43 @@ impl BgraVideoEncoder {
     }
 
     /// Pushes a BGRx frame (`src_w * src_h * 4` bytes). Automatically skips identical idle frames
-    /// unless `force_push` is true (e.g. keyframe requested or initial startup frames).
+    /// unless `force_push` is true (e.g. keyframe requested or initial startup frames), while
+    /// running multi-pass residual refinement after 200 ms of stillness (up to 8 passes, stopping
+    /// early once encoded residual drops below 512 bytes).
     pub fn push_bgrx_frame(&mut self, bgrx: &[u8], force_push: bool) -> Result<bool, String> {
+        let now = Instant::now();
         let hash = fast_sample_hash(bgrx);
-        if !force_push && self.frames_pushed > 3 && hash == self.last_hash {
-            return Ok(false);
+        let unchanged = !force_push && self.frames_pushed > 3 && hash == self.last_hash;
+        if unchanged {
+            if self.refine_passes_left == 0 {
+                return Ok(false);
+            }
+            let is_first = self.refine_passes_left == REFINE_MAX_PASSES;
+            let ready = if is_first {
+                now.saturating_duration_since(self.last_change_at).as_millis() as u64
+                    >= REFINE_INITIAL_DELAY_MS
+            } else {
+                let last_bytes = self
+                    .last_encoded_bytes
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                if last_bytes > 0 && last_bytes < REFINE_DONE_BYTES {
+                    self.refine_passes_left = 0;
+                    return Ok(false);
+                }
+                now.saturating_duration_since(self.last_refine_at).as_millis() as u64
+                    >= REFINE_STEP_MS
+            };
+            if !ready {
+                return Ok(false);
+            }
+            self.refine_passes_left -= 1;
+            self.last_refine_at = now;
+        } else {
+            self.last_hash = hash;
+            self.refine_passes_left = REFINE_MAX_PASSES;
+            self.last_change_at = now;
+            self.last_refine_at = now;
         }
-        self.last_hash = hash;
 
         if force_push {
             self.request_keyframe();
@@ -740,7 +791,7 @@ mod tests {
         use crate::models::RelayBudget;
         let q = ClientStreamQualityConfig::preset(LOCKED_ORIGINAL);
         assert_eq!((q.max_long_edge, q.max_fps, q.max_bitrate_kbps), (2560, 60, 8500));
-        let budget = RelayBudget { max_long_edge: 480, max_fps: 6, max_bitrate_kbps: 100 };
+        let budget = RelayBudget { max_long_edge: 480, max_fps: 6, max_bitrate_kbps: 100, cc: false };
         let constrained = budget.limit(q);
         for tier in [StreamNetworkTier::WanRelay, StreamNetworkTier::WanDirect] {
             for dynamic in [false, true] {
@@ -826,6 +877,7 @@ mod tests {
                 max_long_edge: 480,
                 max_fps: 6,
                 max_bitrate_kbps: 100,
+                cc: false,
             }.limit(ClientStreamQualityConfig::preset(LOCKED_ORIGINAL)),
         );
         assert_eq!((locked.enc_w, locked.enc_h, locked.fps), (640, 360, 5));

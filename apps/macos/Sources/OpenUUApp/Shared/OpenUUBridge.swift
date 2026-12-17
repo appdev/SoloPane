@@ -23,8 +23,9 @@ struct WanConfigModel: Codable, Equatable, Sendable {
     var relay_auth_token: String?
     var enable_public_fallback: Bool
     var allow_insecure_tls: Bool
-    // Older core snapshots omit this opt-in.
+    // Older core snapshots omit these opt-ins.
     var allow_direct_interface: Bool?
+    var allow_cross_subnet_lan: Bool?
 }
 
 struct TrustedPeerModel: Codable, Identifiable, Hashable, Sendable {
@@ -190,7 +191,7 @@ struct RemoteAppSummary: Codable, Identifiable, Hashable, Sendable {
     let name: String
     let pid: UInt32
     let window_count: UInt32
-    let icon_png_b64: String?
+    var icon_png_b64: String?
     var is_installed_only: Bool = false
     var mru_rank: UInt32 = 0
     var windows: [RemoteAppWindowBrief] = []
@@ -296,6 +297,8 @@ struct ControlEventMessage: Codable, Sendable {
     let allowed_by_host: Bool?
     let screen_off_active: Bool?
     let status_hint: String?
+    let phase: Int32?
+    let auto_unlock_available: Bool?
     let include_installed: Bool?
     let enabled: Bool?
     let canvas_width_pt: Float?
@@ -320,6 +323,7 @@ struct ControlEventMessage: Codable, Sendable {
     let max_long_edge: UInt32?
     let max_fps: UInt32?
     let max_bitrate_kbps: UInt32?
+    let cc: Bool?
     let prefer_hevc: Bool?
     let hevc_unsupported: Bool?
     let windows: [WindowTopologyItem]?
@@ -397,6 +401,10 @@ final class OpenUUBridge: @unchecked Sendable {
 
     func startDiscovery() {
         _ = openuu_start_discovery(runtime)
+    }
+
+    func setBackgroundIdle(_ isIdle: Bool) {
+        _ = openuu_set_background_idle(runtime, isIdle)
     }
 
     func listPeers() -> [DiscoveredPeer] {
@@ -696,6 +704,22 @@ final class OpenUUBridge: @unchecked Sendable {
         }
     }
 
+    func sendClipboardFilesMeta(hash: String, blobID: String, mimeType: String, metaJSON: String) {
+        hash.withCString { hashPtr in
+            blobID.withCString { bidPtr in
+                mimeType.withCString { mimePtr in
+                    metaJSON.withCString { jsonPtr in
+                        _ = openuu_send_clipboard_files_meta(runtime, hashPtr, bidPtr, mimePtr, jsonPtr)
+                    }
+                }
+            }
+        }
+    }
+
+    var peerSupportsLazyClipboardFiles: Bool {
+        openuu_peer_supports_lazy_clipboard_files(runtime)
+    }
+
     func sendNotification(bundleID: String, title: String, subtitle: String, body: String, timestampMS: UInt64 = UInt64(Date().timeIntervalSince1970 * 1000)) {
         bundleID.withCString { bidPtr in
             title.withCString { titlePtr in
@@ -717,7 +741,10 @@ final class OpenUUBridge: @unchecked Sendable {
     }
 
     func sendFileBlob(windowID: UInt32, x: Float, y: Float, fileURL: URL) {
-        let blobID = UUID().uuidString
+        sendFileBlob(windowID: windowID, x: x, y: y, fileURL: fileURL, blobID: UUID().uuidString)
+    }
+
+    func sendFileBlob(windowID: UInt32, x: Float, y: Float, fileURL: URL, blobID: String) {
         let filename = fileURL.lastPathComponent
         let localPath = fileURL.path
         blobID.withCString { blobPtr in
@@ -726,6 +753,12 @@ final class OpenUUBridge: @unchecked Sendable {
                     _ = openuu_send_file_blob(runtime, windowID, x, y, blobPtr, namePtr, pathPtr)
                 }
             }
+        }
+    }
+
+    static func cancelFileBlob(blobID: String) {
+        blobID.withCString { ptr in
+            _ = openuu_cancel_file_blob(ptr)
         }
     }
 
@@ -788,6 +821,20 @@ final class OpenUUBridge: @unchecked Sendable {
                 ptr
             )
         }
+    }
+
+    func sendHostLockState(phase: UInt32, autoUnlockAvailable: Bool, statusHint: String = "") {
+        statusHint.withCString { ptr in
+            _ = openuu_send_host_lock_state(runtime, phase, autoUnlockAvailable, ptr)
+        }
+    }
+
+    func sendHostUnlockRequest() {
+        _ = openuu_send_host_unlock_req(runtime)
+    }
+
+    func getHostActivePeerTrusted() -> Int32 {
+        return openuu_host_active_peer_trusted(runtime)
     }
 
     static func cancelIncomingBlob(blobID: String) {

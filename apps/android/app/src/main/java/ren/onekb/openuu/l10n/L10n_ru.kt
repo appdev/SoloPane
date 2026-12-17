@@ -638,4 +638,7 @@ internal val l10nStrings_ru: Map<String, String> = buildMap(520) {
     put("core.tpl.update_list_req_fail", "Ошибка запроса списка обновлений: %s")
     put("core.tpl.update_list_parse_fail", "Ошибка разбора списка версий: %s")
     put("core.tpl.http_client_init_fail", "Ошибка инициализации HTTP-клиента: %s")
+    put("display.primary", "Основной")
+    put("display.secondary", "Дополнительный")
+    put("display.switch_title", "Переключить дисплей")
 }

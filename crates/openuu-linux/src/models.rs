@@ -84,6 +84,8 @@ pub struct RelayBudget {
     pub max_long_edge: u32,
     pub max_fps: u32,
     pub max_bitrate_kbps: u32,
+    #[serde(default)]
+    pub cc: bool,
 }
 
 impl RelayBudget {
@@ -94,10 +96,12 @@ impl RelayBudget {
                 (a, b) => a.min(b),
             }
         }
-        if q.mode != LOCKED_ORIGINAL {
-            q.max_long_edge = cap(q.max_long_edge, self.max_long_edge);
+        if !self.cc {
+            if q.mode != LOCKED_ORIGINAL {
+                q.max_long_edge = cap(q.max_long_edge, self.max_long_edge);
+            }
+            q.max_fps = cap(q.max_fps, self.max_fps);
         }
-        q.max_fps = cap(q.max_fps, self.max_fps);
         q.max_bitrate_kbps = cap(q.max_bitrate_kbps, self.max_bitrate_kbps);
         q
     }
@@ -115,6 +119,10 @@ pub struct WanConfigModel {
     pub enable_public_fallback: bool,
     #[serde(default)]
     pub allow_insecure_tls: bool,
+    #[serde(default)]
+    pub allow_direct_interface: bool,
+    #[serde(default)]
+    pub allow_cross_subnet_lan: bool,
 }
 
 fn default_coord_url() -> String {
@@ -138,6 +146,8 @@ impl Default for WanConfigModel {
             relay_auth_token: default_relay_token(),
             enable_public_fallback: true,
             allow_insecure_tls: false,
+            allow_direct_interface: false,
+            allow_cross_subnet_lan: false,
         }
     }
 }
@@ -524,6 +534,15 @@ pub enum ControlEvent {
         #[serde(default)]
         status_hint: String,
     },
+    HostLockState {
+        #[serde(default)]
+        phase: i32,
+        #[serde(default)]
+        auto_unlock_available: bool,
+        #[serde(default)]
+        status_hint: String,
+    },
+    HostUnlockReq {},
     #[serde(other)]
     Unknown,
 }
@@ -627,6 +646,21 @@ impl KeyboardInputMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoUnlockMethod {
+    #[default]
+    Logind,
+    KeyInject,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HostLockStateSnapshot {
+    pub phase: i32,
+    pub auto_unlock_available: bool,
+    pub status_hint: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LinuxPrefs {
     #[serde(default)]
@@ -649,6 +683,14 @@ pub struct LinuxPrefs {
     pub keyboard_mode: KeyboardInputMode,
     #[serde(default = "default_true")]
     pub clipboard_sync: bool,
+    #[serde(default)]
+    pub lock_screen_on_disconnect: bool,
+    #[serde(default)]
+    pub auto_unlock_enabled: bool,
+    #[serde(default)]
+    pub auto_unlock_method: AutoUnlockMethod,
+    #[serde(default = "default_true")]
+    pub relock_after_auto_unlock: bool,
     #[serde(default)]
     pub quality_mode: u32,
     #[serde(default)]
@@ -675,6 +717,10 @@ impl Default for LinuxPrefs {
             map_ctrl_to_mac_cmd: true,
             keyboard_mode: KeyboardInputMode::SmartIme,
             clipboard_sync: true,
+            lock_screen_on_disconnect: false,
+            auto_unlock_enabled: false,
+            auto_unlock_method: AutoUnlockMethod::Logind,
+            relock_after_auto_unlock: true,
             quality_mode: 0,
             update_channel: "stable".to_string(),
         }

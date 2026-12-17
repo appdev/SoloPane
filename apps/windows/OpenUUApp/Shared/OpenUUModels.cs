@@ -163,6 +163,9 @@ public sealed class WanConfigModel : IEquatable<WanConfigModel>
     [JsonPropertyName("allow_direct_interface")]
     public bool AllowDirectInterface { get; set; } = true;
 
+    [JsonPropertyName("allow_cross_subnet_lan")]
+    public bool AllowCrossSubnetLan { get; set; }
+
     internal bool HasSameServerSettings(WanConfigModel? other)
     {
         if (other is null) return false;
@@ -174,11 +177,14 @@ public sealed class WanConfigModel : IEquatable<WanConfigModel>
     }
 
     public bool Equals(WanConfigModel? other) =>
-        other != null && HasSameServerSettings(other) && AllowDirectInterface == other.AllowDirectInterface;
+        other != null &&
+        HasSameServerSettings(other) &&
+        AllowDirectInterface == other.AllowDirectInterface &&
+        AllowCrossSubnetLan == other.AllowCrossSubnetLan;
 
     public override bool Equals(object? obj) => Equals(obj as WanConfigModel);
     public override int GetHashCode() =>
-        HashCode.Combine(CoordUrl, RelayUrl, RelayAuthToken ?? "", EnablePublicFallback, AllowInsecureTls, AllowDirectInterface);
+        HashCode.Combine(CoordUrl, RelayUrl, RelayAuthToken ?? "", EnablePublicFallback, AllowInsecureTls, AllowDirectInterface, AllowCrossSubnetLan);
 }
 
 public sealed class TrustedPeerModel
@@ -285,6 +291,21 @@ public sealed record HostScreenPowerSnapshot(
     bool AllowedByHost = false,
     bool PhysicalLan = false,
     bool ScreenOffActive = false,
+    string StatusHint = ""
+);
+
+public enum HostLockPhase : uint
+{
+    Unknown = 0,
+    Unlocked = 1,
+    Locked = 2,
+    Unlocking = 3,
+    Failed = 4,
+}
+
+public sealed record HostLockStateSnapshot(
+    HostLockPhase Phase = HostLockPhase.Unknown,
+    bool AutoUnlockAvailable = false,
     string StatusHint = ""
 );
 
@@ -619,11 +640,20 @@ public sealed class ControlEventMessage
     [JsonPropertyName("max_bitrate_kbps")]
     public uint? MaxBitrateKbps { get; set; }
 
+    [JsonPropertyName("cc")]
+    public bool? Cc { get; set; }
+
     [JsonPropertyName("prefer_hevc")]
     public bool? PreferHevc { get; set; }
 
     [JsonPropertyName("hevc_unsupported")]
     public bool? HevcUnsupported { get; set; }
+
+    [JsonPropertyName("phase")]
+    public int? Phase { get; set; }
+
+    [JsonPropertyName("auto_unlock_available")]
+    public bool? AutoUnlockAvailable { get; set; }
 
     [JsonPropertyName("windows")]
     public List<WindowTopologyItem>? Windows { get; set; }
@@ -641,6 +671,7 @@ public sealed class EncodedVideoPacket
     public ushort Width { get; init; }
     public ushort Height { get; init; }
     public byte[] Data { get; init; } = Array.Empty<byte>();
+    public long ArrivalUnixUs { get; set; }
 }
 
 public sealed class EncodedAudioPacket
@@ -651,6 +682,7 @@ public sealed class EncodedAudioPacket
     public uint SampleRate { get; init; }
     public ulong TimestampUs { get; init; }
     public byte[] Data { get; init; } = Array.Empty<byte>();
+    public long ArrivalUnixUs { get; set; }
 }
 
 public sealed record VideoStreamTelemetry(
@@ -668,7 +700,8 @@ public sealed record VideoStreamTelemetry(
     int LastFrameBytes,
     bool IsLastKeyframe,
     int SkippedBurstFrames,
-    long UpdatedAtTicks
+    long UpdatedAtTicks,
+    bool IsHardwareDecode = false
 );
 
 public sealed class LinkDiagReportModel

@@ -2,8 +2,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-APP_VERSION="$(tr -d '[:space:]' < "$ROOT_DIR/VERSION" 2>/dev/null || echo "0.12.1")"
-APP_BUILD="1201"
+APP_VERSION="$(tr -d '[:space:]' < "$ROOT_DIR/VERSION" 2>/dev/null || echo "0.13.0")"
+APP_BUILD="1300"
 export PATH="$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$HOME/.cargo/bin:$PATH"
 export CLANG_MODULE_CACHE_PATH="${CLANG_MODULE_CACHE_PATH:-/tmp/openuu-clang-cache}"
 
@@ -62,8 +62,10 @@ package_macos_app() {
 
   echo "==> 2/3 Building OpenUUApp (macOS Swift release, arch=${ARCH})..."
   # SwiftPM does not track the contents of an external -l archive.
-  local BIN_PATH
-  BIN_PATH="$(swift build --disable-sandbox --cache-path /tmp/openuu-spm-cache --scratch-path "$SWIFT_SCRATCH" --package-path "$ROOT_DIR/apps/macos" -c release --arch "$ARCH" --show-bin-path)/OpenUUApp"
+  local BIN_DIR
+  BIN_DIR="$(swift build --disable-sandbox --cache-path /tmp/openuu-spm-cache --scratch-path "$SWIFT_SCRATCH" --package-path "$ROOT_DIR/apps/macos" -c release --arch "$ARCH" --show-bin-path)"
+  local BIN_PATH="${BIN_DIR}/OpenUUApp"
+  local HELPER_PATH="${BIN_DIR}/OpenUUUnlockHelper"
   local archive="$ROOT_DIR/target/release/libopenuu_core.a"
   if [ "$MACOS_ARCH" = tsnet ]; then archive="$ROOT_DIR/target/$TRIPLE/release/libopenuu_core.a"; fi
   if [ -f "$BIN_PATH" ] && [ "$archive" -nt "$BIN_PATH" ]; then
@@ -90,6 +92,9 @@ mkdir -p "$APP_DIR/Contents/MacOS" \
   "$APP_DIR/Contents/Resources/pt-BR.lproj" \
   "$APP_DIR/Contents/Resources/ru.lproj"
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/OpenUU"
+if [ -f "$HELPER_PATH" ]; then
+  cp "$HELPER_PATH" "$APP_DIR/Contents/MacOS/OpenUUUnlockHelper"
+fi
 if [ "$MACOS_ARCH" != tsnet ] && [ "${OPENUU_ENABLE_TS_PLUGIN:-0}" = 1 ]; then
   cp "$ROOT_DIR/build/plugins/tailscale-$ARCH-notices.txt" "$APP_DIR/Contents/Resources/Tailscale-Notices.txt"
   cp "$ROOT_DIR/build/plugins/tailscale-$ARCH.json" "$APP_DIR/Contents/Resources/tailscale.json"
@@ -110,6 +115,10 @@ cat > "$APP_DIR/Contents/Resources/zh-Hans.lproj/InfoPlist.strings" << 'EOF'
 "NSLocalNetworkUsageDescription" = "OpenUU 需要在局域网内自动发现并连接你的另一台 Mac。";
 "NSScreenCaptureUsageDescription" = "OpenUU 需要屏幕录制权限以实时捕获你选择的单个应用窗口。";
 "NSAudioCaptureUsageDescription" = "OpenUU 需要系统音频采集权限，以便在远控时将应用声音传到控制端并自动静音被控电脑外放。";
+"NSDesktopFolderUsageDescription" = "OpenUU 需要访问桌面文件夹以完成远程复制粘贴文件。";
+"NSDocumentsFolderUsageDescription" = "OpenUU 需要访问文稿文件夹以完成远程复制粘贴文件。";
+"NSDownloadsFolderUsageDescription" = "OpenUU 需要访问下载文件夹以完成远程复制粘贴文件。";
+"NSRemovableVolumesUsageDescription" = "OpenUU 需要访问可移动宗卷以完成远程复制粘贴文件。";
 EOF
 
 cat > "$APP_DIR/Contents/Resources/zh-Hant.lproj/InfoPlist.strings" << 'EOF'
@@ -118,6 +127,10 @@ cat > "$APP_DIR/Contents/Resources/zh-Hant.lproj/InfoPlist.strings" << 'EOF'
 "NSLocalNetworkUsageDescription" = "OpenUU 需要在區域網路內自動發現並連接你的另一台 Mac。";
 "NSScreenCaptureUsageDescription" = "OpenUU 需要螢幕錄製權限以即時擷取你選擇的單個應用程式視窗。";
 "NSAudioCaptureUsageDescription" = "OpenUU 需要系統音訊擷取權限，以便在遠端控制時將應用程式聲音傳至控制端並自動靜音被控電腦喇叭。";
+"NSDesktopFolderUsageDescription" = "OpenUU 需要存取桌面檔案夾以完成遠端複製貼上檔案。";
+"NSDocumentsFolderUsageDescription" = "OpenUU 需要存取文件檔案夾以完成遠端複製貼上檔案。";
+"NSDownloadsFolderUsageDescription" = "OpenUU 需要存取下載檔案夾以完成遠端複製貼上檔案。";
+"NSRemovableVolumesUsageDescription" = "OpenUU 需要存取卸除式磁碟區以完成遠端複製貼上檔案。";
 EOF
 
 cat > "$APP_DIR/Contents/Resources/en.lproj/InfoPlist.strings" << 'EOF'
@@ -126,6 +139,10 @@ cat > "$APP_DIR/Contents/Resources/en.lproj/InfoPlist.strings" << 'EOF'
 "NSLocalNetworkUsageDescription" = "OpenUU needs local network access to discover and connect to your other Mac.";
 "NSScreenCaptureUsageDescription" = "OpenUU needs Screen Recording permission to stream the application windows you select.";
 "NSAudioCaptureUsageDescription" = "OpenUU needs System Audio Recording permission to stream remote app audio and mute the host speaker while connected.";
+"NSDesktopFolderUsageDescription" = "OpenUU needs access to your Desktop folder to complete remote clipboard file transfers.";
+"NSDocumentsFolderUsageDescription" = "OpenUU needs access to your Documents folder to complete remote clipboard file transfers.";
+"NSDownloadsFolderUsageDescription" = "OpenUU needs access to your Downloads folder to complete remote clipboard file transfers.";
+"NSRemovableVolumesUsageDescription" = "OpenUU needs access to removable volumes to complete remote clipboard file transfers.";
 EOF
 
 cat > "$APP_DIR/Contents/Resources/ja.lproj/InfoPlist.strings" << 'EOF'
@@ -134,6 +151,10 @@ cat > "$APP_DIR/Contents/Resources/ja.lproj/InfoPlist.strings" << 'EOF'
 "NSLocalNetworkUsageDescription" = "OpenUU が同一ネットワーク上の他の Mac を自動検出し接続するために、ローカルネットワークへのアクセスが必要です。";
 "NSScreenCaptureUsageDescription" = "OpenUU が選択した単一アプリウィンドウをリアルタイムにキャプチャするため、画面収録権限が必要です。";
 "NSAudioCaptureUsageDescription" = "リモート操作中にアプリの音声を操作側へ送信し、ホスト側のスピーカーを自動ミュートするため、システムオーディオ録音権限が必要です。";
+"NSDesktopFolderUsageDescription" = "リモートのクリップボードからファイルを貼り付けるため、デスクトップフォルダへのアクセスが必要です。";
+"NSDocumentsFolderUsageDescription" = "リモートのクリップボードからファイルを貼り付けるため、書類フォルダへのアクセスが必要です。";
+"NSDownloadsFolderUsageDescription" = "リモートのクリップボードからファイルを貼り付けるため、ダウンロードフォルダへのアクセスが必要です。";
+"NSRemovableVolumesUsageDescription" = "リモートのクリップボードからファイルを貼り付けるため、リムーバブルボリュームへのアクセスが必要です。";
 EOF
 
 cat > "$APP_DIR/Contents/Resources/ko.lproj/InfoPlist.strings" << 'EOF'
@@ -142,6 +163,10 @@ cat > "$APP_DIR/Contents/Resources/ko.lproj/InfoPlist.strings" << 'EOF'
 "NSLocalNetworkUsageDescription" = "OpenUU가 로컬 네트워크에서 다른 Mac을 자동으로 찾고 연결하려면 로컬 네트워크 접근 권한이 필요합니다.";
 "NSScreenCaptureUsageDescription" = "OpenUU가 선택한 개별 앱 창을 실시간으로 전송하려면 화면 기록 권한이 필요합니다.";
 "NSAudioCaptureUsageDescription" = "원격 제어 중 앱 오디오를 컨트롤러로 전송하고 호스트 스피커를 자동 음소거하려면 시스템 오디오 녹음 권한이 필요합니다.";
+"NSDesktopFolderUsageDescription" = "원격 클립보드 파일 붙여넣기를 완료하려면 데스크탑 폴더 접근 권한이 필요합니다.";
+"NSDocumentsFolderUsageDescription" = "원격 클립보드 파일 붙여넣기를 완료하려면 문서 폴더 접근 권한이 필요합니다.";
+"NSDownloadsFolderUsageDescription" = "원격 클립보드 파일 붙여넣기를 완료하려면 다운로드 폴더 접근 권한이 필요합니다.";
+"NSRemovableVolumesUsageDescription" = "원격 클립보드 파일 붙여넣기를 완료하려면 이동식 볼륨 접근 권한이 필요합니다.";
 EOF
 
 cat > "$APP_DIR/Contents/Resources/de.lproj/InfoPlist.strings" << 'EOF'
@@ -150,6 +175,10 @@ cat > "$APP_DIR/Contents/Resources/de.lproj/InfoPlist.strings" << 'EOF'
 "NSLocalNetworkUsageDescription" = "OpenUU benötigt Zugriff auf das lokale Netzwerk, um deinen anderen Mac zu finden und zu verbinden.";
 "NSScreenCaptureUsageDescription" = "OpenUU benötigt die Berechtigung „Bildschirmaufnahme“, um ausgewählte App-Fenster live zu übertragen.";
 "NSAudioCaptureUsageDescription" = "OpenUU benötigt die Berechtigung „Systemaudioaufnahme“, um App-Audio zu übertragen und den Host-Lautsprecher während der Verbindung stummzuschalten.";
+"NSDesktopFolderUsageDescription" = "OpenUU benötigt Zugriff auf den Schreibtisch-Ordner, um Dateien über die Remote-Zwischenablage einzufügen.";
+"NSDocumentsFolderUsageDescription" = "OpenUU benötigt Zugriff auf den Dokumente-Ordner, um Dateien über die Remote-Zwischenablage einzufügen.";
+"NSDownloadsFolderUsageDescription" = "OpenUU benötigt Zugriff auf den Downloads-Ordner, um Dateien über die Remote-Zwischenablage einzufügen.";
+"NSRemovableVolumesUsageDescription" = "OpenUU benötigt Zugriff auf Wechselmedien, um Dateien über die Remote-Zwischenablage einzufügen.";
 EOF
 
 cat > "$APP_DIR/Contents/Resources/es.lproj/InfoPlist.strings" << 'EOF'
@@ -158,6 +187,10 @@ cat > "$APP_DIR/Contents/Resources/es.lproj/InfoPlist.strings" << 'EOF'
 "NSLocalNetworkUsageDescription" = "OpenUU necesita acceso a la red local para detectar y conectarse a tu otro Mac.";
 "NSScreenCaptureUsageDescription" = "OpenUU necesita permiso de Grabación de pantalla para transmitir las ventanas de aplicaciones que selecciones.";
 "NSAudioCaptureUsageDescription" = "OpenUU necesita permiso de Grabación de audio del sistema para transmitir el sonido remoto y silenciar el altavoz del anfitrión mientras está conectado.";
+"NSDesktopFolderUsageDescription" = "OpenUU necesita acceso a tu carpeta Escritorio para completar la transferencia de archivos del portapapeles remoto.";
+"NSDocumentsFolderUsageDescription" = "OpenUU necesita acceso a tu carpeta Documentos para completar la transferencia de archivos del portapapeles remoto.";
+"NSDownloadsFolderUsageDescription" = "OpenUU necesita acceso a tu carpeta Descargas para completar la transferencia de archivos del portapapeles remoto.";
+"NSRemovableVolumesUsageDescription" = "OpenUU necesita acceso a volúmenes extraíbles para completar la transferencia de archivos del portapapeles remoto.";
 EOF
 
 cat > "$APP_DIR/Contents/Resources/fr.lproj/InfoPlist.strings" << 'EOF'
@@ -166,6 +199,10 @@ cat > "$APP_DIR/Contents/Resources/fr.lproj/InfoPlist.strings" << 'EOF'
 "NSLocalNetworkUsageDescription" = "OpenUU a besoin d'accéder au réseau local pour découvrir et se connecter à votre autre Mac.";
 "NSScreenCaptureUsageDescription" = "OpenUU a besoin de l'autorisation d'enregistrement de l'écran pour diffuser les fenêtres d'applications que vous sélectionnez.";
 "NSAudioCaptureUsageDescription" = "OpenUU a besoin de l'autorisation d'enregistrement audio système pour diffuser le son des applications à distance et couper le haut-parleur de l'hôte pendant la connexion.";
+"NSDesktopFolderUsageDescription" = "OpenUU a besoin d'accéder au dossier Bureau pour terminer le transfert de fichiers du presse-papiers distant.";
+"NSDocumentsFolderUsageDescription" = "OpenUU a besoin d'accéder au dossier Documents pour terminer le transfert de fichiers du presse-papiers distant.";
+"NSDownloadsFolderUsageDescription" = "OpenUU a besoin d'accéder au dossier Téléchargements pour terminer le transfert de fichiers du presse-papiers distant.";
+"NSRemovableVolumesUsageDescription" = "OpenUU a besoin d'accéder aux volumes amovibles pour terminer le transfert de fichiers du presse-papiers distant.";
 EOF
 
 cat > "$APP_DIR/Contents/Resources/pt-BR.lproj/InfoPlist.strings" << 'EOF'
@@ -174,6 +211,10 @@ cat > "$APP_DIR/Contents/Resources/pt-BR.lproj/InfoPlist.strings" << 'EOF'
 "NSLocalNetworkUsageDescription" = "O OpenUU precisa de acesso à rede local para descobrir e conectar-se ao seu outro Mac.";
 "NSScreenCaptureUsageDescription" = "O OpenUU precisa da permissão de Gravação de Tela para transmitir as janelas de aplicativos selecionadas.";
 "NSAudioCaptureUsageDescription" = "O OpenUU precisa da permissão de Gravação de Áudio do Sistema para transmitir o áudio remoto do app e silenciar o alto-falante do host durante a conexão.";
+"NSDesktopFolderUsageDescription" = "O OpenUU precisa de acesso à pasta Mesa para concluir a transferência de arquivos da área de transferência remota.";
+"NSDocumentsFolderUsageDescription" = "O OpenUU precisa de acesso à pasta Documentos para concluir a transferência de arquivos da área de transferência remota.";
+"NSDownloadsFolderUsageDescription" = "O OpenUU precisa de acesso à pasta Transferências para concluir a transferência de arquivos da área de transferência remota.";
+"NSRemovableVolumesUsageDescription" = "O OpenUU precisa de acesso a volumes removíveis para concluir a transferência de arquivos da área de transferência remota.";
 EOF
 
 cat > "$APP_DIR/Contents/Resources/ru.lproj/InfoPlist.strings" << 'EOF'
@@ -182,6 +223,10 @@ cat > "$APP_DIR/Contents/Resources/ru.lproj/InfoPlist.strings" << 'EOF'
 "NSLocalNetworkUsageDescription" = "OpenUU требуется доступ к локальной сети для обнаружения и подключения к другим вашим Mac.";
 "NSScreenCaptureUsageDescription" = "OpenUU требуется разрешение на запись экрана для трансляции выбранных окон приложений.";
 "NSAudioCaptureUsageDescription" = "OpenUU требуется доступ к системному аудио, чтобы передавать звук приложений и отключать динамики хоста во время сеанса.";
+"NSDesktopFolderUsageDescription" = "OpenUU требуется доступ к папке «Рабочий стол» для завершения передачи файлов через удалённый буфер обмена.";
+"NSDocumentsFolderUsageDescription" = "OpenUU требуется доступ к папке «Документы» для завершения передачи файлов через удалённый буфер обмена.";
+"NSDownloadsFolderUsageDescription" = "OpenUU требуется доступ к папке «Загрузки» для завершения передачи файлов через удалённый буфер обмена.";
+"NSRemovableVolumesUsageDescription" = "OpenUU требуется доступ к съёмным томам для завершения передачи файлов через удалённый буфер обмена.";
 EOF
 
 cat > "$APP_DIR/Contents/Info.plist" << EOF
@@ -238,28 +283,74 @@ cat > "$APP_DIR/Contents/Info.plist" << EOF
     <string>OpenUU needs Screen Recording permission to stream the application windows you select.</string>
     <key>NSAudioCaptureUsageDescription</key>
     <string>OpenUU needs System Audio Recording permission to stream remote app audio and mute the host speaker while connected.</string>
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>OpenUU needs access to your Desktop folder to complete remote clipboard file transfers.</string>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>OpenUU needs access to your Documents folder to complete remote clipboard file transfers.</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>OpenUU needs access to your Downloads folder to complete remote clipboard file transfers.</string>
+    <key>NSRemovableVolumesUsageDescription</key>
+    <string>OpenUU needs access to removable volumes to complete remote clipboard file transfers.</string>
 </dict>
 </plist>
 EOF
 
 SIGN_ID="${OPENUU_CODESIGN_IDENTITY:-}"
+SIGN_KEYCHAIN=""
 if [ -z "$SIGN_ID" ]; then
-  IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
-  SIGN_ID="$(printf '%s\n' "$IDENTITIES" | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -n 1)"
-  if [ -z "$SIGN_ID" ]; then
-    SIGN_ID="$(printf '%s\n' "$IDENTITIES" | sed -n 's/.*"\(Apple Development:[^"]*\)".*/\1/p' | head -n 1)"
+  # Unlock optional release/local signer keychains if present on the build machine
+  RELEASE_KC="${HOME}/Library/Keychains/openuu-release.keychain-db"
+  LOCAL_KC="${HOME}/Library/Keychains/openuu-signing.keychain-db"
+  if [ -f "${HOME}/.config/openuu/release-signer.env" ] && [ -f "$RELEASE_KC" ]; then
+    # shellcheck disable=SC1090
+    source "${HOME}/.config/openuu/release-signer.env"
+    security unlock-keychain -p "${RELEASE_SIGNER_KEYCHAIN_PASSWORD:-}" "$RELEASE_KC" 2>/dev/null || true
   fi
-  if [ -z "$SIGN_ID" ] && printf '%s\n' "$IDENTITIES" | grep -q "OpenUU Local Signer"; then
-    SIGN_ID="OpenUU Local Signer"
+  if [ -f "${HOME}/.config/openuu/signer.env" ] && [ -f "$LOCAL_KC" ]; then
+    # shellcheck disable=SC1090
+    source "${HOME}/.config/openuu/signer.env"
+    security unlock-keychain -p "${SIGNER_KEYCHAIN_PASSWORD:-}" "$LOCAL_KC" 2>/dev/null || true
+  fi
+  # Trusted Apple identities (-v) first; self-signed certs require omitting -v because they are not in System Roots.
+  VALID_IDS="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+  ALL_IDS="$(security find-identity -p codesigning 2>/dev/null || true)"
+  SIGN_ID="$(printf '%s\n' "$VALID_IDS" | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -n 1)"
+  if [ -z "$SIGN_ID" ] && [ -f "$RELEASE_KC" ]; then
+    SIGN_ID="$(security find-identity -p codesigning "$RELEASE_KC" 2>/dev/null | awk '/"OpenUU Release Signer"/ { print $2; exit }')"
+    [ -n "$SIGN_ID" ] && SIGN_KEYCHAIN="$RELEASE_KC"
+  fi
+  if [ -z "$SIGN_ID" ]; then
+    SIGN_ID="$(printf '%s\n' "$ALL_IDS" | awk '/"OpenUU Release Signer"/ { print $2; exit }')"
+  fi
+  if [ -z "$SIGN_ID" ]; then
+    SIGN_ID="$(printf '%s\n' "$VALID_IDS" | sed -n 's/.*"\(Apple Development:[^"]*\)".*/\1/p' | head -n 1)"
+  fi
+  if [ -z "$SIGN_ID" ] && [ -f "$LOCAL_KC" ]; then
+    SIGN_ID="$(security find-identity -p codesigning "$LOCAL_KC" 2>/dev/null | awk '/"OpenUU Local Signer"/ { print $2; exit }')"
+    [ -n "$SIGN_ID" ] && SIGN_KEYCHAIN="$LOCAL_KC"
+  fi
+  if [ -z "$SIGN_ID" ]; then
+    SIGN_ID="$(printf '%s\n' "$ALL_IDS" | awk '/"OpenUU Local Signer"/ { print $2; exit }')"
   fi
 fi
 
   if [ -n "$SIGN_ID" ]; then
     echo "==> Signing with persistent certificate: $SIGN_ID"
-    codesign --force --deep --sign "$SIGN_ID" "$APP_DIR"
+    local KC_ARGS=()
+    if [ -n "$SIGN_KEYCHAIN" ]; then
+      KC_ARGS=(--keychain "$SIGN_KEYCHAIN")
+    fi
+    if [ -f "$APP_DIR/Contents/MacOS/OpenUUUnlockHelper" ]; then
+      codesign --force --options runtime --identifier ren.onekb.openuu.unlockd ${KC_ARGS[@]+"${KC_ARGS[@]}"} --sign "$SIGN_ID" "$APP_DIR/Contents/MacOS/OpenUUUnlockHelper"
+    fi
+    # Sign the outer app bundle WITHOUT --deep so the helper's identifier & runtime signature are preserved.
+    codesign --force --options runtime ${KC_ARGS[@]+"${KC_ARGS[@]}"} --sign "$SIGN_ID" "$APP_DIR"
   else
     echo "==> WARNING: No persistent code-signing certificate found; falling back to ad-hoc signing (TCC permissions will reset on rebuild)."
-    codesign --force --deep --sign - "$APP_DIR"
+    if [ -f "$APP_DIR/Contents/MacOS/OpenUUUnlockHelper" ]; then
+      codesign --force --identifier ren.onekb.openuu.unlockd --sign - "$APP_DIR/Contents/MacOS/OpenUUUnlockHelper"
+    fi
+    codesign --force --sign - "$APP_DIR"
   fi
 
   echo "==> Done! Standalone app created at:"

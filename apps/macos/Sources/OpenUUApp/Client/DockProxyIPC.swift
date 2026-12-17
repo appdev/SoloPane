@@ -89,6 +89,25 @@ struct HostScreenPowerSnapshot: Codable, Equatable, Sendable {
     var statusHint: String = ""
 }
 
+struct HostLockStateSnapshot: Codable, Equatable, Sendable {
+    /// 0=unknown, 1=unlocked, 2=locked, 3=unlocking, 4=failed
+    var phase: Int = 0
+    var autoUnlockAvailable: Bool = false
+    var statusHint: String = ""
+
+    var isLockedOrFailing: Bool {
+        phase == 2 || phase == 3 || phase == 4
+    }
+}
+
+struct HostDisplayOptionSnapshot: Codable, Equatable, Sendable, Identifiable {
+    let windowID: UInt32
+    let title: String
+    let locationHint: String
+
+    var id: UInt32 { windowID }
+}
+
 struct ParentToProxyControl: Codable, Sendable {
     enum Kind: String, Codable, Sendable {
         case syncInitialState
@@ -102,6 +121,9 @@ struct ParentToProxyControl: Codable, Sendable {
         case setWanJitterMode
         case setRemoteHostOS
         case setHostScreenPower
+        case setHostLockState
+        case setHostDisplays
+        case setLinkMode
         case setLanguage
         case updateBadge
         case updateIcon
@@ -129,6 +151,10 @@ struct ParentToProxyControl: Codable, Sendable {
     var receivedBytes: UInt64? = nil
     var totalBytes: UInt64? = nil
     var hostScreenPower: HostScreenPowerSnapshot? = nil
+    var hostLockState: HostLockStateSnapshot? = nil
+    var hostDisplays: [HostDisplayOptionSnapshot]? = nil
+    var selectedDisplayWindowID: UInt32? = nil
+    var linkTransport: String? = nil
 }
 
 struct ProxyToParentControl: Codable, Sendable {
@@ -144,6 +170,8 @@ struct ProxyToParentControl: Codable, Sendable {
         case toggleAudioMute
         case setQualityMode
         case setHostScreenOff
+        case requestHostUnlock
+        case selectHostDisplay
         case requestKeyframe
         case windowClosedByUser
         case cancelIncomingBlob

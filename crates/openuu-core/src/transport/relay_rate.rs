@@ -9,6 +9,9 @@ pub struct RelayBudget {
     pub max_long_edge: u32,
     pub max_fps: u32,
     pub max_bitrate_kbps: u32,
+    /// When `true`, this budget is a congestion-control hard constraint (e.g. RTP BWE)
+    /// that hosts must honor regardless of quality mode (adjusting bitrate only).
+    pub cc: bool,
 }
 
 pub const RELAY_POLL_MS: u64 = 125;
@@ -118,6 +121,7 @@ impl VideoHeadroom {
             max_long_edge: edge,
             max_fps: fps,
             max_bitrate_kbps: kbps,
+            cc: false,
         });
     }
 }
@@ -305,6 +309,7 @@ impl OriginalRamp {
                 1500..3500 => 2600,
                 _ => 4900,
             },
+            cc: false,
         })
     }
 }
@@ -1543,6 +1548,7 @@ impl RelayRate {
             max_long_edge,
             max_fps: if retrying { max_fps.min(10) } else { max_fps },
             max_bitrate_kbps: kbps,
+            cc: false,
         }
     }
 }
@@ -1819,6 +1825,7 @@ mod tests {
                 max_long_edge: 1600,
                 max_fps: 28,
                 max_bitrate_kbps: 2700,
+                cc: false,
             }
         );
         for t in (1125..3000).step_by(375) {
@@ -1863,6 +1870,7 @@ mod tests {
                 max_long_edge: 2560,
                 max_fps: 30,
                 max_bitrate_kbps,
+                cc: false,
             };
             for i in 0..=40 {
                 let now = start + Duration::from_millis(i * RELAY_POLL_MS);

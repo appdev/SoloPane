@@ -44,6 +44,9 @@ final class RemotePeerSession: ObservableObject, Identifiable {
     @Published var remoteHostName: String = ""
     @Published var remotePeerOS: String = ""
     @Published var hostScreenPower = HostScreenPowerSnapshot()
+    @Published var hostLockState = HostLockStateSnapshot()
+    @Published var remoteDisplays: [HostDisplayOptionSnapshot] = []
+    @Published var activeDisplayWindowID: UInt32 = MultiWindowCaptureManager.fullDesktopWindowID
     @Published var remoteApps: [RemoteAppSummary] = []
     @Published var openWindowCount: Int = 0
     @Published var qualityMode: StreamQualityMode = .auto
@@ -105,6 +108,10 @@ final class RemotePeerSession: ObservableObject, Identifiable {
     var knownWindows: [UInt32: WindowTopologyItem] = [:]
     var locallyClosedWindows: Set<UInt32> = []
     var compositedIcons: [String: NSImage] = [:]
+    private var iconPeerID = ""
+    private var appIconBytes: [String: Data] = [:]
+    private var iconRefresh: Task<Void, Never>?
+    private var iconSession = UUID()
     var openedBundleIDs: Set<String> = []
     var windowToBundleID: [UInt32: String] = [:]
     var windowToDockKey: [UInt32: String] = [:]
@@ -118,11 +125,17 @@ final class RemotePeerSession: ObservableObject, Identifiable {
     private var nextCascadeSlot: Int = 0
 
     // Callbacks wired by AppState
+    var isFullDesktopOpen: Bool {
+        openedBundleIDs.contains(MultiWindowCaptureManager.fullDesktopBundleID)
+    }
+
     var onStateMutated: (() -> Void)?
     var onConnected: ((_ session: RemotePeerSession, _ remoteName: String, _ remoteDeviceID: String) -> Void)?
+    var onDisconnected: ((_ session: RemotePeerSession) -> Void)?
     var onStatusLog: ((String) -> Void)?
-    var onRemoteClipboard: ((_ hash: String, _ kind: Int32, _ text: String?, _ mime: String?, _ imgB64: String?) -> Void)?
-    var onRemoteClipboardFile: ((URL) -> Void)?
+    var onRemoteClipboard: ((_ session: RemotePeerSession, _ hash: String, _ kind: Int32, _ text: String?, _ blobID: String?, _ mime: String?, _ imgB64: String?) -> Void)?
+    var onRemoteClipboardFile: ((_ url: URL, _ blobID: String?) -> Void)?
+    var onRemoteClipboardFileProgress: ((_ blobID: String, _ filename: String?, _ received: UInt64, _ total: UInt64, _ state: UInt32) -> Void)?
     var onBeforePasteShortcut: (() -> Void)?
     var onPresentNotification: ((_ session: RemotePeerSession, _ bundleID: String, _ appName: String, _ title: String, _ subtitle: String, _ body: String, _ icon: NSImage?) -> Void)?
     var onUpdateDockBadge: ((_ dockKey: String, _ badge: String) -> Void)?
@@ -201,10 +214,11 @@ final class RemotePeerSession: ObservableObject, Identifiable {
                         preferHEVC: self.preferHEVC,
                         hevcUnsupported: false
                     )
-                    self.bridge.requestAppList()
                     let snapshot = self.bridge.getIdentitySnapshot()
                     self.connectedTailIP = snapshot?.active_tail_ip
                     let remoteDevID = snapshot?.active_peer_id ?? ""
+                    self.iconPeerID = remoteDevID
+                    self.bridge.requestAppList()
                     self.onConnected?(self, rawName, remoteDevID)
                     if self.autoOpenFullDesktopOnConnect {
                         self.autoOpenFullDesktopOnConnect = false
@@ -225,6 +239,7 @@ final class RemotePeerSession: ObservableObject, Identifiable {
                     self.cleanupSessionWindows()
                     self.connectingStartedAt = nil
                     self.phase = .idle
+                    self.onDisconnected?(self)
                     self.onStateMutated?()
                 } else if self.phase.isConnecting {
                     self.onStateMutated?()
@@ -240,7 +255,8 @@ final class RemotePeerSession: ObservableObject, Identifiable {
                     let modeRaw = evt.link_mode ?? "lan"
                     let rtt = evt.rtt_ms ?? 0
                     let tier = StreamNetworkTier(rawValue: modeRaw) ?? .lan
-                    let wan = tier != .lan
+                    // Only WAN Relay needs the larger 75 ms jitter buffer; LAN and WAN Direct both use the 20 ms direct lead.
+                    let wan = (tier == .wanRelay)
                     if self.isWanMode != wan {
                         self.isWanMode = wan
                         self.broadcastToSessionProxies(ParentToProxyControl(kind: .setWanJitterMode, boolValue: wan))
@@ -250,7 +266,9 @@ final class RemotePeerSession: ObservableObject, Identifiable {
                         self.remotePeerOS = os
                         self.broadcastToSessionProxies(ParentToProxyControl(kind: .setRemoteHostOS, stringValue: os))
                     }
-                    self.link = SessionLink(tier: tier, transport: evt.link_transport, rtt: rtt)
+                    let newLink = SessionLink(tier: tier, transport: evt.link_transport, rtt: rtt)
+                    self.link = newLink
+                    self.broadcastToSessionProxies(Self.linkControl(newLink))
                     self.onStateMutated?()
                 case "host_screen_power_state":
                     let snap = HostScreenPowerSnapshot(
@@ -262,8 +280,29 @@ final class RemotePeerSession: ObservableObject, Identifiable {
                     )
                     if self.hostScreenPower != snap {
                         self.hostScreenPower = snap
+                        OpenUULogger.shared.info(
+                            "PRIVACY",
+                            "[\(self.alias)] host_screen_power_state supported=\(snap.supported) allowed=\(snap.allowedByHost) active=\(snap.screenOffActive) hint=\(snap.statusHint)"
+                        )
                         self.broadcastToSessionProxies(
                             ParentToProxyControl(kind: .setHostScreenPower, hostScreenPower: snap)
+                        )
+                        self.onStateMutated?()
+                    }
+                case "host_lock_state":
+                    let snap = HostLockStateSnapshot(
+                        phase: Int(evt.phase ?? 0),
+                        autoUnlockAvailable: evt.auto_unlock_available ?? false,
+                        statusHint: evt.status_hint ?? ""
+                    )
+                    if self.hostLockState != snap {
+                        self.hostLockState = snap
+                        OpenUULogger.shared.info(
+                            "UNLOCK",
+                            "[\(self.alias)] host_lock_state phase=\(snap.phase) avail=\(snap.autoUnlockAvailable) hint=\(snap.statusHint)"
+                        )
+                        self.broadcastToSessionProxies(
+                            ParentToProxyControl(kind: .setHostLockState, hostLockState: snap)
                         )
                         self.onStateMutated?()
                     }
@@ -279,18 +318,18 @@ final class RemotePeerSession: ObservableObject, Identifiable {
                     }
                 case "list_apps_resp":
                     if let apps = evt.apps {
+                        self.refreshAppIcons(apps)
                         self.remoteApps = apps
-                        for app in apps {
-                            let rawIcon = IconCompositor.decodeBase64PNG(app.icon_png_b64 ?? "")
-                            self.compositedIcons[app.bundle_id] = IconCompositor.compositeWithOpenUUBadge(rawIcon)
-                        }
+                        self.syncRemoteDisplays(from: apps)
                         self.onStateMutated?()
                     }
                 case "clipboard_sync":
                     self.onRemoteClipboard?(
+                        self,
                         evt.content_hash ?? "",
                         evt.clip_kind ?? 0,
                         evt.text,
+                        evt.blob_id,
                         evt.mime_type,
                         evt.image_b64
                     )
@@ -320,7 +359,9 @@ final class RemotePeerSession: ObservableObject, Identifiable {
                     let received = evt.received_bytes ?? 0
                     let total = evt.total_bytes ?? 0
                     let state = evt.transfer_state ?? 0
-                    if winID == 0xFFFF_FFFE, !blobID.isEmpty,
+                    if winID == 0, !blobID.isEmpty {
+                        self.onRemoteClipboardFileProgress?(blobID, name, received, total, state)
+                    } else if winID == 0xFFFF_FFFE, !blobID.isEmpty,
                        let targetKey = self.activeDragSourceAppKey ?? self.windowToDockKey.values.first {
                         if state == 1 {
                             self.dockProxyManager.ipcServer.sendControl(
@@ -371,7 +412,7 @@ final class RemotePeerSession: ObservableObject, Identifiable {
                                 try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
                             }
                         } else {
-                            self.onRemoteClipboardFile?(url)
+                            self.onRemoteClipboardFile?(url, blobID.isEmpty ? nil : blobID)
                         }
                     }
                 default:
@@ -400,6 +441,16 @@ final class RemotePeerSession: ObservableObject, Identifiable {
 
     // MARK: - Child Proxy IPC Lifecycle & Input Forwarding
 
+    /// 链路信息原样传给代理进程，由代理自己按当前语言拼文案。
+    private static func linkControl(_ link: SessionLink) -> ParentToProxyControl {
+        ParentToProxyControl(
+            kind: .setLinkMode,
+            uint32Value: link.rtt,
+            stringValue: link.tier.rawValue,
+            linkTransport: link.transport
+        )
+    }
+
     func handleProxyConnected(appKey: String) {
         dockProxyManager.ipcServer.sendControl(
             ParentToProxyControl(
@@ -417,12 +468,19 @@ final class RemotePeerSession: ObservableObject, Identifiable {
                 to: appKey
             )
         }
+        if let link {
+            dockProxyManager.ipcServer.sendControl(Self.linkControl(link), to: appKey)
+        }
         if hostScreenPower.supported {
             dockProxyManager.ipcServer.sendControl(
                 ParentToProxyControl(kind: .setHostScreenPower, hostScreenPower: hostScreenPower),
                 to: appKey
             )
         }
+        dockProxyManager.ipcServer.sendControl(
+            ParentToProxyControl(kind: .setHostLockState, hostLockState: hostLockState),
+            to: appKey
+        )
         for (winID, boundKey) in windowToDockKey where boundKey == appKey && !locallyClosedWindows.contains(winID) {
             if let item = knownWindows[winID] {
                 sendTopologySpec(for: item, to: appKey)
@@ -507,8 +565,13 @@ final class RemotePeerSession: ObservableObject, Identifiable {
 
         case .setHostScreenOff:
             if let targetOff = msg.boolValue {
-                bridge.sendHostScreenPowerRequest(screenOff: targetOff)
+                setHostScreenOff(targetOff)
             }
+        case .requestHostUnlock:
+            bridge.sendHostUnlockRequest()
+
+        case .selectHostDisplay:
+            selectFullDesktopDisplay(msg.windowID ?? MultiWindowCaptureManager.fullDesktopWindowID)
 
         case .requestKeyframe:
             if let winID = msg.windowID, winID != 0, !locallyClosedWindows.contains(winID) {
@@ -600,10 +663,7 @@ final class RemotePeerSession: ObservableObject, Identifiable {
             let desktopBid = MultiWindowCaptureManager.fullDesktopBundleID
             let desktopKey = dockKey(for: desktopBid)
             let desktopTitle = remoteApps.first(where: { $0.bundle_id == desktopBid })?.name ?? L10n.f("device.full_desktop_short", alias)
-            let icon = compositedIcons[desktopBid] ?? IconCompositor.compositeWithOpenUUBadge(
-                NSImage(systemSymbolName: "desktopcomputer", accessibilityDescription: L10n.t("device.full_desktop_a11y"))
-            )
-            compositedIcons[desktopBid] = icon
+            let icon = fullDesktopIcon()
             openedBundleIDs.insert(desktopBid)
             windowToBundleID[winID] = desktopBid
             dockProxyManager.ensureDockIcon(for: desktopKey, title: desktopTitle, compositedIcon: icon)
@@ -684,6 +744,7 @@ final class RemotePeerSession: ObservableObject, Identifiable {
     // MARK: - Session Connection & App Launch API
 
     func connect(password: String, autoOpenDesktop: Bool = false) {
+        resetAppIcons()
         autoOpenFullDesktopOnConnect = autoOpenDesktop
         lastConnectUsedEmptyPassword = password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         connectingStartedAt = Date()
@@ -726,6 +787,102 @@ final class RemotePeerSession: ObservableObject, Identifiable {
         bridge.requestAppList()
     }
 
+    private func resetAppIcons() {
+        iconSession = UUID()
+        iconRefresh = nil
+        iconPeerID = ""
+        appIconBytes.removeAll()
+        compositedIcons.removeAll()
+        remoteApps = []
+    }
+
+    private func canCacheIcon(_ bundle: String) -> Bool {
+        !bundle.isEmpty && bundle != MultiWindowCaptureManager.fullDesktopBundleID
+            && !bundle.localizedCaseInsensitiveContains("AppEx")
+    }
+
+    private func setAppIcon(_ image: NSImage, for bundle: String) {
+        let icon = IconCompositor.compositeWithOpenUUBadge(image)
+        compositedIcons[bundle] = icon
+        // A secondary window can own its own proxy even after the primary closes.
+        let primary = primaryWindowByBundleID[bundle].flatMap { knownWindows[$0] }
+        if openedBundleIDs.contains(bundle), (primary?.icon_png_b64 ?? "").isEmpty {
+            dockProxyManager.updateIcon(icon, for: dockKey(for: bundle))
+        }
+        for (window, key) in windowToDockKey where windowToBundleID[window] == bundle {
+            guard key == dockKey(for: "win-\(window)"), let item = knownWindows[window],
+                  item.kind != 2, (item.icon_png_b64 ?? "").isEmpty else { continue }
+            dockProxyManager.updateIcon(icon, for: key)
+        }
+    }
+
+    private func refreshAppIcons(_ apps: [RemoteAppSummary]) {
+        // Compare each batch with the last applied one, including same-size replacements.
+        iconRefresh = Task { [weak self, previous = iconRefresh, session = iconSession] in
+            await previous?.value
+            guard let self, self.iconSession == session else { return }
+            await self.applyAppIcons(apps, session: session)
+        }
+    }
+
+    private func applyAppIcons(_ apps: [RemoteAppSummary], session: UUID) async {
+        if iconPeerID.isEmpty {
+            iconPeerID = bridge.getIdentitySnapshot()?.active_peer_id ?? ""
+        }
+        let peer = iconPeerID
+        var received: [String: Data] = [:]
+        var missing: Set<String> = []
+        var selected: [String: Data] = [:]
+        var placeholders = Set<String>()
+        for app in apps {
+            let bundle = app.bundle_id
+            let persist = !peer.isEmpty && canCacheIcon(bundle)
+            if let text = app.icon_png_b64, !text.isEmpty, let png = Data(base64Encoded: text) {
+                let current = received[bundle] ?? selected[bundle] ?? appIconBytes[bundle]
+                if RemoteIconCache.preferred(png, over: current) == current { continue }
+                if NSImage(data: png) != nil {
+                    if persist {
+                        received[bundle] = png
+                    } else {
+                        selected[bundle] = png
+                    }
+                    continue
+                }
+            }
+            guard appIconBytes[bundle] == nil, received[bundle] == nil, selected[bundle] == nil else { continue }
+            if persist { missing.insert(bundle) }
+            if compositedIcons[bundle] == nil { placeholders.insert(bundle) }
+        }
+        if !received.isEmpty || !missing.isEmpty {
+            let resolved = await RemoteIconCache.shared.refresh(peer: peer, received: received, missing: missing)
+            guard iconSession == session, iconPeerID == peer else { return }
+            selected.merge(resolved) { _, latest in latest }
+            // Early video can install the local desktop symbol while other icons load from disk.
+            let desktop = MultiWindowCaptureManager.fullDesktopBundleID
+            if let png = selected[desktop], RemoteIconCache.preferred(png, over: appIconBytes[desktop]) != png {
+                selected.removeValue(forKey: desktop)
+            }
+        }
+        guard !selected.isEmpty || !placeholders.isEmpty else { return }
+        objectWillChange.send()
+        for (bundle, png) in selected {
+            guard let image = NSImage(data: png) else { continue }
+            appIconBytes[bundle] = png
+            setAppIcon(image, for: bundle)
+        }
+        for bundle in placeholders where compositedIcons[bundle] == nil {
+            compositedIcons[bundle] = IconCompositor.compositeWithOpenUUBadge(nil)
+        }
+        onStateMutated?()
+    }
+
+    private func recordIconUse(_ bundle: String) {
+        guard !iconPeerID.isEmpty, canCacheIcon(bundle) else { return }
+        Task { [peer = iconPeerID, png = appIconBytes[bundle]] in
+            await RemoteIconCache.shared.recordUse(peer: peer, bundle: bundle, png: png)
+        }
+    }
+
     func findRemoteApp(bundleID: String) -> RemoteAppSummary? {
         if let exact = remoteApps.first(where: { $0.bundle_id == bundleID }) {
             return exact
@@ -753,6 +910,7 @@ final class RemotePeerSession: ObservableObject, Identifiable {
     }
 
     func openApp(_ app: RemoteAppSummary, fromNotification: Bool = false) {
+        recordIconUse(app.bundle_id)
         locallyClosedWindows.removeAll()
         openedBundleIDs.insert(app.bundle_id)
         lastOpenedBundleID = app.bundle_id
@@ -776,19 +934,125 @@ final class RemotePeerSession: ObservableObject, Identifiable {
             ),
             to: appKey
         )
+        dockProxyManager.ipcServer.sendControl(
+            ParentToProxyControl(kind: .setHostLockState, hostLockState: hostLockState),
+            to: appKey
+        )
+        let startWindowID: UInt32
+        if app.bundle_id == MultiWindowCaptureManager.fullDesktopBundleID {
+            let preferred = remoteDisplays.count >= 2
+                ? resolvePreferredFullDesktopDisplayWindowID()
+                : loadRememberedDisplayWindowID()
+            activeDisplayWindowID = preferred
+            dockProxyManager.ipcServer.sendControl(
+                ParentToProxyControl(
+                    kind: .setHostDisplays,
+                    hostDisplays: remoteDisplays,
+                    selectedDisplayWindowID: activeDisplayWindowID
+                ),
+                to: appKey
+            )
+            startWindowID = preferred
+        } else {
+            startWindowID = 0
+        }
         dockProxyManager.activateAndFocus(appKey: appKey, retryUntilFrontmost: true)
-        bridge.startRemoteSession(bundleID: app.bundle_id, windowID: 0)
+        bridge.startRemoteSession(bundleID: app.bundle_id, windowID: startWindowID)
         onStatusLog?(L10n.f("log.session_opening_app", alias, app.name))
+    }
+
+    private var savedDisplayDefaultsKey: String {
+        "openuu.lastDisplay.\(id)"
+    }
+
+    private func loadRememberedDisplayWindowID() -> UInt32 {
+        let raw = UserDefaults.standard.integer(forKey: savedDisplayDefaultsKey)
+        if raw >= Int(MultiWindowCaptureManager.fullDesktopWindowID) &&
+           raw < Int(MultiWindowCaptureManager.fullDesktopWindowID) + MultiWindowCaptureManager.maxFullDesktopDisplays {
+            return UInt32(raw)
+        }
+        return MultiWindowCaptureManager.fullDesktopWindowID
+    }
+
+    private func saveRememberedDisplayWindowID(_ windowID: UInt32) {
+        UserDefaults.standard.set(Int(windowID), forKey: savedDisplayDefaultsKey)
+    }
+
+    private func resolvePreferredFullDesktopDisplayWindowID() -> UInt32 {
+        let remembered = loadRememberedDisplayWindowID()
+        if remoteDisplays.contains(where: { $0.windowID == remembered }) {
+            return remembered
+        }
+        return remoteDisplays.first?.windowID ?? MultiWindowCaptureManager.fullDesktopWindowID
+    }
+
+    private func syncRemoteDisplays(from apps: [RemoteAppSummary]) {
+        let desktopApp = apps.first(where: { $0.bundle_id == MultiWindowCaptureManager.fullDesktopBundleID })
+        let displays: [HostDisplayOptionSnapshot] = (desktopApp?.windows ?? []).map { w in
+            HostDisplayOptionSnapshot(windowID: w.window_id, title: w.title, locationHint: w.location_hint)
+        }
+        remoteDisplays = displays
+        if displays.count >= 2 {
+            if let topoDesk = knownWindows[MultiWindowCaptureManager.fullDesktopWindowID],
+               let matchedByTopo = displays.first(where: { !$0.title.isEmpty && topoDesk.title.contains($0.title) }) {
+                activeDisplayWindowID = matchedByTopo.windowID
+            } else if !displays.contains(where: { $0.windowID == activeDisplayWindowID }) {
+                activeDisplayWindowID = resolvePreferredFullDesktopDisplayWindowID()
+            }
+        } else {
+            activeDisplayWindowID = MultiWindowCaptureManager.fullDesktopWindowID
+        }
+        pushDisplaysToDesktopProxy()
+    }
+
+    private func pushDisplaysToDesktopProxy() {
+        let key = dockKey(for: MultiWindowCaptureManager.fullDesktopBundleID)
+        dockProxyManager.ipcServer.sendControl(
+            ParentToProxyControl(
+                kind: .setHostDisplays,
+                hostDisplays: remoteDisplays,
+                selectedDisplayWindowID: activeDisplayWindowID
+            ),
+            to: key
+        )
+    }
+
+    func selectFullDesktopDisplay(_ displayWindowID: UInt32) {
+        guard phase.isConnected else { return }
+        let targetID: UInt32 = remoteDisplays.contains(where: { $0.windowID == displayWindowID })
+            ? displayWindowID
+            : (remoteDisplays.first?.windowID ?? MultiWindowCaptureManager.fullDesktopWindowID)
+        activeDisplayWindowID = targetID
+        saveRememberedDisplayWindowID(targetID)
+        pushDisplaysToDesktopProxy()
+        bridge.startRemoteSession(bundleID: MultiWindowCaptureManager.fullDesktopBundleID, windowID: targetID)
+    }
+
+    func setHostScreenOff(_ targetOff: Bool) {
+        guard phase.isConnected else { return }
+        OpenUULogger.shared.info("PRIVACY", "[\(alias)] sending host_screen_power_req screen_off=\(targetOff)")
+        bridge.sendHostScreenPowerRequest(screenOff: targetOff)
+    }
+
+    @discardableResult
+    private func fullDesktopIcon() -> NSImage {
+        let bundle = MultiWindowCaptureManager.fullDesktopBundleID
+        if let icon = compositedIcons[bundle] { return icon }
+        let symbol = NSImage(systemSymbolName: "desktopcomputer", accessibilityDescription: L10n.t("device.full_desktop_a11y"))
+        let encoded = IconCompositor.encodeIconToBase64PNG(symbol, size: 128)
+        if !encoded.isEmpty {
+            appIconBytes[bundle] = Data(base64Encoded: encoded)
+        }
+        let icon = IconCompositor.compositeWithOpenUUBadge(symbol)
+        compositedIcons[bundle] = icon
+        return icon
     }
 
     func openFullDesktop() {
         if let desktopApp = remoteApps.first(where: { $0.bundle_id == MultiWindowCaptureManager.fullDesktopBundleID }) {
             openApp(desktopApp)
         } else {
-            let icon = IconCompositor.compositeWithOpenUUBadge(
-                NSImage(systemSymbolName: "desktopcomputer", accessibilityDescription: L10n.t("device.full_desktop_a11y"))
-            )
-            compositedIcons[MultiWindowCaptureManager.fullDesktopBundleID] = icon
+            fullDesktopIcon()
             let fallback = RemoteAppSummary(
                 bundle_id: MultiWindowCaptureManager.fullDesktopBundleID,
                 name: L10n.f("device.full_desktop_short", alias),
@@ -802,10 +1066,12 @@ final class RemotePeerSession: ObservableObject, Identifiable {
 
     func cleanupSessionWindows() {
         audioPlayer.stop()
-        remoteApps = []
+        resetAppIcons()
         latestVideoTelemetryByWindow.removeAll()
         link = nil
         isWanMode = false
+        hostLockState = HostLockStateSnapshot()
+        hostScreenPower = HostScreenPowerSnapshot()
         for task in earlyFallbackTasks.values {
             task.cancel()
         }
@@ -1041,6 +1307,12 @@ final class RemotePeerSession: ObservableObject, Identifiable {
                 let desktopBid = MultiWindowCaptureManager.fullDesktopBundleID
                 let key = dockKey(for: desktopBid)
                 let icon = compositedIcons[desktopBid] ?? resolveCompositedIcon(for: item)
+                if remoteDisplays.count >= 2,
+                   let matchedDisplay = remoteDisplays.first(where: { !($0.title.isEmpty) && item.title.contains($0.title) }),
+                   matchedDisplay.windowID != activeDisplayWindowID {
+                    activeDisplayWindowID = matchedDisplay.windowID
+                    pushDisplaysToDesktopProxy()
+                }
                 openedBundleIDs.insert(desktopBid)
                 dockProxyManager.ensureDockIcon(for: key, title: dockTitle, compositedIcon: icon)
                 if windowToDockKey[item.window_id] == nil {
@@ -1092,7 +1364,7 @@ final class RemotePeerSession: ObservableObject, Identifiable {
             } else {
                 let icon = resolveCompositedIcon(for: item)
                 dockProxyManager.ensureDockIcon(for: targetKey, title: dockTitle, compositedIcon: icon)
-                if let b64 = item.icon_png_b64, !b64.isEmpty, b64 != prevItem?.icon_png_b64 {
+                if (item.icon_png_b64 ?? "") != (prevItem?.icon_png_b64 ?? "") {
                     dockProxyManager.updateIcon(icon, for: targetKey)
                 }
                 if prevItem != nil && item.title != prevItem?.title && !item.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1210,6 +1482,7 @@ final class RemotePeerSession: ObservableObject, Identifiable {
            let winID = UInt32(subKey.dropFirst(4)) {
             let key = windowToDockKey[winID] ?? dockKey(for: subKey)
             if dockProxyManager.hasRunningProxy(for: key) {
+                if let bundle = windowToBundleID[winID] { recordIconUse(bundle) }
                 dockProxyManager.activateAndFocus(
                     appKey: key,
                     windowID: winID,
@@ -1222,6 +1495,7 @@ final class RemotePeerSession: ObservableObject, Identifiable {
         let bundleKey = dockKey(for: subKey)
         if windowToDockKey.values.contains(bundleKey),
            dockProxyManager.hasRunningProxy(for: bundleKey) {
+            recordIconUse(subKey)
             dockProxyManager.activateAndFocus(
                 appKey: bundleKey,
                 windowID: primaryWindowByBundleID[subKey],
@@ -1233,6 +1507,7 @@ final class RemotePeerSession: ObservableObject, Identifiable {
         // Fallback: focus any secondary window belonging to this bundle ID
         for (winID, bid) in windowToBundleID where bid.caseInsensitiveCompare(subKey) == .orderedSame && !locallyClosedWindows.contains(winID) {
             if let key = windowToDockKey[winID], dockProxyManager.hasRunningProxy(for: key) {
+                recordIconUse(bid)
                 dockProxyManager.activateAndFocus(
                     appKey: key,
                     windowID: winID,

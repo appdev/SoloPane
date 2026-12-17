@@ -4,6 +4,26 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
+## [v0.13.0] - 2026-12-16
+
+### English
+
+- **Host Multi-Display Switching (macOS & Windows Hosts; macOS, Windows, iOS & Android Clients):** Full Desktop mode now enumerates all physical monitors on macOS and Windows hosts (excluding OpenUU's virtual display, ordered with the primary display first and secondary displays left-to-right, top-to-bottom) and lets controllers switch seamlessly between monitors without protocol breaking changes (`StartSessionRequest.window_id = 0x7FFF_FF00 + n`).
+  - **macOS Host:** `MultiWindowCaptureManager` captures the selected `SCDisplay` and preserves it across reconnects, wake recovery, and stream restarts; `InputInjector` maps mouse and scroll coordinates to the selected display's `CGDisplayBounds`; `CGDisplayRegisterReconfigurationCallback` automatically falls back to the primary display and refreshes the client display list when a monitor is hot-unplugged.
+  - **Windows Host:** Added `openuu_dxgi_capturer_create_for_rect` in `openuu_win_media` to match the target monitor rectangle across all DXGI adapters (with GDI `BitBlt` origin-offset fallback); `ScreenCaptureEngine` and `InputInjector` use per-monitor DPI (`GetDpiForMonitor`) and monitor origin offsets (supporting negative coordinates on left/top extended monitors); `SystemEvents.DisplaySettingsChanged` handles hot-unplug fallback. Lock screen / UAC secure desktop stays pinned to the primary monitor.
+  - **Controllers (macOS, Windows, iOS, Android):** Added a **Display** switcher menu in the Full Desktop toolbar / floating control sheet (shown when the host has 2+ monitors), per-device last-selected display persistence, desktop keyboard shortcuts (`⌃⌥←/→` on macOS, `Ctrl+Alt+←/→` on Windows), and complete 10-language localizations.
+- **On-Host Lock-Screen Auto-Unlock (macOS, Windows, Linux):** Desktop hosts now report live screen lock status (`HostLockState`) and support optional host-side automatic unlock when a previously trusted peer starts a remote app while the screen is locked. Credentials never leave the host machine, newly PIN-paired peers cannot trigger auto-unlock, 2 consecutive failures trip a circuit breaker with a local notification, and auto-unlocked sessions automatically re-lock on disconnect by default.
+- **macOS Persistent Release Signing & Root-Installed Unlock Helper:** Starting from this release, official macOS builds (both Apple Silicon and Intel) are signed with the persistent `OpenUU Release Signer` certificate instead of ad-hoc signing. **First-time upgrade notice:** macOS **Screen Recording** and **Accessibility** permissions will reset once on this upgrade and will be preserved across future updates. The optional macOS unlock helper is installed to `/Library/PrivilegedHelperTools/` with bidirectional leaf-certificate SHA-1 XPC verification and root-only `0600` credential storage (excluded from Time Machine).
+
+### 简体中文
+
+- **被控端多显示器切换（macOS、Windows 被控端；macOS、Windows、iOS、Android 控制端）：** 全桌面模式现已支持枚举 macOS 与 Windows 被控端的全部物理显示器（自动排除 OpenUU 虚拟副屏，主屏固定第 0 号，其余按从左到右、从上到下编号），在不破坏新旧版本协议兼容的前提下支持实时无缝切屏（复用 `StartSessionRequest.window_id = 0x7FFF_FF00 + n`）。
+  - **macOS 被控端：** `MultiWindowCaptureManager` 按所选编号采集对应 `SCDisplay`，重连、唤醒恢复与流重启均保持所选屏；`InputInjector` 按所选屏的 `CGDisplayBounds` 精准偏移鼠标与滚轮坐标；注册 `CGDisplayRegisterReconfigurationCallback` 监听热插拔，拔掉当前副屏时自动退回主屏并刷新客户端列表。
+  - **Windows 被控端：** `openuu_win_media` 新增 `openuu_dxgi_capturer_create_for_rect`，跨多显卡 Adapter 按目标矩形匹配对应 DXGI Output（GDI `BitBlt` 兜底同步按原点偏移）；`ScreenCaptureEngine` 与 `InputInjector` 按目标屏独立 DPI（`GetDpiForMonitor`）与屏幕原点换算坐标（原生支持左/上方扩展屏负坐标）；监听 `SystemEvents.DisplaySettingsChanged` 自动处理热插拔回退。锁屏与 UAC 安全桌面继续固定走主屏。
+  - **控制端（macOS、Windows、iOS、Android）：** 全桌面工具栏 / 浮动菜单在被控端拥有 2 块及以上物理屏时自动显示「显示器」切换列表（标注主屏/副屏并勾选当前屏），按被控设备记住上次所选屏幕，桌面控制端支持 `⌃⌥←/→`（macOS）与 `Ctrl+Alt+←/→`（Windows）快捷切屏，并同步补齐 10 种界面语言文案。
+- **被控端锁屏自动解锁（macOS、Windows、Linux）：** 桌面被控端支持实时上报锁屏状态（`HostLockState`），并在已信任的老设备打开远程单应用时可选触发本机自动解锁。解锁凭据仅保存在被控端本地、永不经网络传输；本次用 PIN 新配对的设备不可触发；连续失败 2 次自动熔断并弹本机通知；由自动解锁打开的会话断开后默认重新锁屏。
+- **macOS 固定证书签名与 root 专属解锁助手：** 从本版本起，macOS 官方发行版（Apple Silicon 与 Intel）改用固定自签证书 `OpenUU Release Signer` 签名。**首次升级提示：** 升级后需重新授予一次**屏幕录制**和**辅助功能**权限，之后升级将持续保留授权。可选的系统解锁助手安装至 `/Library/PrivilegedHelperTools/`，采用双向叶证书 SHA-1 XPC 校验与 root 专属 `0600` 凭据文件存储（已排除 Time Machine 备份）。
+
 ## [v0.12.1] - 2026-12-15
 
 ### English
