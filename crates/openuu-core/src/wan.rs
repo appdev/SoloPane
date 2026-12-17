@@ -1848,9 +1848,19 @@ pub fn build_coord_signing_message(
     }
 }
 
+fn wan_http_builder(allow_insecure_tls: bool) -> reqwest::ClientBuilder {
+    let builder = reqwest::Client::builder();
+    if cfg!(feature = "google-play") {
+        // Native requests bypass Android's network security configuration.
+        // Never forward a pairing proof or a device query to another origin.
+        builder.https_only(true).redirect(reqwest::redirect::Policy::none())
+    } else {
+        builder.danger_accept_invalid_certs(allow_insecure_tls)
+    }
+}
+
 fn build_pooled_http_client(allow_insecure_tls: bool) -> Result<reqwest::Client> {
-    reqwest::Client::builder()
-        .danger_accept_invalid_certs(allow_insecure_tls)
+    wan_http_builder(allow_insecure_tls)
         .timeout(Duration::from_secs(6))
         .connect_timeout(Duration::from_secs(4))
         .pool_idle_timeout(Duration::from_secs(90))
@@ -2120,6 +2130,14 @@ impl Default for CoordResolveResp {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "google-play")]
+    #[tokio::test]
+    async fn play_rejects_plain_http_even_with_legacy_tls_preference() {
+        let client = build_http_client(true).unwrap();
+        let error = client.get("http://127.0.0.1:1/").send().await.unwrap_err();
+        assert!(error.is_builder(), "must reject HTTP before connecting");
+    }
+
     #[test]
     fn isolated_relays_do_not_trigger_public_probes() {
         let local = parse_custom_relay_urls("http://127.0.0.1 http://[::1] http://localhost");
@@ -2258,6 +2276,45 @@ mod tests {
         assert_eq!(ticket.public_quic_candidates(), vec![v6, v4]);
         ticket.lan_quic_port = 0;
         assert!(ticket.public_quic_candidates().is_empty());
+        assert!(ticket.cross_subnet_private_quic_candidates(&[]).is_empty());
+    }
+
+    #[test]
+    fn cross_subnet_private_quic_candidates_filters_same_subnet_and_non_rfc1918() {
+        let id = DeviceIdentity::ephemeral("site-to-site").unwrap();
+        let ticket = OpenUUTicket {
+            v: 1,
+            endpoint_id: id.endpoint_id_str(),
+            device_id: id.device_id,
+            device_name: id.device_name,
+            device_code: id.device_code,
+            relay_urls: vec![],
+            direct_addrs: [
+                "192.168.31.20:39482",
+                "192.168.50.100:39482",
+                "192.168.50.100:51234",
+                "10.10.2.8:39482",
+                "172.16.8.9:39482",
+                "100.64.1.2:39482",
+                "198.18.0.5:39482",
+                "203.113.0.2:39482",
+                "[fd00::1]:39482",
+            ]
+            .map(|a| a.parse().unwrap())
+            .to_vec(),
+            lan_quic_port: 39481,
+            cert_fingerprint: id.cert_fingerprint,
+        };
+        let local_lan = ["192.168.31.100".parse().unwrap()];
+        let cands = ticket.cross_subnet_private_quic_candidates(&local_lan);
+        assert_eq!(
+            cands,
+            vec![
+                "192.168.50.100:39481".parse().unwrap(),
+                "10.10.2.8:39481".parse().unwrap(),
+                "172.16.8.9:39481".parse().unwrap(),
+            ]
+        );
     }
 
     #[test]

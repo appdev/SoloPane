@@ -7101,6 +7101,73 @@ mod tests {
     }
 
     #[test]
+    fn ffi_cross_subnet_private_quic_candidates_are_strictly_opt_in_and_cert_pinned() {
+        let mut client_id = DeviceIdentity::ephemeral("Site-A-Client").unwrap();
+        let host_id = DeviceIdentity::ephemeral("Site-B-Host").unwrap();
+        let ticket = OpenUUTicket {
+            v: 1,
+            endpoint_id: host_id.endpoint_id_str(),
+            device_id: host_id.device_id.clone(),
+            device_name: host_id.device_name.clone(),
+            device_code: host_id.device_code.clone(),
+            relay_urls: Vec::new(),
+            direct_addrs: vec![
+                "192.168.50.100:39482".parse().unwrap(),
+                "10.20.30.40:39482".parse().unwrap(),
+                "203.113.0.2:39482".parse().unwrap(),
+            ],
+            lan_quic_port: 39481,
+            cert_fingerprint: host_id.cert_fingerprint.clone(),
+        };
+        let local_lan = ["192.168.31.100".parse().unwrap()];
+
+        // 1. Default (`allow_cross_subnet_lan == false`): ONLY public candidates are returned
+        let (same_lan, direct_default) =
+            collect_ticket_quic_candidates(&client_id, Some(&ticket), &local_lan);
+        assert!(same_lan.is_none());
+        assert_eq!(
+            direct_default,
+            vec![(
+                "203.113.0.2:39481".parse().unwrap(),
+                host_id.cert_fingerprint.clone()
+            )]
+        );
+
+        // 2. Opt-in (`allow_cross_subnet_lan == true`): cross-subnet RFC1918 candidates are appended
+        client_id.wan_config.allow_cross_subnet_lan = true;
+        let (same_lan_on, direct_on) =
+            collect_ticket_quic_candidates(&client_id, Some(&ticket), &local_lan);
+        assert!(same_lan_on.is_none());
+        assert_eq!(
+            direct_on,
+            vec![
+                (
+                    "203.113.0.2:39481".parse().unwrap(),
+                    host_id.cert_fingerprint.clone()
+                ),
+                (
+                    "192.168.50.100:39481".parse().unwrap(),
+                    host_id.cert_fingerprint.clone()
+                ),
+                (
+                    "10.20.30.40:39481".parse().unwrap(),
+                    host_id.cert_fingerprint.clone()
+                ),
+            ]
+        );
+
+        // 3. Unpinned / short fingerprint: never dial cross-subnet private IPs without 64-hex SHA-256 pin
+        let mut unpinned_ticket = ticket.clone();
+        unpinned_ticket.cert_fingerprint = "short".into();
+        let (_, direct_unpinned) =
+            collect_ticket_quic_candidates(&client_id, Some(&unpinned_ticket), &local_lan);
+        assert_eq!(
+            direct_unpinned,
+            vec![("203.113.0.2:39481".parse().unwrap(), "short".into())]
+        );
+    }
+
+    #[test]
     fn ffi_same_subnet_lan_fast_path_without_mdns() {
         let my_lan_v4s = crate::wan::local_private_ipv4s();
         let Some(&lan_v4) = my_lan_v4s.first() else {
@@ -7503,6 +7570,7 @@ mod tests {
         let legacy: WanConfig =
             serde_json::from_str(r#"{"allow_direct_interface":false}"#).unwrap();
         assert!(!legacy.allow_direct_interface);
+        assert!(!legacy.allow_cross_subnet_lan);
         assert!(host_refresh_allowed(&legacy, false));
         assert!(!host_refresh_allowed(&legacy, true));
         let mut enabled: WanConfig =
@@ -7510,6 +7578,13 @@ mod tests {
         assert_ne!(
             RelayBindKey::from_wan(&legacy),
             RelayBindKey::from_wan(&enabled)
+        );
+        let mut cross_subnet_only = legacy.clone();
+        cross_subnet_only.allow_cross_subnet_lan = true;
+        assert_eq!(
+            RelayBindKey::from_wan(&legacy),
+            RelayBindKey::from_wan(&cross_subnet_only),
+            "toggling allow_cross_subnet_lan must not force rebinding the host iroh endpoint"
         );
         assert!(host_refresh_allowed(&enabled, true));
         enabled.relay_url = "https://127.0.0.1:1".into();
@@ -9077,6 +9152,74 @@ mod tests {
             openuu_runtime_destroy(host_rt);
             let _ = std::fs::remove_dir_all(&tmp_h);
             let _ = std::fs::remove_dir_all(&tmp_c);
+        }
+    }
+
+    #[test]
+    fn ffi_background_idle_suspends_unused_discovery_and_prewarm_while_preserving_active_host() {
+        let _guard = FFI_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let suffix = now_epoch_ms();
+        let tmp_dir = std::env::temp_dir().join(format!("openuu-bg-idle-{suffix}"));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        unsafe {
+            let dir_c = CString::new(tmp_dir.to_string_lossy().as_ref()).unwrap();
+            let h_name = CString::new("Mac-Host-Idle").unwrap();
+            let p_name = CString::new("Mac-Probe-Idle").unwrap();
+            let host_rt = openuu_runtime_create_with_dir(h_name.as_ptr(), dir_c.as_ptr());
+            let probe_rt = openuu_runtime_create_with_dir(p_name.as_ptr(), dir_c.as_ptr());
+            assert!(!host_rt.is_null() && !probe_rt.is_null());
+
+            let offline_wan = CString::new(
+                r#"{"coord_url":"","relay_url":"https://127.0.0.1:1","relay_auth_token":"test","enable_public_fallback":false,"allow_insecure_tls":false}"#,
+            )
+            .unwrap();
+            assert_eq!(openuu_set_wan_config_json(host_rt, offline_wan.as_ptr()), 0);
+
+            // 1. Prewarmed idle endpoint + non-advertising mDNS discovery shut down when background idle
+            let ep = (*probe_rt)
+                .tokio_rt
+                .block_on(prewarm_shared_iroh_endpoint(
+                    &(*probe_rt).shared_iroh,
+                    &(*probe_rt).identity,
+                ))
+                .expect("prewarm should succeed");
+            assert!(!ep.is_closed());
+            let _ = openuu_start_discovery(probe_rt);
+
+            apply_background_idle_with_grace(&*probe_rt, true, Duration::from_millis(25));
+            std::thread::sleep(Duration::from_millis(90));
+            assert!(
+                ep.is_closed(),
+                "unused prewarmed iroh endpoint must close after background idle grace"
+            );
+            assert!(
+                (*probe_rt).discovery.lock().unwrap().is_none(),
+                "non-advertising discovery daemon must shut down when background idle"
+            );
+
+            // 2. When Host is running, background idle must NEVER close the live Host endpoint
+            assert_eq!(openuu_set_background_idle(probe_rt, false), 0);
+            let _host_lease = SharedIrohHostLease::new(Arc::clone(&(*host_rt).shared_iroh));
+            let (host_ep, _, _) = (*host_rt)
+                .tokio_rt
+                .block_on(acquire_shared_iroh_for_host(
+                    &(*host_rt).shared_iroh,
+                    &(*host_rt).identity,
+                    0,
+                ))
+                .expect("host endpoint should bind");
+            apply_background_idle_with_grace(&*probe_rt, true, Duration::from_millis(25));
+            std::thread::sleep(Duration::from_millis(90));
+            assert!(
+                !host_ep.is_closed(),
+                "active host endpoint must remain open while background idle"
+            );
+
+            drop(_host_lease);
+            openuu_runtime_destroy(probe_rt);
+            openuu_runtime_destroy(host_rt);
+            let _ = std::fs::remove_dir_all(&tmp_dir);
         }
     }
 }

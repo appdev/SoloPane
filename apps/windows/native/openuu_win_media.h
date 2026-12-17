@@ -86,8 +86,9 @@ OPENUU_MEDIA_API void openuu_decoder_destroy(OpenUUWinDecoder *dec);
 OPENUU_MEDIA_API void openuu_decoder_set_enhance_level(OpenUUWinDecoder *dec, int32_t level);
 
 /// Feed an Annex-B packet into the decoder and convert the latest decoded frame to top-down BGRA32.
-/// If `out_bgra` is NULL or `out_capacity` is smaller than `width * height * 4`, still decodes and populates
-/// `*out_width` and `*out_height` and returns 2 (caller should allocate/resize buffer and call `openuu_decoder_read_bgra`).
+/// If `out_bgra` is NULL or `out_capacity` cannot hold `out_bgra_stride * height`, still decodes and populates
+/// `*out_width` and `*out_height` and returns 2 (caller should resize buffer and call `openuu_decoder_copy_last_bgra`
+/// without resubmitting the packet).
 /// Returns:
 ///   1 = frame decoded and written to `out_bgra`
 ///   2 = frame decoded, buffer resize needed (`*out_width` / `*out_height` updated)

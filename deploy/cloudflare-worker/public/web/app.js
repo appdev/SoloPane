@@ -20,7 +20,11 @@ import {
   WindowVideoDecoder,
   RemoteAudioPlayer,
 } from "./media.js?v=0.13.0";
-import { ENHANCE_LEVELS, enhanceVideoFrame } from "./enhance.js?v=0.13.0";
+import {
+  ENHANCE_STORAGE_KEY,
+  normalizeEnhanceLevel,
+  paintVideoSource,
+} from "./enhance.js?v=0.13.0";
 import {
   OpenUUHybridClient,
   DEFAULT_COORD_URL,
@@ -62,6 +66,9 @@ const state = {
     return true;
   })(),
   snugDensityPct: Number(localStorage.getItem("openuu_web_snug_density")) || 100,
+  enhanceLevel: normalizeEnhanceLevel(localStorage.getItem(ENHANCE_STORAGE_KEY) || "medium"),
+  stageSourceSize: { windowId: 0, fw: 0, fh: 0, logW: 0, logH: 0, cssW: 0, cssH: 0 },
+  stageRawCache: null,
   stableTouchCanvas: { portrait: null, landscape: null },
   lastViewportKey: "",
   audioEnabled: false,
@@ -86,16 +93,6 @@ const state = {
   stageSubCanvases: new Map(),
   telemetry: { mode: "racing", p2pActive: false, rttMs: 0 },
   lastHud: { fps: 0, width: 0, height: 0, codecName: "H.264", bitrateMbps: 0 },
-  stageSourceW: 0,
-  stageSourceH: 0,
-  enhanceLevel: (() => {
-    try {
-      const saved = localStorage.getItem("openuu_web_enhance_v1");
-      return ENHANCE_LEVELS.includes(saved) ? saved : "off";
-    } catch {
-      return "off";
-    }
-  })(),
   isDragging: false,
   dragButton: 0,
   isComposing: false,
@@ -151,6 +148,7 @@ const el = {
   stageDropOverlay: document.getElementById("stage-drop-overlay"),
   stageIme: document.getElementById("stage-ime"),
   selQuality: document.getElementById("sel-quality"),
+  selEnhance: document.getElementById("sel-enhance"),
   btnTouchFit: document.getElementById("btn-touch-fit"),
   touchFitLabel: document.getElementById("touch-fit-label"),
   btnLayoutFit: document.getElementById("btn-layout-fit"),
@@ -892,12 +890,16 @@ function handleDecodedVideoFrame(windowId, frame, meta) {
   try {
     // Route 1: Document Picture-in-Picture window
     if (state.pipState && state.pipState.windowId === windowId && !state.pipState.pipWin.closed) {
-      const { canvas, ctx } = state.pipState;
-      if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
-        canvas.width = frame.displayWidth;
-        canvas.height = frame.displayHeight;
-      }
-      ctx.drawImage(frame, 0, 0);
+      const { canvas, ctx, pipWin } = state.pipState;
+      const pipRect = canvas.getBoundingClientRect();
+      paintVideoSource(canvas, ctx, frame, {
+        fw: frame.displayWidth,
+        fh: frame.displayHeight,
+        displayCssW: pipRect.width || pipWin.innerWidth,
+        displayCssH: pipRect.height || pipWin.innerHeight,
+        dpr: pipWin.devicePixelRatio || window.devicePixelRatio || 1,
+        level: state.enhanceLevel,
+      });
       state.lastPaintByWindow.set(windowId, performance.now());
       if (windowId === parentId) {
         state.lastHud = meta;
@@ -1012,11 +1014,15 @@ function handleDecodedVideoFrame(windowId, frame, meta) {
     if (isOverlay && parentId === state.activeWindowId && !isWindowDetached(parentId)) {
       const subEntry = state.stageSubCanvases.get(windowId);
       if (subEntry) {
-        if (subEntry.canvas.width !== frame.displayWidth || subEntry.canvas.height !== frame.displayHeight) {
-          subEntry.canvas.width = frame.displayWidth;
-          subEntry.canvas.height = frame.displayHeight;
-        }
-        subEntry.ctx.drawImage(frame, 0, 0);
+        const subRect = subEntry.canvas.getBoundingClientRect();
+        paintVideoSource(subEntry.canvas, subEntry.ctx, frame, {
+          fw: frame.displayWidth,
+          fh: frame.displayHeight,
+          displayCssW: subRect.width,
+          displayCssH: subRect.height,
+          dpr: window.devicePixelRatio || 1,
+          level: state.enhanceLevel,
+        });
       }
     }
 
@@ -1024,35 +1030,34 @@ function handleDecodedVideoFrame(windowId, frame, meta) {
     if (!isOverlay && windowId === state.activeWindowId && !isWindowDetached(windowId)) {
       el.emptyStage.hidden = true;
       el.canvasHost.hidden = false;
-      const srcChanged =
-        state.stageSourceW !== frame.displayWidth || state.stageSourceH !== frame.displayHeight;
-      if (srcChanged) {
-        state.stageSourceW = frame.displayWidth;
-        state.stageSourceH = frame.displayHeight;
-        fitStageCanvas();
+      const fw = frame.displayWidth;
+      const fh = frame.displayHeight;
+      const logW = frameLogW || winInfo?.frameLogicalWidth || winInfo?.width || 0;
+      const logH = frameLogH || winInfo?.frameLogicalHeight || winInfo?.height || 0;
+      const src = state.stageSourceSize;
+      const geomChanged =
+        src.windowId !== windowId ||
+        src.fw !== fw ||
+        src.fh !== fh ||
+        Math.abs(src.logW - logW) > 0.5 ||
+        Math.abs(src.logH - logH) > 0.5;
+      src.windowId = windowId;
+      src.fw = fw;
+      src.fh = fh;
+      src.logW = logW;
+      src.logH = logH;
+      if (geomChanged || src.cssW <= 0 || src.cssH <= 0) {
+        fitStageCanvas(false);
       }
-      const dpr = Math.min(window.devicePixelRatio || 1, 3);
-      const cssW = parseFloat(el.stageCanvas.style.width) || frame.displayWidth;
-      const cssH = parseFloat(el.stageCanvas.style.height) || frame.displayHeight;
-      const targetW =
-        state.enhanceLevel !== "off"
-          ? Math.max(frame.displayWidth, Math.round(cssW * dpr))
-          : frame.displayWidth;
-      const targetH =
-        state.enhanceLevel !== "off"
-          ? Math.max(frame.displayHeight, Math.round(cssH * dpr))
-          : frame.displayHeight;
-      const enhanced =
-        state.enhanceLevel !== "off"
-          ? enhanceVideoFrame(frame, targetW, targetH, state.enhanceLevel)
-          : null;
-      const drawW = enhanced ? enhanced.width : frame.displayWidth;
-      const drawH = enhanced ? enhanced.height : frame.displayHeight;
-      if (el.stageCanvas.width !== drawW || el.stageCanvas.height !== drawH) {
-        el.stageCanvas.width = drawW;
-        el.stageCanvas.height = drawH;
-      }
-      stageCtx.drawImage(enhanced || frame, 0, 0);
+      cacheStageRawFrame(frame, fw, fh);
+      paintVideoSource(el.stageCanvas, stageCtx, frame, {
+        fw,
+        fh,
+        displayCssW: src.cssW,
+        displayCssH: src.cssH,
+        dpr: window.devicePixelRatio || 1,
+        level: state.enhanceLevel,
+      });
       state.lastPaintByWindow.set(windowId, performance.now());
       state.lastHud = meta;
       renderHud();
@@ -1064,17 +1069,64 @@ function handleDecodedVideoFrame(windowId, frame, meta) {
   }
 }
 
-function fitStageCanvas() {
-  const cw = state.stageSourceW || el.stageCanvas.width;
-  const ch = state.stageSourceH || el.stageCanvas.height;
-  if (!cw || !ch) return;
+function cacheStageRawFrame(frame, fw, fh) {
+  if (!(fw > 0 && fh > 0)) return;
+  let cache = state.stageRawCache;
+  if (!cache) {
+    const c = document.createElement("canvas");
+    cache = { canvas: c, ctx: c.getContext("2d", { alpha: false }) };
+    state.stageRawCache = cache;
+  }
+  if (cache.canvas.width !== fw || cache.canvas.height !== fh) {
+    cache.canvas.width = fw;
+    cache.canvas.height = fh;
+  }
+  cache.ctx.drawImage(frame, 0, 0);
+}
+
+function repaintCachedStageFrame() {
+  const src = state.stageSourceSize;
+  const cache = state.stageRawCache;
+  if (
+    !cache ||
+    !state.activeWindowId ||
+    isWindowDetached(state.activeWindowId) ||
+    src.windowId !== state.activeWindowId ||
+    cache.canvas.width <= 0 ||
+    cache.canvas.height <= 0
+  ) {
+    return;
+  }
+  paintVideoSource(el.stageCanvas, stageCtx, cache.canvas, {
+    fw: cache.canvas.width,
+    fh: cache.canvas.height,
+    displayCssW: src.cssW,
+    displayCssH: src.cssH,
+    dpr: window.devicePixelRatio || 1,
+    level: state.enhanceLevel,
+  });
+}
+
+function fitStageCanvas(repaintStatic = true) {
+  const src = state.stageSourceSize;
+  const baseW = src.logW > 0 ? src.logW : src.fw || el.stageCanvas.width;
+  const baseH = src.logH > 0 ? src.logH : src.fh || el.stageCanvas.height;
+  if (!baseW || !baseH) return;
   const pad = state.windowLayoutAdaptive && IS_MOBILE_TOUCH_DEVICE ? 0 : 20;
   const vw = Math.max(200, el.viewportWrap.clientWidth - pad);
   const vh = Math.max(150, el.viewportWrap.clientHeight - pad);
   const maxScale = state.windowLayoutAdaptive && IS_MOBILE_TOUCH_DEVICE ? 4 : 1;
-  const scale = Math.min(vw / cw, vh / ch, maxScale);
-  el.stageCanvas.style.width = `${Math.round(cw * scale)}px`;
-  el.stageCanvas.style.height = `${Math.round(ch * scale)}px`;
+  const scale = Math.min(vw / baseW, vh / baseH, maxScale);
+  const cssW = Math.max(1, Math.round(baseW * scale));
+  const cssH = Math.max(1, Math.round(baseH * scale));
+  const sizeChanged = src.cssW !== cssW || src.cssH !== cssH;
+  src.cssW = cssW;
+  src.cssH = cssH;
+  el.stageCanvas.style.width = `${cssW}px`;
+  el.stageCanvas.style.height = `${cssH}px`;
+  if (repaintStatic && sizeChanged) {
+    repaintCachedStageFrame();
+  }
   layoutStageSubwindows();
   syncMobileViewportToHost(false);
 }
@@ -1286,6 +1338,7 @@ function sendPopupMeta(windowId) {
       hasExactSize,
       iconB64: resolveWindowIconB64(windowId),
       badgeText: badge,
+      enhanceLevel: state.enhanceLevel,
     },
     window.location.origin
   );
@@ -1495,20 +1548,6 @@ async function openDocumentPip(windowId) {
   }
 }
 
-function updateEnhanceButtonLabel() {
-  const btn = document.getElementById("btn-enhance");
-  if (!btn) return;
-  const keyMap = {
-    off: "enhanceOff",
-    low: "enhanceLow",
-    medium: "enhanceMedium",
-    high: "enhanceHigh",
-  };
-  const key = keyMap[state.enhanceLevel] || "enhanceOff";
-  btn.dataset.i18n = key;
-  btn.textContent = t(key);
-}
-
 async function typeClipboardToRemote(windowId) {
   if (!state.client || !windowId) return;
   try {
@@ -1549,15 +1588,6 @@ async function typeClipboardToRemote(windowId) {
 }
 
 function sendRemoteShortcut(windowId, shortcut) {
-  if (shortcut === "toggle_enhance") {
-    const idx = ENHANCE_LEVELS.indexOf(state.enhanceLevel || "off");
-    state.enhanceLevel = ENHANCE_LEVELS[(idx + 1) % ENHANCE_LEVELS.length];
-    try {
-      localStorage.setItem("openuu_web_enhance_v1", state.enhanceLevel);
-    } catch {}
-    updateEnhanceButtonLabel();
-    return;
-  }
   if (!state.client || !windowId) return;
   if (shortcut === "type_clipboard") {
     typeClipboardToRemote(windowId);
@@ -1923,9 +1953,12 @@ function selectActiveWindow(windowId) {
   if (windowId) {
     el.emptyStage.hidden = true;
     el.canvasHost.hidden = false;
-    if (switched && el.stageCanvas.width > 0 && el.stageCanvas.height > 0) {
-      stageCtx.fillStyle = "#000";
-      stageCtx.fillRect(0, 0, el.stageCanvas.width, el.stageCanvas.height);
+    if (switched) {
+      state.stageSourceSize = { windowId, fw: 0, fh: 0, logW: 0, logH: 0, cssW: 0, cssH: 0 };
+      if (el.stageCanvas.width > 0 && el.stageCanvas.height > 0) {
+        stageCtx.fillStyle = "#000";
+        stageCtx.fillRect(0, 0, el.stageCanvas.width, el.stageCanvas.height);
+      }
     }
     state.client?.sendControl({ type: "focus_window", window_id: windowId });
     syncMobileViewportToHost(true);
@@ -3135,7 +3168,6 @@ el.connectForm.addEventListener("submit", startConnect);
 el.btnLangSwitch.addEventListener("click", () => {
   state.lang = setLang(state.lang === "zh-CN" ? "en" : "zh-CN");
   applyI18n();
-  updateEnhanceButtonLabel();
   if (state.client) renderAppsSidebar();
 });
 
@@ -3175,6 +3207,20 @@ el.selQuality.addEventListener("change", () => {
   el.selQuality.blur();
   focusStageIme();
 });
+
+if (el.selEnhance) {
+  el.selEnhance.value = state.enhanceLevel;
+  el.selEnhance.addEventListener("change", () => {
+    state.enhanceLevel = normalizeEnhanceLevel(el.selEnhance.value);
+    localStorage.setItem(ENHANCE_STORAGE_KEY, state.enhanceLevel);
+    repaintCachedStageFrame();
+    for (const wid of state.popups.keys()) {
+      sendPopupMeta(wid);
+    }
+    el.selEnhance.blur();
+    focusStageIme();
+  });
+}
 
 el.btnAudioToggle.addEventListener("click", () => {
   state.audioEnabled = !state.audioEnabled;
@@ -3298,5 +3344,4 @@ window.addEventListener("beforeunload", () => {
   }
 
   applyI18n();
-  updateEnhanceButtonLabel();
 })();

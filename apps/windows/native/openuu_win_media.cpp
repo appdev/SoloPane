@@ -3152,7 +3152,6 @@ OPENUU_MEDIA_API void openuu_media_set_convert_mode(int32_t mode) {
 
 OPENUU_MEDIA_API int32_t openuu_media_get_convert_mode(void) {
     return g_convertMode.load(std::memory_order_relaxed);
->>>>>>> upstream-v0.12.3
 }
 
 OPENUU_MEDIA_API int32_t openuu_capture_hwnd_bgra(

@@ -52,6 +52,12 @@
           <option value="3" data-i18n="qualitySmooth">画质：流畅</option>
           <option value="4" data-i18n="qualityLow">画质：省流</option>
         </select>
+        <select id="sel-enhance" class="select-pill" aria-label="GPU Sharpening">
+          <option value="off" data-i18n="enhanceOff">锐化：关</option>
+          <option value="low" data-i18n="enhanceLow">锐化：柔和</option>
+          <option value="medium" selected data-i18n="enhanceMedium">锐化：标准</option>
+          <option value="high" data-i18n="enhanceHigh">锐化：强</option>
+        </select>
         <button type="button" id="btn-touch-fit" class="btn btn-ghost tb-btn state-btn" hidden>
           <svg class="ico ico-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M8.5 6.5L12 3l3.5 3.5M8.5 17.5L12 21l3.5-3.5"/></svg>
           <svg class="ico ico-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4l11.5 9.5-5 .8 2.2 5-2.3 1-2.2-5-4.2 3.2z"/></svg>
@@ -299,7 +305,6 @@
           <button type="button" class="keycap" data-shortcut="cmd_space">⌘Space</button>
           <button type="button" class="keycap" data-shortcut="esc">Esc</button>
           <button type="button" class="keycap" data-shortcut="type_clipboard" data-i18n="typeClipboard">键入剪贴板</button>
-          <button type="button" id="btn-enhance" class="keycap" data-shortcut="toggle_enhance" data-i18n="enhanceOff">锐化: 关</button>
         </div>
         <div class="shortcut-group">
           <button type="button" id="btn-focus-ime" class="btn btn-ghost btn-xs ime-btn">

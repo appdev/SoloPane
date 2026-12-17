@@ -838,7 +838,7 @@ final class ClipboardSyncManager {
         placeholderWatcher.stopWatchingOnly()
         recordReceived(hashes)
 
-        let pb = NSPasteboard.general
+        let pb = pasteboard
         pb.clearContents()
         pb.writeObjects(existing as [NSURL])
         lastObservedChangeCount = pb.changeCount
@@ -1095,6 +1095,7 @@ final class ClipboardSyncManager {
                     recordBroadcastHolds(dataHash: idHash, imagePixelHash: nil)
                 }
                 onSendFiles?(regularFiles)
+                return true
             }
             return true
         }

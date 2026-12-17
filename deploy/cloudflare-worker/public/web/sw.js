@@ -10,6 +10,7 @@ const PRECACHE_URLS = [
   "./styles.css",
   "./i18n.js",
   "./keymap.js",
+  "./enhance.js",
   "./media.js",
   "./stun.js",
   "./transport.js",

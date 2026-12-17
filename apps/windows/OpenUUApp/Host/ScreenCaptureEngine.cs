@@ -481,13 +481,13 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
         bool hasValidBgraForActiveSize = false;
         var sw = Stopwatch.StartNew();
         long lastSentTickMs = 0;
+        long lastMotionTickMs = 0;
         long lastSecureDeskWarnMs = -60_000;
         bool wasCaptureBlocked = false;
-        const int RefineMaxPasses = 8;
-        const int RefineInitialDelayMs = 200;
-        const int RefineStepMs = 45;
-        const int RefineDoneBytes = 512;
-        int refinePassesLeft = 0;
+        int idleRefineRemaining = 0;
+        const int MaxIdleRefinePasses = 6;
+        const int IdleRefineStartMs = 160;
+        const int IdleRefineDoneBytes = 512;
 
         try
         {
@@ -703,6 +703,8 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                     {
                         OpenUUNativeMethods.openuu_encoder_attach_dxgi(encoder, dxgiCap);
                     }
+                    idleRefineRemaining = 0;
+                    lastMotionTickMs = frameStartMs;
                 }
 
                 bool wantForceIdr = _forceKeyframe || recoveryDue;
@@ -713,9 +715,11 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                 // (includes GPU HDR->SDR tone-mapping; falls back transparently to CPU BGRA path on -20).
                 if (_isFullDesktop && dxgiCap != IntPtr.Zero)
                 {
+                    int gpuIntervalMs = Math.Max(15, 1000 / Math.Max(1, effFps));
                     bool isInitialWarmupGpu = sentFramesAfterStart < 14;
-                    int gpuRefineHoldMs = refinePassesLeft == RefineMaxPasses ? RefineInitialDelayMs : RefineStepMs;
-                    bool gpuRefineReady = refinePassesLeft > 0 && (frameStartMs - lastSentTickMs >= gpuRefineHoldMs);
+                    bool gpuRefineReady = idleRefineRemaining > 0 &&
+                                          (frameStartMs - lastMotionTickMs >= IdleRefineStartMs) &&
+                                          (frameStartMs - lastSentTickMs >= Math.Max(40, gpuIntervalMs));
                     bool forceEncodeLast = wantForceIdr || isInitialWarmupGpu || gpuRefineReady;
                     if (wantForceIdr)
                     {
@@ -760,19 +764,16 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                             }
                             if (gpuIsKey != 0 && Interlocked.Exchange(ref _relayRecoveryPending, 0) != 0 && relay)
                                 nextRelayRecoveryMs = frameStartMs + RelayRecoveryCooldownMs;
-                            if (forceEncodeLast && !wantForceIdr && !isInitialWarmupGpu)
+                            if (forceEncodeLast && !wantForceIdr && !isInitialWarmupGpu && gpuIsKey == 0)
                             {
-                                if (refinePassesLeft > 0)
-                                {
-                                    bool isFirstRefinePass = (refinePassesLeft == RefineMaxPasses);
-                                    refinePassesLeft = (!isFirstRefinePass && gpuEncoded < RefineDoneBytes)
-                                        ? 0
-                                        : refinePassesLeft - 1;
-                                }
+                                idleRefineRemaining = gpuEncoded < IdleRefineDoneBytes
+                                    ? 0
+                                    : Math.Max(0, idleRefineRemaining - 1);
                             }
                             else
                             {
-                                refinePassesLeft = RefineMaxPasses;
+                                idleRefineRemaining = MaxIdleRefinePasses;
+                                lastMotionTickMs = frameStartMs;
                             }
                             sentFramesAfterStart++;
                             lastSentTickMs = frameStartMs;
@@ -787,7 +788,6 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                                 annexBBuf.AsSpan(0, gpuEncoded)
                             );
                         }
-                        int gpuIntervalMs = Math.Max(15, 1000 / Math.Max(1, effFps));
                         int gpuElapsedMs = (int)(sw.ElapsedMilliseconds - frameStartMs);
                         if (gpuIntervalMs - gpuElapsedMs > 1)
                             ct.WaitHandle.WaitOne(gpuIntervalMs - gpuElapsedMs);
@@ -855,13 +855,17 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                     lastHash = 0;
                 }
 
-                // Emit an initial burst of 14 frames on stream start / keyframe request so any H.264/HEVC
-                // decoder DPB flushes immediately even on static windows, followed by multi-pass residual
-                // refinement (stopping early once encoded residual < 512 B) and 0 fps silence once converged.
+                // Emit an initial burst of 14 frames on stream start / keyframe request so hardware H.264/HEVC
+                // decoder DPBs flush immediately on static windows, then run up to 6 post-motion residual
+                // refinement passes (starting 160 ms after motion stops, terminating early once residual < 512 B)
+                // and drop to zero idle re-encodes once converged.
+                int intervalMs = Math.Max(15, 1000 / Math.Max(1, effFps));
                 bool isSameContent = (capRc == 0 || (capRc == 1 && curHash != 0 && curHash == lastHash));
                 bool isInitialWarmup = sentFramesAfterStart < 14;
-                int refineHoldMs = refinePassesLeft == RefineMaxPasses ? RefineInitialDelayMs : RefineStepMs;
-                bool refineReady = refinePassesLeft > 0 && (frameStartMs - lastSentTickMs >= refineHoldMs);
+                bool refineReady = isSameContent &&
+                                   idleRefineRemaining > 0 &&
+                                   (frameStartMs - lastMotionTickMs >= IdleRefineStartMs) &&
+                                   (frameStartMs - lastSentTickMs >= Math.Max(40, intervalMs));
                 bool shouldEncode = wantForceIdr || isInitialWarmup || !isSameContent || refineReady;
 
                 // Note: If DXGI AcquireNextFrame returned 0 (desktop unchanged) during initial warmup, keyframe request,
@@ -898,21 +902,18 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                     {
                         if (isKey != 0 && Interlocked.Exchange(ref _relayRecoveryPending, 0) != 0 && relay)
                             nextRelayRecoveryMs = frameStartMs + RelayRecoveryCooldownMs;
-                        if (isSameContent)
+                        if (!isSameContent || isKey != 0 || isInitialWarmup)
                         {
-                            if (refinePassesLeft > 0)
-                            {
-                                bool isFirstRefinePass = (refinePassesLeft == RefineMaxPasses);
-                                refinePassesLeft = (!isFirstRefinePass && encodedBytes < RefineDoneBytes)
-                                    ? 0
-                                    : refinePassesLeft - 1;
-                            }
+                            idleRefineRemaining = MaxIdleRefinePasses;
+                            lastMotionTickMs = frameStartMs;
+                            if (capRc == 1 && curHash != 0)
+                                lastHash = curHash;
                         }
                         else
                         {
-                            refinePassesLeft = RefineMaxPasses;
-                            if (capRc == 1)
-                                lastHash = curHash;
+                            idleRefineRemaining = encodedBytes < IdleRefineDoneBytes
+                                ? 0
+                                : Math.Max(0, idleRefineRemaining - 1);
                         }
                         sentFramesAfterStart++;
                         if (sentFramesAfterStart == 1)
@@ -933,7 +934,6 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                     }
                 }
 
-                int intervalMs = Math.Max(15, 1000 / Math.Max(1, effFps));
                 int elapsedMs = (int)(sw.ElapsedMilliseconds - frameStartMs);
                 int sleepMs = intervalMs - elapsedMs;
                 if (sleepMs > 1)

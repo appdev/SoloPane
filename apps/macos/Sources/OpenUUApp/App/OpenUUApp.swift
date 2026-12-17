@@ -1707,7 +1707,9 @@ final class AppState: ObservableObject {
         sess.showDebugHUD = showDebugHUD
         sess.qualityMode = defaultQualityMode
         sess.onStateMutated = { [weak self] in
-            self?.objectWillChange.send()
+            guard let self else { return }
+            self.reconcileClipboardSyncState()
+            self.objectWillChange.send()
         }
         sess.onStatusLog = { [weak self] msg in
             self?.statusLog = msg
@@ -1859,33 +1861,29 @@ final class AppState: ObservableObject {
 
     func refreshIdentitySnapshot(syncWanFields: Bool = false) {
         guard let snap = hostBridge.getIdentitySnapshot() else { return }
-        myFormattedDeviceCode = snap.formatted_code
-        myRawDeviceCode = snap.device_code
-        myHostTicket = snap.host_ticket
-        if isHostRunning {
+        if myFormattedDeviceCode != snap.formatted_code {
+            myFormattedDeviceCode = snap.formatted_code
+        }
+        if myRawDeviceCode != snap.device_code {
+            myRawDeviceCode = snap.device_code
+        }
+        if myHostTicket != snap.host_ticket {
+            myHostTicket = snap.host_ticket
+        }
+        if isHostRunning && rawCoordStatus != snap.coord_status {
             rawCoordStatus = snap.coord_status
-            coordStatusText = L10n.translateCoreMessage(snap.coord_status)
-        }
-        var byID: [String: TrustedPeerModel] = [:]
-        for p in snap.trusted_peers {
-            byID[p.device_id] = p
-        }
-        for sess in sessions.values {
-            if let sSnap = sess.bridge.getIdentitySnapshot() {
-                for p in sSnap.trusted_peers {
-                    if let ex = byID[p.device_id] {
-                        if p.last_connected_ms >= ex.last_connected_ms {
-                            byID[p.device_id] = p
-                        }
-                    } else {
-                        byID[p.device_id] = p
-                    }
-                }
+            let translated = L10n.translateCoreMessage(snap.coord_status)
+            if coordStatusText != translated {
+                coordStatusText = translated
             }
         }
-        let mergedTrusted = byID.values.sorted { $0.last_connected_ms > $1.last_connected_ms }
-        trustedPeers = mergedTrusted
-        deviceBook.syncFromTrustedPeers(mergedTrusted)
+        // `SHARED_IDENTITIES` in openuu-core shares the same `DeviceIdentity` across `hostBridge`
+        // and all `RemotePeerSession` bridges, so `snap.trusted_peers` is already authoritative.
+        let mergedTrusted = snap.trusted_peers.sorted { $0.last_connected_ms > $1.last_connected_ms }
+        if trustedPeers != mergedTrusted {
+            trustedPeers = mergedTrusted
+            deviceBook.syncFromTrustedPeers(mergedTrusted)
+        }
 
         if syncWanFields {
             if wanCoordURL != snap.wan_config.coord_url {

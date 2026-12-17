@@ -4,9 +4,9 @@
 //! for Wayland Portal & GNOME Mutter streams.
 
 use std::os::unix::io::RawFd;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gstreamer as gst;
 use gstreamer::prelude::*;
@@ -404,11 +404,32 @@ fn now_us() -> u64 {
         .unwrap_or(0)
 }
 
-/// Multi-pass static-frame residual refinement parameters (200 ms idle -> up to 8 passes -> stop < 512 B).
-const REFINE_MAX_PASSES: u8 = 8;
-const REFINE_INITIAL_DELAY_MS: u64 = 200;
-const REFINE_STEP_MS: u64 = 45;
-const REFINE_DONE_BYTES: usize = 512;
+const MAX_IDLE_REFINE_PASSES: u8 = 6;
+const IDLE_REFINE_START: Duration = Duration::from_millis(180);
+const IDLE_REFINE_DONE_BYTES: usize = 512;
+
+/// Pure decision helper for X11 post-motion multi-pass residual refinement.
+fn should_run_idle_refine(
+    refine_remaining: &mut u8,
+    last_encoded_bytes: usize,
+    since_motion: Duration,
+    since_push: Duration,
+    fps: u32,
+) -> bool {
+    if *refine_remaining == 0 {
+        return false;
+    }
+    if last_encoded_bytes < IDLE_REFINE_DONE_BYTES {
+        *refine_remaining = 0;
+        return false;
+    }
+    let min_step = Duration::from_millis((1000 / fps.max(1)).max(40) as u64);
+    if since_motion < IDLE_REFINE_START || since_push < min_step {
+        return false;
+    }
+    *refine_remaining -= 1;
+    true
+}
 
 /// Raw BGRx frame encoder used by X11 full-screen and `XComposite` single-window capture.
 pub struct BgraVideoEncoder {
@@ -419,10 +440,10 @@ pub struct BgraVideoEncoder {
     start_instant: Instant,
     last_hash: u64,
     frames_pushed: u64,
-    refine_passes_left: u8,
-    last_change_at: Instant,
-    last_refine_at: Instant,
-    last_encoded_bytes: Arc<std::sync::atomic::AtomicUsize>,
+    last_motion_at: Instant,
+    last_push_at: Instant,
+    refine_remaining: u8,
+    last_encoded_bytes: Arc<AtomicUsize>,
 }
 
 impl BgraVideoEncoder {
@@ -469,8 +490,8 @@ impl BgraVideoEncoder {
 
         let rep_w = params.reported_w;
         let rep_h = params.reported_h;
-        let last_encoded_bytes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let last_encoded_bytes_cb = Arc::clone(&last_encoded_bytes);
+        let last_encoded_bytes = Arc::new(AtomicUsize::new(usize::MAX));
+        let encoded_bytes_cb = last_encoded_bytes.clone();
 
         appsink.set_callbacks(
             gst_app::AppSinkCallbacks::builder()
@@ -481,8 +502,11 @@ impl BgraVideoEncoder {
                     let map = buffer.map_readable().map_err(|_| gst::FlowError::Error)?;
                     let data = map.as_slice();
                     if !data.is_empty() {
-                        last_encoded_bytes_cb.store(data.len(), std::sync::atomic::Ordering::Relaxed);
                         let kf = !is_delta || is_annexb_keyframe(actual_codec, data);
+                        encoded_bytes_cb.store(
+                            if kf { usize::MAX } else { data.len() },
+                            Ordering::Relaxed,
+                        );
                         let flags = if kf { VIDEO_FLAG_KEYFRAME } else { 0 };
                         on_encoded(actual_codec, flags, window_id, now_us(), rep_w, rep_h, data);
                     }
@@ -504,9 +528,9 @@ impl BgraVideoEncoder {
             start_instant: now,
             last_hash: 0,
             frames_pushed: 0,
-            refine_passes_left: 0,
-            last_change_at: now,
-            last_refine_at: now,
+            last_motion_at: now,
+            last_push_at: now,
+            refine_remaining: MAX_IDLE_REFINE_PASSES,
             last_encoded_bytes,
         })
     }
@@ -545,42 +569,27 @@ impl BgraVideoEncoder {
     }
 
     /// Pushes a BGRx frame (`src_w * src_h * 4` bytes). Automatically skips identical idle frames
-    /// unless `force_push` is true (e.g. keyframe requested or initial startup frames), while
-    /// running multi-pass residual refinement after 200 ms of stillness (up to 8 passes, stopping
-    /// early once encoded residual drops below 512 bytes).
+    /// after running up to 6 post-motion residual refinement passes (starting 180 ms after motion stops
+    /// and terminating early once an encoded residual delta is < 512 B).
     pub fn push_bgrx_frame(&mut self, bgrx: &[u8], force_push: bool) -> Result<bool, String> {
         let now = Instant::now();
         let hash = fast_sample_hash(bgrx);
-        let unchanged = !force_push && self.frames_pushed > 3 && hash == self.last_hash;
-        if unchanged {
-            if self.refine_passes_left == 0 {
+        if !force_push && self.frames_pushed > 3 && hash == self.last_hash {
+            let last_bytes = self.last_encoded_bytes.load(Ordering::Relaxed);
+            if !should_run_idle_refine(
+                &mut self.refine_remaining,
+                last_bytes,
+                now.saturating_duration_since(self.last_motion_at),
+                now.saturating_duration_since(self.last_push_at),
+                self.params.fps,
+            ) {
                 return Ok(false);
             }
-            let is_first = self.refine_passes_left == REFINE_MAX_PASSES;
-            let ready = if is_first {
-                now.saturating_duration_since(self.last_change_at).as_millis() as u64
-                    >= REFINE_INITIAL_DELAY_MS
-            } else {
-                let last_bytes = self
-                    .last_encoded_bytes
-                    .load(std::sync::atomic::Ordering::Relaxed);
-                if last_bytes > 0 && last_bytes < REFINE_DONE_BYTES {
-                    self.refine_passes_left = 0;
-                    return Ok(false);
-                }
-                now.saturating_duration_since(self.last_refine_at).as_millis() as u64
-                    >= REFINE_STEP_MS
-            };
-            if !ready {
-                return Ok(false);
-            }
-            self.refine_passes_left -= 1;
-            self.last_refine_at = now;
         } else {
             self.last_hash = hash;
-            self.refine_passes_left = REFINE_MAX_PASSES;
-            self.last_change_at = now;
-            self.last_refine_at = now;
+            self.last_motion_at = now;
+            self.refine_remaining = MAX_IDLE_REFINE_PASSES;
+            self.last_encoded_bytes.store(usize::MAX, Ordering::Relaxed);
         }
 
         if force_push {
@@ -599,6 +608,7 @@ impl BgraVideoEncoder {
         self.appsrc
             .push_buffer(buf)
             .map_err(|e| format!("appsrc push failed: {e}"))?;
+        self.last_push_at = now;
         self.frames_pushed += 1;
         Ok(true)
     }
@@ -816,6 +826,34 @@ mod tests {
             StreamNetworkTier::Lan, 0, 0, q);
         assert_eq!((lan.enc_w, lan.enc_h, lan.fps), (2560, 1440, 60));
         assert_eq!(budget.limit(ClientStreamQualityConfig::preset(1)).max_long_edge, 480);
+
+        // Multi-pass idle residual refinement helper
+        let mut rem = MAX_IDLE_REFINE_PASSES;
+        assert!(!should_run_idle_refine(
+            &mut rem,
+            4096,
+            Duration::from_millis(120),
+            Duration::from_millis(50),
+            60
+        ));
+        assert_eq!(rem, 6);
+        assert!(should_run_idle_refine(
+            &mut rem,
+            4096,
+            Duration::from_millis(200),
+            Duration::from_millis(45),
+            60
+        ));
+        assert_eq!(rem, 5);
+        // Converged delta (< 512 B) zeroes remaining passes immediately
+        assert!(!should_run_idle_refine(
+            &mut rem,
+            240,
+            Duration::from_millis(260),
+            Duration::from_millis(45),
+            60
+        ));
+        assert_eq!(rem, 0);
     }
 
     #[test]

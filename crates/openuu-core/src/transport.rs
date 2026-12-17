@@ -177,7 +177,8 @@ impl ServerCertVerifier for PinnedOrTofuVerifier {
     }
 }
 
-/// Low-latency LAN QUIC profile (safe 1200-byte initial MTU for WireGuard/Tailscale/IPv6 compatibility).
+/// Low-latency LAN / Tailscale QUIC profile (safe 1200-byte initial MTU for WireGuard/Tailscale/IPv6 compatibility).
+/// Uses BBR so sporadic Wi-Fi / AWDL packet loss does not multiplicatively halve the congestion window like Cubic.
 fn lan_transport_config() -> Arc<TransportConfig> {
     let mut cfg = TransportConfig::default();
     cfg.keep_alive_interval(Some(Duration::from_secs(2)));
@@ -203,7 +204,8 @@ fn lan_transport_config() -> Arc<TransportConfig> {
     Arc::new(cfg)
 }
 
-/// WAN / Public IPv6 / DDNS QUIC profile: avoids 2 MiB initial burst that causes ISP router Bufferbloat.
+/// WAN / Public IPv6 / DDNS QUIC profile: uses BBR without an oversized initial burst so cross-ISP links
+/// sustain throughput under random loss without triggering home-router bufferbloat.
 pub(crate) fn wan_transport_config() -> Arc<TransportConfig> {
     let mut cfg = TransportConfig::default();
     cfg.keep_alive_interval(Some(Duration::from_secs(3)));
