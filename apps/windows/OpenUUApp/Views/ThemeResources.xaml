@@ -3,25 +3,25 @@
                     xmlns:views="clr-namespace:OpenUU.Views">
 
     <!-- ================================================================== -->
-    <!-- COLOR PALETTE (Modern Clean Desktop Theme matching OpenUU Brand)   -->
+    <!-- COLOR PALETTE (Windows 11 Fluent Neutral Mica Desktop Theme)       -->
     <!-- ================================================================== -->
-    <SolidColorBrush x:Key="AppWindowBg" Color="#F8FAFC" />
-    <SolidColorBrush x:Key="SidebarBg" Color="#F1F5F9" />
+    <SolidColorBrush x:Key="AppWindowBg" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="SidebarBg" Color="#F3F3F3" />
     <SolidColorBrush x:Key="CardBg" Color="#FFFFFF" />
-    <SolidColorBrush x:Key="SubtleSurfaceBg" Color="#F1F5F9" />
-    <SolidColorBrush x:Key="CardBorder" Color="#E2E8F0" />
-    <SolidColorBrush x:Key="DividerBrush" Color="#E2E8F0" />
-    <SolidColorBrush x:Key="ControlBorder" Color="#CBD5E1" />
-    <SolidColorBrush x:Key="ControlBorderHover" Color="#94A3B8" />
-    <SolidColorBrush x:Key="TextPrimary" Color="#0F172A" />
-    <SolidColorBrush x:Key="TextSecondary" Color="#64748B" />
-    <SolidColorBrush x:Key="TextPlaceholder" Color="#94A3B8" />
-    <SolidColorBrush x:Key="AccentBrush" Color="#0284C7" />
-    <SolidColorBrush x:Key="AccentHoverBrush" Color="#0369A1" />
-    <SolidColorBrush x:Key="AccentPressedBrush" Color="#075985" />
-    <SolidColorBrush x:Key="AccentSoftBg" Color="#E0F2FE" />
+    <SolidColorBrush x:Key="SubtleSurfaceBg" Color="#F7F7F9" />
+    <SolidColorBrush x:Key="CardBorder" Color="#E5E7EB" />
+    <SolidColorBrush x:Key="DividerBrush" Color="#E8EAEE" />
+    <SolidColorBrush x:Key="ControlBorder" Color="#D1D5DB" />
+    <SolidColorBrush x:Key="ControlBorderHover" Color="#9CA3AF" />
+    <SolidColorBrush x:Key="TextPrimary" Color="#111318" />
+    <SolidColorBrush x:Key="TextSecondary" Color="#5B6270" />
+    <SolidColorBrush x:Key="TextPlaceholder" Color="#8C93A0" />
+    <SolidColorBrush x:Key="AccentBrush" Color="#0F6CBD" />
+    <SolidColorBrush x:Key="AccentHoverBrush" Color="#115EA3" />
+    <SolidColorBrush x:Key="AccentPressedBrush" Color="#0F548C" />
+    <SolidColorBrush x:Key="AccentSoftBg" Color="#EBF3FC" />
     <SolidColorBrush x:Key="OnlineGreen" Color="#16A34A" />
-    <SolidColorBrush x:Key="OnlineGreenSoft" Color="#DCFCE7" />
+    <SolidColorBrush x:Key="OnlineGreenSoft" Color="#E6F6EC" />
     <SolidColorBrush x:Key="DangerRed" Color="#DC2626" />
     <SolidColorBrush x:Key="DangerRedSoft" Color="#FEE2E2" />
     <SolidColorBrush x:Key="WarnAmber" Color="#D97706" />

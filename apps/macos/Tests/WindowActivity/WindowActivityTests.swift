@@ -90,4 +90,22 @@ final class WindowActivityTests: XCTestCase {
         engine.applyDesktopActivity(.active)
         XCTAssertEqual(engine.effectiveTargetFPS(baseFPS: 60, encodedPixels: 1280 * 720), 60)
     }
+
+    func testIdleCadenceOnlyOnActiveDirectStreams() {
+        let engine = ScreenCaptureEngine()
+        engine.networkTier = .lan
+        XCTAssertNil(engine.idleCadenceInterval(frameInterval: 1.0 / 60.0))
+        engine.networkTier = .wanRelay
+        XCTAssertNil(engine.idleCadenceInterval(frameInterval: 1.0 / 30.0))
+
+        engine.networkTier = .wanDirect
+        // 静止时最高 30fps，采集本身更慢时跟随采集间隔。
+        XCTAssertEqual(engine.idleCadenceInterval(frameInterval: 1.0 / 45.0)!, 1.0 / 30.0, accuracy: 1e-9)
+        XCTAssertEqual(engine.idleCadenceInterval(frameInterval: 1.0 / 20.0)!, 1.0 / 20.0, accuracy: 1e-9)
+
+        engine.applyDesktopActivity(.background)
+        XCTAssertNil(engine.idleCadenceInterval(frameInterval: 1.0 / 30.0))
+        engine.applyDesktopActivity(.active)
+        XCTAssertNotNil(engine.idleCadenceInterval(frameInterval: 1.0 / 30.0))
+    }
 }

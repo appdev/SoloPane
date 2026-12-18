@@ -414,6 +414,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     private var expectedCaptureHeight: Int = 0
     private var idleRefineWorkItem: DispatchWorkItem?
     private var idleRefinement = IdleRefinementState()
+    /// 直连时的保底出帧定时器：一个帧间隔内没编过帧，就重编最后一帧。
+    private var idleCadenceWorkItem: DispatchWorkItem?
     // Phase 0 latency instrumentation: map CMTime PTS (microseconds) -> capture Unix epoch microseconds.
     private let captureTimestampLock = NSLock()
     private var captureEpochByPTSUS: [Int64: UInt64] = [:]
@@ -710,6 +712,15 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         guard (activeTransportBudget?.maxFPS ?? 60) > 10,
               clientQuality.mode != .locked || frameInterval < 0.1 else { return nil }
         return 0.180
+    }
+
+    /// 直连时静止画面的出帧间隔，最高 30fps。画面不动也持续出 P 帧：编码器逐帧补残差，
+    /// 文字自然变清晰；接收端也能在一帧之内发现丢包，不用等到下一次画面变化。
+    /// 中继带宽紧，局域网用不着，后台窗口和弹出菜单也不需要，这些情况返回 nil。
+    func idleCadenceInterval(frameInterval: TimeInterval) -> TimeInterval? {
+        guard networkTier == .wanDirect else { return nil }
+        guard desktopActivityState == .active, !mobilePaused, !isFloatingPopover else { return nil }
+        return max(1.0 / 30.0, frameInterval)
     }
 
     func startCapture(
@@ -1536,7 +1547,46 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             pendingKeyframe?.cancel()
             pendingKeyframe = nil
         }
+        if status == noErr { armIdleCadence() }
         return status
+    }
+
+    /// 每次成功送编后重新计时；到点时还没有新帧，就把最后一帧再编一次。
+    private func armIdleCadence() {
+        idleCadenceWorkItem?.cancel()
+        idleCadenceWorkItem = nil
+        let frameInterval = currentConfig?.minimumFrameInterval.seconds ?? 0
+        guard let interval = idleCadenceInterval(frameInterval: frameInterval) else { return }
+        let generation = encoderGeneration
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.idleCadenceWorkItem = nil
+            let currentInterval = self.currentConfig?.minimumFrameInterval.seconds ?? 0
+            guard !self.streamPaused, self.stream != nil, self.encoderGeneration == generation,
+                  self.idleCadenceInterval(frameInterval: currentInterval) != nil,
+                  let session = self.compressionSession,
+                  let buf = self.lastEncodedPixelBuffer else { return }
+            // SCStream 的 PTS 用的是主机时钟，这里也取主机时钟，并保证严格递增。
+            let now = CMClockGetTime(CMClockGetHostTimeClock())
+            let pts = self.lastEncodedPTS.isValid
+                ? CMTimeMaximum(now, CMTimeAdd(self.lastEncodedPTS, CMTime(value: 1, timescale: 1_000)))
+                : now
+            self.lastEncodedPTS = pts
+            self.recordCaptureTimestamp(for: pts, epochUS: self.nextMonotonicEpochUS())
+            var props: CFDictionary?
+            if self.forceNextKeyframe {
+                self.forceNextKeyframe = false
+                props = [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary
+            }
+            self.encodeFrame(session: session, imageBuffer: buf, presentationTimeStamp: pts, frameProperties: props)
+        }
+        idleCadenceWorkItem = item
+        captureQueue.asyncAfter(deadline: .now() + interval, execute: item)
+    }
+
+    private func cancelIdleCadence() {
+        idleCadenceWorkItem?.cancel()
+        idleCadenceWorkItem = nil
     }
 
     func setStreamPaused(_ paused: Bool) {
@@ -1575,6 +1625,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             idleRefineWorkItem?.cancel()
             idleRefineWorkItem = nil
             idleRefinement.reset()
+            cancelIdleCadence()
         }
         if wasPaused && !streamPaused { requestKeyframeOnQueue(urgent: urgent) }
     }
@@ -1664,6 +1715,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             self.idleRefineWorkItem?.cancel()
             self.idleRefineWorkItem = nil
             self.idleRefinement.reset()
+            self.cancelIdleCadence()
             self.lastEncodedPixelBuffer = nil
             self.cropPool = nil
             self.invalidateAllEncoders()
@@ -1857,7 +1909,11 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         }
         Self.tagBufferWithCanonicalSRGB(bufferToEncode)
 
-        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        // 保底帧按回调时刻打时间戳，可能比稍后到达的真实帧还晚，这里保证送编时间戳严格递增。
+        let capturedPTS = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        let pts = lastEncodedPTS.isValid && capturedPTS.isValid
+            ? CMTimeMaximum(capturedPTS, CMTimeAdd(lastEncodedPTS, CMTime(value: 1, timescale: 1_000)))
+            : capturedPTS
         let effectiveCaptureEpochUS = captureEpochUS ?? nextMonotonicEpochUS()
         recordCaptureTimestamp(for: pts, epochUS: effectiveCaptureEpochUS)
         self.lastEncodedPixelBuffer = bufferToEncode

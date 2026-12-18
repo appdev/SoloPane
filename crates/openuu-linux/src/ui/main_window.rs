@@ -79,8 +79,14 @@ impl MainWindow {
             .build();
 
         let header = gtk4::HeaderBar::new();
+        header.set_show_title_buttons(true);
+        let header_title = gtk4::Label::new(Some(tr("设备", "Devices")));
+        header_title.add_css_class("heading");
+        header.set_title_widget(Some(&header_title));
+
         let ver_badge = gtk4::Label::new(Some(&format!("v{}", CoreBridge::core_version())));
         ver_badge.add_css_class("dim-label");
+        ver_badge.add_css_class("caption");
         header.pack_end(&ver_badge);
         win.set_titlebar(Some(&header));
 
@@ -90,11 +96,111 @@ impl MainWindow {
         stack.set_hexpand(true);
         stack.set_vexpand(true);
 
-        let sidebar = gtk4::StackSidebar::new();
-        sidebar.set_stack(&stack);
-        sidebar.set_size_request(200, -1);
+        // Native GNOME navigation sidebar: primary views at top, tools quietly anchored at bottom
+        let sidebar_box = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+        sidebar_box.set_size_request(216, -1);
+        sidebar_box.set_margin_top(10);
+        sidebar_box.set_margin_bottom(10);
+        sidebar_box.set_margin_start(8);
+        sidebar_box.set_margin_end(8);
 
-        split.append(&sidebar);
+        let primary_nav = gtk4::ListBox::new();
+        primary_nav.add_css_class("navigation-sidebar");
+        primary_nav.set_selection_mode(gtk4::SelectionMode::Single);
+
+        let secondary_nav = gtk4::ListBox::new();
+        secondary_nav.add_css_class("navigation-sidebar");
+        secondary_nav.set_selection_mode(gtk4::SelectionMode::Single);
+
+        let make_nav_row = |icon_name: &str, label_text: &str, page_id: &str| -> gtk4::ListBoxRow {
+            let row = gtk4::ListBoxRow::new();
+            row.set_widget_name(page_id);
+            let h = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+            h.set_margin_top(7);
+            h.set_margin_bottom(7);
+            h.set_margin_start(8);
+            h.set_margin_end(8);
+            let icon = gtk4::Image::from_icon_name(icon_name);
+            let lbl = gtk4::Label::new(Some(label_text));
+            lbl.set_xalign(0.0);
+            lbl.set_hexpand(true);
+            h.append(&icon);
+            h.append(&lbl);
+            row.set_child(Some(&h));
+            row
+        };
+
+        let row_devices = make_nav_row("computer-symbolic", tr("设备", "Devices"), "devices");
+        let row_remote = make_nav_row(
+            "network-transmit-receive-symbolic",
+            tr("连接与本机", "Connect & Host"),
+            "remote",
+        );
+        primary_nav.append(&row_devices);
+        primary_nav.append(&row_remote);
+
+        let spacer = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        spacer.set_vexpand(true);
+
+        let row_diag = make_nav_row(
+            "utilities-system-monitor-symbolic",
+            tr("链路诊断", "Link Diagnostics"),
+            "diag",
+        );
+        let row_security = make_nav_row(
+            "security-high-symbolic",
+            tr("安全与权限", "Permissions"),
+            "security",
+        );
+        let row_settings =
+            make_nav_row("emblem-system-symbolic", tr("设置", "Settings"), "settings");
+        secondary_nav.append(&row_diag);
+        secondary_nav.append(&row_security);
+        secondary_nav.append(&row_settings);
+
+        sidebar_box.append(&primary_nav);
+        sidebar_box.append(&spacer);
+        sidebar_box.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+        sidebar_box.append(&secondary_nav);
+
+        // Wire mutually exclusive primary/secondary navigation selection
+        {
+            let stack_c = stack.clone();
+            let sec_c = secondary_nav.clone();
+            let title_c = header_title.clone();
+            primary_nav.connect_row_selected(move |_, row| {
+                if let Some(r) = row {
+                    sec_c.unselect_all();
+                    let name = r.widget_name();
+                    stack_c.set_visible_child_name(name.as_str());
+                    let title = match name.as_str() {
+                        "devices" => tr("设备", "Devices"),
+                        _ => tr("连接与本机", "Connect & Host"),
+                    };
+                    title_c.set_text(title);
+                }
+            });
+        }
+        {
+            let stack_c = stack.clone();
+            let pri_c = primary_nav.clone();
+            let title_c = header_title.clone();
+            secondary_nav.connect_row_selected(move |_, row| {
+                if let Some(r) = row {
+                    pri_c.unselect_all();
+                    let name = r.widget_name();
+                    stack_c.set_visible_child_name(name.as_str());
+                    let title = match name.as_str() {
+                        "diag" => tr("链路诊断", "Link Diagnostics"),
+                        "security" => tr("安全与权限", "Permissions"),
+                        _ => tr("设置", "Settings"),
+                    };
+                    title_c.set_text(title);
+                }
+            });
+        }
+
+        split.append(&sidebar_box);
         split.append(&gtk4::Separator::new(gtk4::Orientation::Vertical));
         split.append(&stack);
         win.set_child(Some(&split));
@@ -149,14 +255,14 @@ impl MainWindow {
         });
 
         stack.add_titled(
-            &mw.build_remote_home_page(),
-            Some("remote"),
-            tr("远程控制", "Remote Control"),
-        );
-        stack.add_titled(
             &mw.build_device_book_page(),
             Some("devices"),
-            tr("设备列表", "Devices"),
+            tr("设备", "Devices"),
+        );
+        stack.add_titled(
+            &mw.build_remote_home_page(),
+            Some("remote"),
+            tr("连接与本机", "Connect & Host"),
         );
         stack.add_titled(
             &mw.build_diagnostics_page(),
@@ -171,8 +277,9 @@ impl MainWindow {
         stack.add_titled(
             &mw.build_settings_page(),
             Some("settings"),
-            tr("设置与更新", "Settings"),
+            tr("设置", "Settings"),
         );
+        primary_nav.select_row(Some(&row_devices));
 
         mw.refresh_identity_and_status();
         mw.refresh_lan_peers();
@@ -226,8 +333,9 @@ impl MainWindow {
         page.set_margin_start(24);
         page.set_margin_end(24);
 
-        // 1. Local Identity & Host Sharing Card
-        let host_frame = gtk4::Frame::new(Some(tr("允许远程控制本机", "Allow Remote Control of This Linux PC")));
+        // 1. Local Identity & Host Sharing Card (Native Adwaita Card)
+        let host_frame = gtk4::Frame::new(None);
+        host_frame.add_css_class("card");
         let host_box = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
         host_box.set_margin_top(14);
         host_box.set_margin_bottom(14);
@@ -257,7 +365,8 @@ impl MainWindow {
 
         let btn_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         let copy_code_btn = gtk4::Button::with_label(tr("复制设备码", "Copy Code"));
-        let copy_ticket_btn = gtk4::Button::with_label(tr("复制免配置连接票据", "Copy openuu:// Ticket"));
+        let copy_ticket_btn =
+            gtk4::Button::with_label(tr("复制免配置连接票据", "Copy openuu:// Ticket"));
         let regen_pin_btn = gtk4::Button::with_label(tr("刷新验证码", "Refresh PIN"));
 
         let host_switch = gtk4::Switch::new();
@@ -323,8 +432,9 @@ impl MainWindow {
         host_box.append(&self.host_status_label);
         host_frame.set_child(Some(&host_box));
 
-        // 2. Connect to Remote Device Card
-        let conn_frame = gtk4::Frame::new(Some(tr("远程控制其他设备", "Control a Remote Device")));
+        // 2. Connect to Remote Device Card (Native Adwaita Card)
+        let conn_frame = gtk4::Frame::new(None);
+        conn_frame.add_css_class("card");
         let conn_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
         conn_box.set_margin_top(14);
         conn_box.set_margin_bottom(14);
@@ -440,7 +550,7 @@ impl MainWindow {
     }
 
     fn build_diagnostics_page(self: &Rc<Self>) -> gtk4::Box {
-        let page = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+        let page = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
         page.set_margin_top(20);
         page.set_margin_bottom(20);
         page.set_margin_start(24);
@@ -454,10 +564,21 @@ impl MainWindow {
         desc.set_wrap(true);
         desc.add_css_class("dim-label");
 
+        let input_card = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        input_card.add_css_class("card");
+        input_card.set_margin_top(2);
         let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        row.set_hexpand(true);
+        row.set_margin_top(12);
+        row.set_margin_bottom(12);
+        row.set_margin_start(14);
+        row.set_margin_end(14);
         let target_entry = gtk4::Entry::new();
         target_entry.set_hexpand(true);
-        target_entry.set_placeholder_text(Some(tr("目标设备码 / IP / 票据", "Target Device Code / IP / Ticket")));
+        target_entry.set_placeholder_text(Some(tr(
+            "目标设备码 / IP / 票据",
+            "Target Device Code / IP / Ticket",
+        )));
         let pin_entry = gtk4::PasswordEntry::new();
         pin_entry.set_show_peek_icon(true);
         pin_entry.set_placeholder_text(Some("PIN"));
@@ -467,19 +588,21 @@ impl MainWindow {
         row.append(&target_entry);
         row.append(&pin_entry);
         row.append(&run_btn);
+        input_card.append(&row);
 
         let text_view = gtk4::TextView::new();
         text_view.set_editable(false);
         text_view.set_monospace(true);
-        text_view.set_top_margin(10);
-        text_view.set_bottom_margin(10);
-        text_view.set_left_margin(10);
-        text_view.set_right_margin(10);
+        text_view.set_top_margin(12);
+        text_view.set_bottom_margin(12);
+        text_view.set_left_margin(14);
+        text_view.set_right_margin(14);
 
         let scroller = gtk4::ScrolledWindow::builder()
             .vexpand(true)
             .child(&text_view)
             .build();
+        scroller.add_css_class("card");
 
         {
             let core = self.core.clone();
@@ -518,7 +641,7 @@ impl MainWindow {
         }
 
         page.append(&desc);
-        page.append(&row);
+        page.append(&input_card);
         page.append(&scroller);
         page
     }
@@ -527,19 +650,24 @@ impl MainWindow {
         let scroller = gtk4::ScrolledWindow::builder()
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .build();
-        let page = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
+        let page = gtk4::Box::new(gtk4::Orientation::Vertical, 20);
         page.set_margin_top(20);
-        page.set_margin_bottom(20);
-        page.set_margin_start(24);
-        page.set_margin_end(24);
+        page.set_margin_bottom(24);
+        page.set_margin_start(28);
+        page.set_margin_end(28);
 
-        let env_frame = gtk4::Frame::new(Some(tr(
-            "Linux 桌面合成器与单窗远控能力状态",
+        let env_hdr = gtk4::Label::new(Some(tr(
+            "Linux 桌面合成器与单窗远控能力",
             "Linux Display Server & Single-Window Capability",
         )));
+        env_hdr.set_xalign(0.0);
+        env_hdr.add_css_class("heading");
+
+        let env_card = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+        env_card.add_css_class("card");
         let env_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
-        env_box.set_margin_top(12);
-        env_box.set_margin_bottom(12);
+        env_box.set_margin_top(14);
+        env_box.set_margin_bottom(14);
         env_box.set_margin_start(16);
         env_box.set_margin_end(16);
 
@@ -553,6 +681,7 @@ impl MainWindow {
 
         let ext_feedback = gtk4::Label::new(None);
         ext_feedback.set_xalign(0.0);
+        ext_feedback.set_wrap(true);
         ext_feedback.add_css_class("dim-label");
 
         {
@@ -591,18 +720,25 @@ impl MainWindow {
         env_box.append(&self.perm_summary_label);
         env_box.append(&action_row);
         env_box.append(&ext_feedback);
-        env_frame.set_child(Some(&env_box));
+        env_card.append(&env_box);
 
+        let env_group = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+        env_group.append(&env_hdr);
+        env_group.append(&env_card);
+
+        let trusted_group = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
         let trusted_hdr = gtk4::Label::new(Some(tr(
             "已信任控制端设备（允许免验证码重连本机）",
             "Trusted Controllers (Passwordless Reconnect)",
         )));
         trusted_hdr.set_xalign(0.0);
         trusted_hdr.add_css_class("heading");
+        self.trusted_list_box.add_css_class("boxed-list");
+        trusted_group.append(&trusted_hdr);
+        trusted_group.append(&self.trusted_list_box);
 
-        page.append(&env_frame);
-        page.append(&trusted_hdr);
-        page.append(&self.trusted_list_box);
+        page.append(&env_group);
+        page.append(&trusted_group);
 
         scroller.set_child(Some(&page));
         scroller
@@ -612,22 +748,68 @@ impl MainWindow {
         let scroller = gtk4::ScrolledWindow::builder()
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .build();
-        let page = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
+        let page = gtk4::Box::new(gtk4::Orientation::Vertical, 22);
         page.set_margin_top(20);
-        page.set_margin_bottom(20);
-        page.set_margin_start(24);
-        page.set_margin_end(24);
+        page.set_margin_bottom(28);
+        page.set_margin_start(28);
+        page.set_margin_end(28);
 
-        // General Preferences
-        let pref_frame = gtk4::Frame::new(Some(tr("通用与画面偏好", "General & Stream Preferences")));
-        let pref_grid = gtk4::Grid::builder()
-            .row_spacing(10)
-            .column_spacing(16)
-            .margin_top(12)
-            .margin_bottom(12)
-            .margin_start(16)
-            .margin_end(16)
-            .build();
+        // Helper: GNOME Adwaita-style boxed preference group
+        let make_group = |title: &str| -> (gtk4::Box, gtk4::ListBox) {
+            let group = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+            let hdr = gtk4::Label::new(Some(title));
+            hdr.set_xalign(0.0);
+            hdr.add_css_class("heading");
+            let list = gtk4::ListBox::new();
+            list.set_selection_mode(gtk4::SelectionMode::None);
+            list.add_css_class("boxed-list");
+            group.append(&hdr);
+            group.append(&list);
+            (group, list)
+        };
+
+        // Helper: GNOME ActionRow-style preference row
+        let make_row = |title: &str, subtitle: Option<&str>, trailing: &gtk4::Widget| -> gtk4::ListBoxRow {
+            let row = gtk4::ListBoxRow::new();
+            row.set_activatable(false);
+            let h = gtk4::Box::new(gtk4::Orientation::Horizontal, 16);
+            h.set_margin_top(11);
+            h.set_margin_bottom(11);
+            h.set_margin_start(16);
+            h.set_margin_end(16);
+            let text_box = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+            text_box.set_hexpand(true);
+            text_box.set_valign(gtk4::Align::Center);
+            let lbl = gtk4::Label::new(Some(title));
+            lbl.set_xalign(0.0);
+            lbl.set_wrap(true);
+            text_box.append(&lbl);
+            if let Some(sub) = subtitle {
+                let sub_lbl = gtk4::Label::new(Some(sub));
+                sub_lbl.set_xalign(0.0);
+                sub_lbl.set_wrap(true);
+                sub_lbl.add_css_class("dim-label");
+                sub_lbl.add_css_class("caption");
+                text_box.append(&sub_lbl);
+            }
+            trailing.set_valign(gtk4::Align::Center);
+            h.append(&text_box);
+            h.append(trailing);
+            row.set_child(Some(&h));
+            row
+        };
+
+        // Helper: Native GNOME Switch row
+        let make_switch_row = |title: &str, subtitle: Option<&str>, active: bool| -> (gtk4::ListBoxRow, gtk4::Switch) {
+            let sw = gtk4::Switch::new();
+            sw.set_active(active);
+            let row = make_row(title, subtitle, sw.upcast_ref());
+            (row, sw)
+        };
+
+        // 1. General & Display Group
+        let (general_group, general_list) =
+            make_group(tr("常规与画面", "General & Display"));
 
         let lang_dd = gtk4::DropDown::from_strings(&["Auto", "简体中文", "English"]);
         let cur_lang_idx = match self.prefs.borrow().language {
@@ -658,34 +840,19 @@ impl MainWindow {
         };
         fps_dd.set_selected(fps_idx);
 
-        let dyn_res_chk = gtk4::CheckButton::with_label(tr(
-            "弱网自动动态分辨率调节",
-            "Adaptive Dynamic Resolution on WAN/Relay",
-        ));
-        dyn_res_chk.set_active(self.prefs.borrow().dynamic_resolution);
-
-        let mac_cmd_chk = gtk4::CheckButton::with_label(tr(
-            "远控 macOS 时将 Linux Ctrl 映射为 ⌘ Command",
-            "Map Linux Ctrl to ⌘ Command when controlling macOS",
-        ));
-        mac_cmd_chk.set_active(self.prefs.borrow().map_ctrl_to_mac_cmd);
-
-        let clip_chk = gtk4::CheckButton::with_label(tr(
-            "启用双向剪贴板同步（文本与截图）",
-            "Bidirectional Clipboard Sync (Text & Images)",
-        ));
-        clip_chk.set_active(self.prefs.borrow().clipboard_sync);
-
-        let lock_chk = gtk4::CheckButton::with_label(tr(
-            "断开远程连接后自动锁屏（被控端）",
-            "Auto-lock host screen when remote session disconnects",
-        ));
-        lock_chk.set_active(self.prefs.borrow().lock_screen_on_disconnect);
+        let (dyn_res_row, dyn_res_sw) = make_switch_row(
+            tr("弱网自动动态分辨率调节", "Adaptive Dynamic Resolution"),
+            Some(tr(
+                "在广域网或中继环境下自动平衡清晰度与流畅度",
+                "Automatically balance sharpness and smoothness over WAN/Relay",
+            )),
+            self.prefs.borrow().dynamic_resolution,
+        );
 
         {
             let prefs = self.prefs.clone();
             let hc = self.host_ctrl.clone();
-            let dr = dyn_res_chk.clone();
+            let dr = dyn_res_sw.clone();
             fps_dd.connect_selected_notify(move |dd| {
                 let fps = match dd.selected() {
                     0 => 30,
@@ -700,48 +867,34 @@ impl MainWindow {
         {
             let prefs = self.prefs.clone();
             let hc = self.host_ctrl.clone();
-            dyn_res_chk.connect_toggled(move |chk| {
-                let active = chk.is_active();
+            dyn_res_sw.connect_state_set(move |_, active| {
                 let fps = prefs.borrow().target_fps;
                 prefs.borrow_mut().dynamic_resolution = active;
                 prefs.borrow().save();
                 hc.set_stream_tuning(fps, active);
-            });
-        }
-        {
-            let prefs = self.prefs.clone();
-            mac_cmd_chk.connect_toggled(move |chk| {
-                prefs.borrow_mut().map_ctrl_to_mac_cmd = chk.is_active();
-                prefs.borrow().save();
-            });
-        }
-        {
-            let prefs = self.prefs.clone();
-            clip_chk.connect_toggled(move |chk| {
-                prefs.borrow_mut().clipboard_sync = chk.is_active();
-                prefs.borrow().save();
-            });
-        }
-        {
-            let prefs = self.prefs.clone();
-            let hc = self.host_ctrl.clone();
-            lock_chk.connect_toggled(move |chk| {
-                let active = chk.is_active();
-                prefs.borrow_mut().lock_screen_on_disconnect = active;
-                prefs.borrow().save();
-                hc.set_lock_on_disconnect(active);
+                glib::Propagation::Proceed
             });
         }
 
+        general_list.append(&make_row(
+            tr("界面语言", "Language"),
+            Some(tr("重启应用后生效", "Takes effect after restart")),
+            lang_dd.upcast_ref(),
+        ));
+        general_list.append(&make_row(
+            tr("受控端目标帧率", "Host Target FPS"),
+            None,
+            fps_dd.upcast_ref(),
+        ));
+        general_list.append(&dyn_res_row);
+
+        // 2. Synergy & Input Group
+        let (synergy_group, synergy_list) =
+            make_group(tr("协同与键鼠", "Sync & Input"));
+
         let kb_mode_dd = gtk4::DropDown::from_strings(&[
-            tr(
-                "智能本地输入法 (推荐，支持中英文与死键)",
-                "Smart Local IME (Recommended, ASCII, CJK & Dead Keys)",
-            ),
-            tr(
-                "纯物理按键直通 (适配远端输入法 / 游戏长按)",
-                "Raw Physical Keys (Remote OS IME / Gaming Key-Hold)",
-            ),
+            tr("智能本地输入法 (推荐)", "Smart Local IME (Recommended)"),
+            tr("纯物理按键直通", "Raw Physical Keys"),
         ]);
         kb_mode_dd.set_selected(match self.prefs.borrow().keyboard_mode {
             KeyboardInputMode::SmartIme => 0,
@@ -760,52 +913,108 @@ impl MainWindow {
             });
         }
 
-        pref_grid.attach(&gtk4::Label::new(Some(tr("界面语言 (重启生效):", "Language:"))), 0, 0, 1, 1);
-        pref_grid.attach(&lang_dd, 1, 0, 1, 1);
-        pref_grid.attach(&gtk4::Label::new(Some(tr("受控端目标帧率:", "Host Target FPS:"))), 0, 1, 1, 1);
-        pref_grid.attach(&fps_dd, 1, 1, 1, 1);
-        pref_grid.attach(&gtk4::Label::new(Some(tr("远控键盘模式:", "Keyboard Input:"))), 0, 2, 1, 1);
-        pref_grid.attach(&kb_mode_dd, 1, 2, 1, 1);
-        pref_grid.attach(&dyn_res_chk, 0, 3, 2, 1);
-        pref_grid.attach(&mac_cmd_chk, 0, 4, 2, 1);
-        pref_grid.attach(&clip_chk, 0, 5, 2, 1);
-        pref_grid.attach(&lock_chk, 0, 6, 2, 1);
+        let (mac_cmd_row, mac_cmd_sw) = make_switch_row(
+            tr(
+                "远控 macOS 时将 Linux Ctrl 映射为 ⌘ Command",
+                "Map Linux Ctrl to ⌘ Command when controlling macOS",
+            ),
+            None,
+            self.prefs.borrow().map_ctrl_to_mac_cmd,
+        );
+        {
+            let prefs = self.prefs.clone();
+            mac_cmd_sw.connect_state_set(move |_, active| {
+                prefs.borrow_mut().map_ctrl_to_mac_cmd = active;
+                prefs.borrow().save();
+                glib::Propagation::Proceed
+            });
+        }
 
-        // Lock-Screen Auto-Unlock (Host-Only)
-        let auto_unlock_chk = gtk4::CheckButton::with_label(tr(
-            "启用锁屏自动解锁（仅信任的老设备打开远程应用时触发）",
-            "Enable Lock-Screen Auto-Unlock (previously trusted peers only)",
-        ));
-        auto_unlock_chk.set_active(self.prefs.borrow().auto_unlock_enabled);
+        let (clip_row, clip_sw) = make_switch_row(
+            tr("双向剪贴板同步", "Bidirectional Clipboard Sync"),
+            Some(tr("自动同步文本与截图", "Sync text and screenshots across devices")),
+            self.prefs.borrow().clipboard_sync,
+        );
+        {
+            let prefs = self.prefs.clone();
+            clip_sw.connect_state_set(move |_, active| {
+                prefs.borrow_mut().clipboard_sync = active;
+                prefs.borrow().save();
+                glib::Propagation::Proceed
+            });
+        }
 
-        let relock_auto_chk = gtk4::CheckButton::with_label(tr(
-            "由自动解锁打开的会话，断开后重新锁屏",
-            "Re-lock screen on disconnect after auto-unlock",
+        synergy_list.append(&make_row(
+            tr("远控键盘模式", "Keyboard Input Mode"),
+            None,
+            kb_mode_dd.upcast_ref(),
         ));
-        relock_auto_chk.set_active(self.prefs.borrow().relock_after_auto_unlock);
+        synergy_list.append(&mac_cmd_row);
+        synergy_list.append(&clip_row);
+
+        // 3. Privacy & Lock-Screen Group
+        let (privacy_group, privacy_list) =
+            make_group(tr("隐私与锁屏", "Privacy & Lock Screen"));
+
+        let (lock_row, lock_sw) = make_switch_row(
+            tr("断开远程连接后自动锁屏", "Auto-Lock on Disconnect"),
+            Some(tr("作为被控端时生效", "Applies when this Linux PC is the host")),
+            self.prefs.borrow().lock_screen_on_disconnect,
+        );
+        {
+            let prefs = self.prefs.clone();
+            let hc = self.host_ctrl.clone();
+            lock_sw.connect_state_set(move |_, active| {
+                prefs.borrow_mut().lock_screen_on_disconnect = active;
+                prefs.borrow().save();
+                hc.set_lock_on_disconnect(active);
+                glib::Propagation::Proceed
+            });
+        }
+
+        let (auto_unlock_row, auto_unlock_sw) = make_switch_row(
+            tr("启用锁屏自动解锁", "Lock-Screen Auto-Unlock"),
+            Some(tr(
+                "仅信任的老设备打开远程应用时触发",
+                "Triggered only by previously trusted controllers",
+            )),
+            self.prefs.borrow().auto_unlock_enabled,
+        );
+
+        let (relock_auto_row, relock_auto_sw) = make_switch_row(
+            tr("自动解锁会话断开后重新锁屏", "Re-Lock After Auto-Unlock Session"),
+            None,
+            self.prefs.borrow().relock_after_auto_unlock,
+        );
 
         let unlock_method_dd = gtk4::DropDown::from_strings(&[
-            tr("systemd-logind 解锁（推荐，无需存密码）", "systemd-logind (Recommended, no password stored)"),
-            tr("键盘注入密码（Secret Service 存储）", "Keyboard Injection (Secret Service)"),
+            tr("systemd-logind（推荐）", "systemd-logind (Recommended)"),
+            tr("键盘注入密码（Secret Service）", "Keyboard Injection (Secret Service)"),
         ]);
         unlock_method_dd.set_selected(match self.prefs.borrow().auto_unlock_method {
             crate::models::AutoUnlockMethod::Logind => 0,
             crate::models::AutoUnlockMethod::KeyInject => 1,
         });
 
-        let secret_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let secret_list_row = gtk4::ListBoxRow::new();
+        secret_list_row.set_activatable(false);
+        let secret_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        secret_vbox.set_margin_top(10);
+        secret_vbox.set_margin_bottom(10);
+        secret_vbox.set_margin_start(16);
+        secret_vbox.set_margin_end(16);
+
+        let secret_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         let secret_entry = gtk4::PasswordEntry::new();
         secret_entry.set_hexpand(true);
         secret_entry.set_placeholder_text(Some(tr("输入本机登录密码", "Enter login password")));
         let save_secret_btn = gtk4::Button::with_label(tr("验证并保存", "Verify & Save"));
+        save_secret_btn.add_css_class("suggested-action");
         let clear_secret_btn = gtk4::Button::with_label(tr("清除凭据", "Clear"));
         clear_secret_btn.add_css_class("destructive-action");
         secret_row.append(&secret_entry);
         secret_row.append(&save_secret_btn);
         secret_row.append(&clear_secret_btn);
-        secret_row.set_visible(
-            self.prefs.borrow().auto_unlock_method == crate::models::AutoUnlockMethod::KeyInject,
-        );
 
         let unlock_status_lbl = gtk4::Label::new(Some(if self.host_ctrl.has_unlock_secret() {
             tr("已保存凭据 ✓", "Credential saved ✓")
@@ -814,14 +1023,21 @@ impl MainWindow {
         }));
         unlock_status_lbl.set_xalign(0.0);
         unlock_status_lbl.add_css_class("dim-label");
+        unlock_status_lbl.add_css_class("caption");
+
+        secret_vbox.append(&secret_row);
+        secret_vbox.append(&unlock_status_lbl);
+        secret_list_row.set_child(Some(&secret_vbox));
+        secret_list_row.set_visible(
+            self.prefs.borrow().auto_unlock_method == crate::models::AutoUnlockMethod::KeyInject,
+        );
 
         {
             let prefs = self.prefs.clone();
             let hc = self.host_ctrl.clone();
-            let relock = relock_auto_chk.clone();
+            let relock = relock_auto_sw.clone();
             let method_dd = unlock_method_dd.clone();
-            auto_unlock_chk.connect_toggled(move |chk| {
-                let enabled = chk.is_active();
+            auto_unlock_sw.connect_state_set(move |_, enabled| {
                 let method = if method_dd.selected() == 1 {
                     crate::models::AutoUnlockMethod::KeyInject
                 } else {
@@ -830,15 +1046,15 @@ impl MainWindow {
                 prefs.borrow_mut().auto_unlock_enabled = enabled;
                 prefs.borrow().save();
                 hc.set_auto_unlock_prefs(enabled, method, relock.is_active());
+                glib::Propagation::Proceed
             });
         }
         {
             let prefs = self.prefs.clone();
             let hc = self.host_ctrl.clone();
-            let enabled_chk = auto_unlock_chk.clone();
+            let enabled_sw = auto_unlock_sw.clone();
             let method_dd = unlock_method_dd.clone();
-            relock_auto_chk.connect_toggled(move |chk| {
-                let relock = chk.is_active();
+            relock_auto_sw.connect_state_set(move |_, relock| {
                 let method = if method_dd.selected() == 1 {
                     crate::models::AutoUnlockMethod::KeyInject
                 } else {
@@ -846,15 +1062,16 @@ impl MainWindow {
                 };
                 prefs.borrow_mut().relock_after_auto_unlock = relock;
                 prefs.borrow().save();
-                hc.set_auto_unlock_prefs(enabled_chk.is_active(), method, relock);
+                hc.set_auto_unlock_prefs(enabled_sw.is_active(), method, relock);
+                glib::Propagation::Proceed
             });
         }
         {
             let prefs = self.prefs.clone();
             let hc = self.host_ctrl.clone();
-            let enabled_chk = auto_unlock_chk.clone();
-            let relock = relock_auto_chk.clone();
-            let srow = secret_row.clone();
+            let enabled_sw = auto_unlock_sw.clone();
+            let relock = relock_auto_sw.clone();
+            let srow = secret_list_row.clone();
             unlock_method_dd.connect_selected_notify(move |dd| {
                 let method = if dd.selected() == 1 {
                     crate::models::AutoUnlockMethod::KeyInject
@@ -864,7 +1081,7 @@ impl MainWindow {
                 srow.set_visible(method == crate::models::AutoUnlockMethod::KeyInject);
                 prefs.borrow_mut().auto_unlock_method = method;
                 prefs.borrow().save();
-                hc.set_auto_unlock_prefs(enabled_chk.is_active(), method, relock.is_active());
+                hc.set_auto_unlock_prefs(enabled_sw.is_active(), method, relock.is_active());
             });
         }
         {
@@ -875,7 +1092,9 @@ impl MainWindow {
                 let raw = entry.text().to_string();
                 entry.set_text("");
                 match hc.save_unlock_secret(&raw) {
-                    Ok(()) => st_lbl.set_text(tr("凭据验证并保存成功 ✓", "Credential verified & saved ✓")),
+                    Ok(()) => {
+                        st_lbl.set_text(tr("凭据验证并保存成功 ✓", "Credential verified & saved ✓"))
+                    }
                     Err(e) => st_lbl.set_text(&format!(
                         "{}: {e}",
                         tr("校验或保存失败", "Verification/save failed")
@@ -886,71 +1105,82 @@ impl MainWindow {
         {
             let hc = self.host_ctrl.clone();
             let prefs = self.prefs.clone();
-            let enabled_chk = auto_unlock_chk.clone();
+            let enabled_sw = auto_unlock_sw.clone();
             let st_lbl = unlock_status_lbl.clone();
             clear_secret_btn.connect_clicked(move |_| {
                 hc.clear_unlock_secret();
-                enabled_chk.set_active(false);
+                enabled_sw.set_active(false);
                 prefs.borrow_mut().auto_unlock_enabled = false;
                 prefs.borrow().save();
                 st_lbl.set_text(tr("已清除保存的凭据", "Stored credential cleared"));
             });
         }
 
-        pref_grid.attach(&auto_unlock_chk, 0, 7, 2, 1);
-        pref_grid.attach(&relock_auto_chk, 0, 8, 2, 1);
-        pref_grid.attach(
-            &gtk4::Label::new(Some(tr("自动解锁方式:", "Unlock Method:"))),
-            0,
-            9,
-            1,
-            1,
-        );
-        pref_grid.attach(&unlock_method_dd, 1, 9, 1, 1);
-        pref_grid.attach(&secret_row, 0, 10, 2, 1);
-        pref_grid.attach(&unlock_status_lbl, 0, 11, 2, 1);
-        pref_frame.set_child(Some(&pref_grid));
+        privacy_list.append(&lock_row);
+        privacy_list.append(&auto_unlock_row);
+        privacy_list.append(&relock_auto_row);
+        privacy_list.append(&make_row(
+            tr("自动解锁方式", "Unlock Method"),
+            None,
+            unlock_method_dd.upcast_ref(),
+        ));
+        privacy_list.append(&secret_list_row);
 
-        // WAN Server Configuration
+        // 4. WAN Server Configuration Group
         let wan_snap = self.core.identity_snapshot().wan_config;
-        let wan_frame = gtk4::Frame::new(Some(tr("异地组网与自建中继服务", "WAN Coordination & Relay")));
-        let wan_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-        wan_box.set_margin_top(12);
-        wan_box.set_margin_bottom(12);
-        wan_box.set_margin_start(16);
-        wan_box.set_margin_end(16);
+        let (wan_group, wan_list) =
+            make_group(tr("异地组网与自建中继服务", "WAN Coordination & Relay"));
 
         let coord_entry = gtk4::Entry::new();
+        coord_entry.set_width_chars(28);
         coord_entry.set_text(&wan_snap.coord_url);
-        coord_entry.set_placeholder_text(Some("Coordination URL (https://openuu.1kb.ren)"));
+        coord_entry.set_placeholder_text(Some("https://openuu.1kb.ren"));
 
         let relay_entry = gtk4::Entry::new();
+        relay_entry.set_width_chars(28);
         relay_entry.set_text(&wan_snap.relay_url);
-        relay_entry.set_placeholder_text(Some("Relay URL (https://openuu-relay.1kb.ren)"));
+        relay_entry.set_placeholder_text(Some("https://openuu-relay.1kb.ren"));
 
-        let fallback_chk = gtk4::CheckButton::with_label(tr(
-            "启用公共 n0 Iroh Relay 兜底",
-            "Enable public n0 Iroh Relay fallback",
-        ));
-        fallback_chk.set_active(wan_snap.enable_public_fallback);
+        let (fallback_row, fallback_sw) = make_switch_row(
+            tr("启用公共 n0 Iroh Relay 兜底", "Public n0 Iroh Relay Fallback"),
+            None,
+            wan_snap.enable_public_fallback,
+        );
 
-        let cross_subnet_chk = gtk4::CheckButton::with_label(tr(
-            "允许跨子网私网直连探测（多 VLAN / Site-to-Site 组网）",
-            "Allow cross-subnet private IP direct probing (multi-VLAN / Site-to-Site VPN)",
-        ));
-        cross_subnet_chk.set_active(wan_snap.allow_cross_subnet_lan);
+        let (cross_subnet_row, cross_subnet_sw) = make_switch_row(
+            tr("允许跨子网私网直连探测", "Cross-Subnet Private IP Probing"),
+            Some(tr(
+                "适用于多 VLAN / Site-to-Site 组网",
+                "For multi-VLAN or Site-to-Site VPN networks",
+            )),
+            wan_snap.allow_cross_subnet_lan,
+        );
 
         let save_wan_btn = gtk4::Button::with_label(tr("保存网络配置", "Save WAN Config"));
+        save_wan_btn.add_css_class("suggested-action");
         let wan_status = gtk4::Label::new(None);
         wan_status.set_xalign(0.0);
+        wan_status.set_hexpand(true);
         wan_status.add_css_class("dim-label");
+        wan_status.add_css_class("caption");
+
+        let wan_footer_row = gtk4::ListBoxRow::new();
+        wan_footer_row.set_activatable(false);
+        let wan_footer = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+        wan_footer.set_margin_top(10);
+        wan_footer.set_margin_bottom(10);
+        wan_footer.set_margin_start(16);
+        wan_footer.set_margin_end(16);
+        wan_footer.append(&wan_status);
+        wan_footer.append(&save_wan_btn);
+        wan_footer_row.set_child(Some(&wan_footer));
 
         {
             let core = self.core.clone();
             let ce = coord_entry.clone();
             let re = relay_entry.clone();
-            let fc = fallback_chk.clone();
-            let csc = cross_subnet_chk.clone();
+            let fc = fallback_sw.clone();
+            let csc = cross_subnet_sw.clone();
             let ws = wan_status.clone();
             let tok = wan_snap.relay_auth_token.clone();
             let allow_insecure = wan_snap.allow_insecure_tls;
@@ -972,27 +1202,30 @@ impl MainWindow {
             });
         }
 
-        wan_box.append(&coord_entry);
-        wan_box.append(&relay_entry);
-        wan_box.append(&fallback_chk);
-        wan_box.append(&cross_subnet_chk);
-        wan_box.append(&save_wan_btn);
-        wan_box.append(&wan_status);
-        wan_frame.set_child(Some(&wan_box));
+        wan_list.append(&make_row(
+            tr("协调服务器地址", "Coordination URL"),
+            None,
+            coord_entry.upcast_ref(),
+        ));
+        wan_list.append(&make_row(
+            tr("中继服务器地址", "Relay URL"),
+            None,
+            relay_entry.upcast_ref(),
+        ));
+        wan_list.append(&fallback_row);
+        wan_list.append(&cross_subnet_row);
+        wan_list.append(&wan_footer_row);
 
-        // Software Update Check
-        let upd_frame = gtk4::Frame::new(Some(tr("版本更新", "Software Update")));
-        let upd_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
-        upd_box.set_margin_top(12);
-        upd_box.set_margin_bottom(12);
-        upd_box.set_margin_start(16);
-        upd_box.set_margin_end(16);
+        // 5. Software Update Group
+        let (upd_group, upd_list) = make_group(tr("版本更新", "Software Update"));
 
         let chan_dd = gtk4::DropDown::from_strings(&["Stable", "Beta"]);
         if self.prefs.borrow().update_channel == "beta" {
             chan_dd.set_selected(1);
         }
         let check_upd_btn = gtk4::Button::with_label(tr("检查更新", "Check for Updates"));
+        check_upd_btn.add_css_class("suggested-action");
+
         let upd_lbl = gtk4::Label::new(Some(&format!(
             "{}: v{}",
             tr("当前版本", "Current"),
@@ -1002,17 +1235,29 @@ impl MainWindow {
         upd_lbl.set_xalign(0.0);
         upd_lbl.set_selectable(true);
 
+        let upd_controls = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        upd_controls.append(&chan_dd);
+        upd_controls.append(&check_upd_btn);
+
+        let upd_row = gtk4::ListBoxRow::new();
+        upd_row.set_activatable(false);
+        let upd_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+        upd_box.set_margin_top(11);
+        upd_box.set_margin_bottom(11);
+        upd_box.set_margin_start(16);
+        upd_box.set_margin_end(16);
+        upd_box.append(&upd_lbl);
+        upd_box.append(&upd_controls);
+        upd_row.set_child(Some(&upd_box));
+        upd_list.append(&upd_row);
+
         {
             let core = self.core.clone();
             let ul = upd_lbl.clone();
             let prefs = self.prefs.clone();
             let cd = chan_dd.clone();
             check_upd_btn.connect_clicked(move |btn| {
-                let channel = if cd.selected() == 1 {
-                    "beta"
-                } else {
-                    "stable"
-                };
+                let channel = if cd.selected() == 1 { "beta" } else { "stable" };
                 prefs.borrow_mut().update_channel = channel.to_string();
                 prefs.borrow().save();
                 btn.set_sensitive(false);
@@ -1044,14 +1289,11 @@ impl MainWindow {
             });
         }
 
-        upd_box.append(&chan_dd);
-        upd_box.append(&check_upd_btn);
-        upd_box.append(&upd_lbl);
-        upd_frame.set_child(Some(&upd_box));
-
-        page.append(&pref_frame);
-        page.append(&wan_frame);
-        page.append(&upd_frame);
+        page.append(&general_group);
+        page.append(&synergy_group);
+        page.append(&privacy_group);
+        page.append(&wan_group);
+        page.append(&upd_group);
         scroller.set_child(Some(&page));
         scroller
     }
@@ -1086,7 +1328,10 @@ impl MainWindow {
         }
         let env = detect_host_environment();
         let mode_desc = match env.backend_kind {
-            HostBackendKind::X11 => tr("X11 原生单窗 + 整屏受控就绪", "X11 Single-Window & Full-Screen Ready"),
+            HostBackendKind::X11 => tr(
+                "X11 原生单窗 + 整屏受控就绪",
+                "X11 Single-Window & Full-Screen Ready",
+            ),
             HostBackendKind::WaylandGnomeExtension => tr(
                 "GNOME Wayland 单窗扩展 + 整屏受控就绪",
                 "GNOME Wayland Single-Window & Full-Screen Ready",
@@ -1108,8 +1353,10 @@ impl MainWindow {
                 }
             ));
         } else {
-            self.host_status_label
-                .set_text(tr("受控服务已暂停（仅作为控制端运行）", "Host sharing paused (Controller only)"));
+            self.host_status_label.set_text(tr(
+                "受控服务已暂停（仅作为控制端运行）",
+                "Host sharing paused (Controller only)",
+            ));
         }
     }
 
@@ -1261,11 +1508,20 @@ impl MainWindow {
             },
             tr("单应用独立窗口模式", "Single-App Window Mode"),
             if env.supports_single_window {
-                tr("已完整解锁（支持单窗推流、弹窗跟踪与远程缩放）", "Unlocked (per-window capture, popups & remote resize)")
+                tr(
+                    "已完整解锁（支持单窗推流、弹窗跟踪与远程缩放）",
+                    "Unlocked (per-window capture, popups & remote resize)",
+                )
             } else if env.is_gnome_wayland {
-                tr("待启用 GNOME 伴生扩展（点击下方按钮一键安装）", "Pending GNOME Extension (click button below)")
+                tr(
+                    "待启用 GNOME 伴生扩展（点击下方按钮一键安装）",
+                    "Pending GNOME Extension (click button below)",
+                )
             } else {
-                tr("当前非 GNOME Wayland 会话仅支持标准 Portal 整屏模式", "Portal Full-Screen active on this Wayland compositor")
+                tr(
+                    "当前非 GNOME Wayland 会话仅支持标准 Portal 整屏模式",
+                    "Portal Full-Screen active on this Wayland compositor",
+                )
             }
         );
         self.perm_summary_label.set_text(&summary);

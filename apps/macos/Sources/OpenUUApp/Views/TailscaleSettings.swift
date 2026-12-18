@@ -7,9 +7,29 @@ struct TailscaleSettings: View {
     @State private var confirmRemoval = false
 
     var body: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
+        SettingsSectionCard(
+            title: "Tailscale",
+            trailing: {
+                if provider.mode != .off {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(provider.state == "ready" ? Color.green : Color.orange)
+                            .frame(width: 6.5, height: 6.5)
+                        Text(L10n.t("ts." + provider.state))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        if !provider.ip.isEmpty {
+                            Text(provider.ip)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+            }
+        ) {
+            VStack(spacing: 0) {
+                SettingsRow(title: L10n.t("ts.source")) {
                     Picker(L10n.t("ts.source"), selection: Binding(
                         get: { provider.mode }, set: { provider.select($0) }
                     )) {
@@ -22,82 +42,111 @@ struct TailscaleSettings: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    .frame(maxWidth: 350)
-                    Spacer()
-                    if provider.mode != .off {
-                        Circle().fill(provider.state == "ready" ? Color.green : Color.orange)
-                            .frame(width: 7, height: 7)
-                        Text(L10n.t("ts." + provider.state)).font(.caption)
-                        if !provider.ip.isEmpty {
-                            Text(provider.ip).monospacedDigit().textSelection(.enabled)
-                        }
-                    }
+                    .frame(maxWidth: 260)
                 }
+
                 if provider.mode == .off {
+                    SettingsRowDivider()
                     Text(L10n.t(TailscaleProvider.systemCLI == nil ? "ts.intro" : "ts.found"))
+                        .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
                 } else {
-                    HStack {
-                        Toggle(L10n.t("ts.only"), isOn: $provider.only).toggleStyle(.checkbox)
+                    SettingsRowDivider()
+                    SettingsToggleRow(
+                        title: L10n.t("ts.only"),
+                        subtitle: L10n.t(provider.only ? "ts.strictHint" : "ts.autoHint"),
+                        isOn: $provider.only
+                    )
+
+                    SettingsRowDivider()
+                    HStack(spacing: 8) {
+                        if provider.loginStep == .preparing {
+                            Text(L10n.t(provider.openingLogin ? "ts.loginOpening" : "ts.loginPreparing"))
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                        } else if provider.loginStep == .timedOut || provider.loginStep == .rejected {
+                            Text(L10n.t(provider.loginStep == .timedOut ? "ts.loginTimeout" : "ts.loginRejected"))
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.orange)
+                        }
                         Spacer()
                         if provider.mode == .system {
                             if provider.state != "ready" {
                                 Button(L10n.t("ts.open")) {
                                     NSWorkspace.shared.open(URL(string: "https://tailscale.com/download/mac")!)
                                 }
+                                .controlSize(.small)
                             }
                             Button(L10n.t("ts.refresh")) { provider.select(.system) }
+                                .controlSize(.small)
                         } else if provider.loginStep == .ready || provider.loginStep == .preparing {
                             if provider.openingLogin { ProgressView().controlSize(.small) }
                             Button(L10n.t("ts.login")) {
                                 provider.signIn { NSWorkspace.shared.open($0) }
                             }
                             .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
                             .disabled(provider.openingLogin)
                         } else if provider.state == "ready" {
                             Button(L10n.t("ts.logout")) { provider.logout() }
+                                .controlSize(.small)
                         } else if provider.state == "unavailable" || provider.loginStep == .timedOut
                                     || provider.loginStep == .rejected {
                             Button(L10n.t("ts.retry")) { provider.select(.plugin) }
+                                .controlSize(.small)
                         }
                     }
-                    if provider.loginStep == .preparing {
-                        Text(L10n.t(provider.openingLogin ? "ts.loginOpening" : "ts.loginPreparing"))
-                            .font(.caption).foregroundStyle(.secondary)
-                    } else if provider.loginStep == .timedOut || provider.loginStep == .rejected {
-                        Text(L10n.t(provider.loginStep == .timedOut ? "ts.loginTimeout" : "ts.loginRejected"))
-                            .font(.caption).foregroundStyle(.orange)
-                    }
-                    Text(L10n.t(provider.only ? "ts.strictHint" : "ts.autoHint"))
-                        .font(.caption).foregroundStyle(.secondary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+
                     if !provider.peers.isEmpty {
-                        Divider()
-                        Text(L10n.t("ts.devices")).font(.caption).foregroundStyle(.secondary)
-                        ScrollView {
-                            LazyVStack(spacing: 7) {
-                                ForEach(provider.peers) { peer in
-                                    HStack {
-                                        Image(systemName: peer.device.isEmpty ? "desktopcomputer" : "checkmark.shield")
-                                        Text(peer.name).lineLimit(1).truncationMode(.middle)
-                                        Spacer()
-                                        Text(peer.ip).monospacedDigit().textSelection(.enabled)
-                                        Text(L10n.t(peer.direct ? "ts.direct" : peer.active ? "ts.relay" :
-                                                    peer.online ? "ts.online" : "ts.offline"))
-                                            .foregroundStyle(.secondary).font(.caption)
-                                        Button(L10n.t("ts.use")) { state.chooseTailscalePeer(peer) }
-                                            .controlSize(.small)
+                        SettingsRowDivider()
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(L10n.t("ts.devices"))
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                            ScrollView {
+                                LazyVStack(spacing: 6) {
+                                    ForEach(provider.peers) { peer in
+                                        HStack(spacing: 8) {
+                                            Image(systemName: peer.device.isEmpty ? "desktopcomputer" : "checkmark.shield")
+                                                .font(.system(size: 12))
+                                                .foregroundStyle(.secondary)
+                                            Text(peer.name)
+                                                .font(.system(size: 12.5))
+                                                .lineLimit(1)
+                                                .truncationMode(.middle)
+                                            Spacer()
+                                            Text(peer.ip)
+                                                .font(.system(size: 11.5, design: .monospaced))
+                                                .foregroundStyle(.secondary)
+                                                .textSelection(.enabled)
+                                            Text(L10n.t(peer.direct ? "ts.direct" : peer.active ? "ts.relay" :
+                                                        peer.online ? "ts.online" : "ts.offline"))
+                                                .foregroundStyle(.secondary)
+                                                .font(.system(size: 11))
+                                            Button(L10n.t("ts.use")) { state.chooseTailscalePeer(peer) }
+                                                .controlSize(.mini)
+                                        }
                                     }
                                 }
                             }
+                            .frame(height: min(140, CGFloat(provider.peers.count) * 28))
                         }
-                        .frame(height: min(148, CGFloat(provider.peers.count) * 30))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
                     }
                 }
+
                 if let manifest = provider.manifest {
-                    Divider()
-                    HStack {
+                    SettingsRowDivider()
+                    HStack(spacing: 8) {
                         Text(L10n.t(provider.installed ? "ts.installed" : "ts.optional"))
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
                         Spacer()
                         if provider.busy { ProgressView().controlSize(.small) }
                         if let url = manifest.download, !provider.installed || provider.issue == "verify" {
@@ -118,19 +167,25 @@ struct TailscaleSettings: View {
                         }
                     }
                     .controlSize(.small)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
                     .confirmationDialog(L10n.t("ts.removeHint"), isPresented: $confirmRemoval, titleVisibility: .visible) {
                         Button(L10n.t("ts.remove"), role: .destructive) { provider.uninstall() }
                     }
                 }
+
                 if let issue = provider.issue {
-                    Text(L10n.t("ts." + issue)).foregroundStyle(.orange).font(.caption)
+                    SettingsRowDivider()
+                    Text(L10n.t("ts." + issue))
+                        .foregroundStyle(.orange)
+                        .font(.system(size: 11.5))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
                 }
             }
             .onDisappear { provider.cancelLoginOpen() }
             .disabled(provider.busy)
-            .padding(10)
-        } label: {
-            Label("Tailscale", systemImage: "point.3.connected.trianglepath.dotted")
         }
     }
 }

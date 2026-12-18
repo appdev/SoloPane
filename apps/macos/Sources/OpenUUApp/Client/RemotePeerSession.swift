@@ -40,6 +40,14 @@ enum RemoteSessionPhase: Equatable {
 
 /// Represents ONE independent remote Host connection so a single OpenUU Client can simultaneously connect to,
 /// monitor, and control MULTIPLE remote Macs side-by-side without window ID or Dock icon collisions!
+struct OpenPaneItem: Identifiable, Equatable {
+    let id: String       // subKey (e.g. bundleID, "desktop", or "win-<id>")
+    let appName: String
+    let title: String
+    let bundleID: String?
+    let isFullDesktop: Bool
+}
+
 @MainActor
 final class RemotePeerSession: ObservableObject, Identifiable {
     let id: String
@@ -64,6 +72,7 @@ final class RemotePeerSession: ObservableObject, Identifiable {
     @Published var activeDisplayWindowID: UInt32 = MultiWindowCaptureManager.fullDesktopWindowID
     @Published var remoteApps: [RemoteAppSummary] = []
     @Published var openWindowCount: Int = 0
+    @Published var openPanes: [OpenPaneItem] = []
     @Published var qualityMode: StreamQualityMode = .auto
     @Published var preferHEVC: Bool = true
     @Published var latestVideoTelemetryByWindow: [UInt32: VideoStreamTelemetry] = [:]
@@ -198,9 +207,46 @@ final class RemotePeerSession: ObservableObject, Identifiable {
     }
 
     private func recomputeOpenWindowCount() {
-        let count = windowToDockKey.keys.filter { winID in
-            !locallyClosedWindows.contains(winID) && (knownWindows[winID]?.kind ?? 0) != 2
-        }.count
+        let prefix = "\(id)::"
+        var panesBySubKey: [String: OpenPaneItem] = [:]
+        var count = 0
+        for (winID, dockKey) in windowToDockKey {
+            guard !locallyClosedWindows.contains(winID),
+                  (knownWindows[winID]?.kind ?? 0) != 2 else { continue }
+            count += 1
+            let subKey = dockKey.hasPrefix(prefix) ? String(dockKey.dropFirst(prefix.count)) : dockKey
+            if panesBySubKey[subKey] == nil {
+                let isDesktop = (winID == MultiWindowCaptureManager.fullDesktopWindowID) || subKey == "desktop"
+                let bundleID = windowToBundleID[winID]
+                let matchedApp = bundleID.flatMap { bid in remoteApps.first(where: { $0.bundle_id == bid }) }
+                let rawTitle = knownWindows[winID]?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let appName: String
+                if isDesktop {
+                    appName = L10n.t("session.full_desktop")
+                } else if let matchedApp {
+                    appName = matchedApp.name
+                } else if !rawTitle.isEmpty {
+                    appName = rawTitle
+                } else {
+                    appName = L10n.t("device.remote_window")
+                }
+                let displayTitle = rawTitle.isEmpty ? appName : rawTitle
+                panesBySubKey[subKey] = OpenPaneItem(
+                    id: subKey,
+                    appName: appName,
+                    title: displayTitle,
+                    bundleID: bundleID,
+                    isFullDesktop: isDesktop
+                )
+            }
+        }
+        let sortedPanes = panesBySubKey.values.sorted { lhs, rhs in
+            if lhs.isFullDesktop != rhs.isFullDesktop { return !lhs.isFullDesktop }
+            return lhs.appName.localizedCaseInsensitiveCompare(rhs.appName) == .orderedAscending
+        }
+        if openPanes != sortedPanes {
+            openPanes = sortedPanes
+        }
         if openWindowCount != count {
             openWindowCount = count
             onStateMutated?()
@@ -1154,6 +1200,7 @@ final class RemotePeerSession: ObservableObject, Identifiable {
         activeDragSourceAppKey = nil
         nextCascadeSlot = 0
         openWindowCount = 0
+        openPanes = []
     }
 
     // MARK: - Window Topology & Per-App Proxy Routing

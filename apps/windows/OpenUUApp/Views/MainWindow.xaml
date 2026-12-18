@@ -21,13 +21,13 @@
 
     <Grid>
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="216" />
+            <ColumnDefinition Width="228" />
             <ColumnDefinition Width="1" />
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
 
         <!-- ================================================================ -->
-        <!-- LEFT SIDEBAR NAVIGATION RAIL (ToDesk / UU远程 / OpenUU Mac Style) -->
+        <!-- LEFT FLUENT NAVIGATION PANE (Minimal Device-First Layout)        -->
         <!-- ================================================================ -->
         <Grid Grid.Column="0" Background="{StaticResource SidebarBg}" MouseLeftButtonDown="DraggableTopRegion_MouseLeftButtonDown">
             <Grid.RowDefinitions>
@@ -36,18 +36,18 @@
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <!-- Brand Header -->
-            <StackPanel Grid.Row="0" Margin="16,20,16,18" Orientation="Horizontal">
+            <!-- Compact Brand Header -->
+            <StackPanel Grid.Row="0" Margin="14,16,14,14" Orientation="Horizontal" VerticalAlignment="Center">
                 <Image x:Name="BrandLogoImage"
-                       Width="38" Height="38"
+                       Width="26" Height="26"
                        RenderOptions.BitmapScalingMode="HighQuality"
-                       Margin="0,0,10,0" />
+                       Margin="0,0,9,0" />
                 <StackPanel VerticalAlignment="Center">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <TextBlock x:Name="SidebarBrandTitleText"
                                    Text="SoloPane"
-                                   FontSize="15.5"
-                                   FontWeight="Bold"
+                                   FontSize="14"
+                                   FontWeight="SemiBold"
                                    Foreground="{StaticResource TextPrimary}" />
                         <TextBlock x:Name="SidebarVersionText"
                                    Text="v0.13.0"
@@ -55,14 +55,14 @@
                                    FontFamily="Consolas"
                                    Foreground="{StaticResource TextSecondary}"
                                    VerticalAlignment="Center"
-                                   Margin="6,2,0,0" />
+                                   Margin="6,1,0,0" />
                         <Border x:Name="SidebarBetaTag"
                                 Background="#29F59E0B"
                                 BorderBrush="#80F59E0B"
                                 BorderThickness="1"
-                                CornerRadius="8"
+                                CornerRadius="6"
                                 Padding="5,1"
-                                Margin="5,2,0,0"
+                                Margin="5,1,0,0"
                                 VerticalAlignment="Center"
                                 Visibility="Collapsed">
                             <TextBlock Text="BETA"
@@ -74,8 +74,7 @@
                     </StackPanel>
                     <TextBlock x:Name="SidebarBrandSubText"
                                Text="{DynamicResource L_brand_tagline}"
-                               FontSize="11"
-                               Foreground="{StaticResource TextSecondary}" />
+                               Visibility="Collapsed" />
                     <Button x:Name="SidebarUpdatePillBtn"
                             Content="{DynamicResource L_sidebar_update_pill_default}"
                             Visibility="Collapsed"
@@ -91,42 +90,21 @@
                 </StackPanel>
             </StackPanel>
 
-            <!-- 6 Navigation Tabs (Usage | Divider | Configuration) -->
+            <!-- Primary Navigation (Devices + Remote Control) -->
             <StackPanel Grid.Row="1" Margin="10,0,10,0">
-                <Button x:Name="NavRemoteBtn" Click="NavRemoteBtn_Click" FocusVisualStyle="{x:Null}" Margin="0,0,0,4" Cursor="Hand" BorderThickness="0" Padding="12,10">
+                <Button x:Name="NavDevicesBtn" Click="NavDevicesBtn_Click" FocusVisualStyle="{x:Null}" Margin="0,0,0,3" Cursor="Hand" BorderThickness="0" Padding="10,9">
                     <Button.Template>
                         <ControlTemplate TargetType="Button">
-                            <Border x:Name="TabBd" Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}">
+                            <Border x:Name="TabBd" Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}">
                                 <Grid>
-                                    <TextBlock x:Name="TabTxt" Text="{DynamicResource L_nav_remote_icon}" FontSize="13.5" Foreground="{TemplateBinding Foreground}" FontWeight="{TemplateBinding FontWeight}" />
-                                </Grid>
-                            </Border>
-                            <ControlTemplate.Triggers>
-                                <MultiTrigger>
-                                    <MultiTrigger.Conditions>
-                                        <Condition Property="IsMouseOver" Value="True" />
-                                        <Condition Property="FontWeight" Value="Normal" />
-                                    </MultiTrigger.Conditions>
-                                    <Setter TargetName="TabBd" Property="Background" Value="#E2E8F0" />
-                                </MultiTrigger>
-                            </ControlTemplate.Triggers>
-                        </ControlTemplate>
-                    </Button.Template>
-                </Button>
-
-                <Button x:Name="NavDevicesBtn" Click="NavDevicesBtn_Click" FocusVisualStyle="{x:Null}" Margin="0,0,0,4" Cursor="Hand" BorderThickness="0" Padding="12,10">
-                    <Button.Template>
-                        <ControlTemplate TargetType="Button">
-                            <Border x:Name="TabBd" Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}">
-                                <Grid>
-                                    <TextBlock Text="{DynamicResource L_nav_devices_icon}" FontSize="13.5" Foreground="{TemplateBinding Foreground}" FontWeight="{TemplateBinding FontWeight}" VerticalAlignment="Center" />
+                                    <TextBlock Text="{DynamicResource L_nav_devices_icon}" FontSize="13" Foreground="{TemplateBinding Foreground}" FontWeight="{TemplateBinding FontWeight}" VerticalAlignment="Center" />
                                     <Border x:Name="DevicesCountPill"
                                             HorizontalAlignment="Right"
-                                            CornerRadius="10"
-                                            Padding="7,2"
-                                            Background="#E2E8F0"
+                                            CornerRadius="8"
+                                            Padding="6,1.5"
+                                            Background="#E5E7EB"
                                             Visibility="Collapsed">
-                                        <TextBlock x:Name="DevicesCountText" Text="0" FontSize="10.5" FontWeight="SemiBold" Foreground="#475569" />
+                                        <TextBlock x:Name="DevicesCountText" Text="0" FontSize="10" FontWeight="SemiBold" Foreground="#5B6270" />
                                     </Border>
                                 </Grid>
                             </Border>
@@ -136,18 +114,20 @@
                                         <Condition Property="IsMouseOver" Value="True" />
                                         <Condition Property="FontWeight" Value="Normal" />
                                     </MultiTrigger.Conditions>
-                                    <Setter TargetName="TabBd" Property="Background" Value="#E2E8F0" />
+                                    <Setter TargetName="TabBd" Property="Background" Value="#E8E8EA" />
                                 </MultiTrigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
                     </Button.Template>
                 </Button>
 
-                <Button x:Name="NavDiagnosticsBtn" Click="NavDiagnosticsBtn_Click" FocusVisualStyle="{x:Null}" Margin="0,0,0,4" Cursor="Hand" BorderThickness="0" Padding="12,10">
+                <Button x:Name="NavRemoteBtn" Click="NavRemoteBtn_Click" FocusVisualStyle="{x:Null}" Margin="0,0,0,3" Cursor="Hand" BorderThickness="0" Padding="10,9">
                     <Button.Template>
                         <ControlTemplate TargetType="Button">
-                            <Border x:Name="TabBd" Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}">
-                                <TextBlock Text="{DynamicResource L_nav_diagnostics_icon}" FontSize="13.5" Foreground="{TemplateBinding Foreground}" FontWeight="{TemplateBinding FontWeight}" />
+                            <Border x:Name="TabBd" Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                                <Grid>
+                                    <TextBlock x:Name="TabTxt" Text="{DynamicResource L_nav_remote_icon}" FontSize="13" Foreground="{TemplateBinding Foreground}" FontWeight="{TemplateBinding FontWeight}" />
+                                </Grid>
                             </Border>
                             <ControlTemplate.Triggers>
                                 <MultiTrigger>
@@ -155,66 +135,7 @@
                                         <Condition Property="IsMouseOver" Value="True" />
                                         <Condition Property="FontWeight" Value="Normal" />
                                     </MultiTrigger.Conditions>
-                                    <Setter TargetName="TabBd" Property="Background" Value="#E2E8F0" />
-                                </MultiTrigger>
-                            </ControlTemplate.Triggers>
-                        </ControlTemplate>
-                    </Button.Template>
-                </Button>
-
-                <Border Height="1" Background="{StaticResource DividerBrush}" Margin="10,6,10,10" />
-
-                <Button x:Name="NavSecurityBtn" Click="NavSecurityBtn_Click" FocusVisualStyle="{x:Null}" Margin="0,0,0,4" Cursor="Hand" BorderThickness="0" Padding="12,10">
-                    <Button.Template>
-                        <ControlTemplate TargetType="Button">
-                            <Border x:Name="TabBd" Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}">
-                                <TextBlock Text="{DynamicResource L_nav_security_icon}" FontSize="13.5" Foreground="{TemplateBinding Foreground}" FontWeight="{TemplateBinding FontWeight}" />
-                            </Border>
-                            <ControlTemplate.Triggers>
-                                <MultiTrigger>
-                                    <MultiTrigger.Conditions>
-                                        <Condition Property="IsMouseOver" Value="True" />
-                                        <Condition Property="FontWeight" Value="Normal" />
-                                    </MultiTrigger.Conditions>
-                                    <Setter TargetName="TabBd" Property="Background" Value="#E2E8F0" />
-                                </MultiTrigger>
-                            </ControlTemplate.Triggers>
-                        </ControlTemplate>
-                    </Button.Template>
-                </Button>
-
-                <Button x:Name="NavNetworkBtn" Click="NavNetworkBtn_Click" FocusVisualStyle="{x:Null}" Margin="0,0,0,4" Cursor="Hand" BorderThickness="0" Padding="12,10">
-                    <Button.Template>
-                        <ControlTemplate TargetType="Button">
-                            <Border x:Name="TabBd" Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}">
-                                <TextBlock Text="{DynamicResource L_nav_network_icon}" FontSize="13.5" Foreground="{TemplateBinding Foreground}" FontWeight="{TemplateBinding FontWeight}" />
-                            </Border>
-                            <ControlTemplate.Triggers>
-                                <MultiTrigger>
-                                    <MultiTrigger.Conditions>
-                                        <Condition Property="IsMouseOver" Value="True" />
-                                        <Condition Property="FontWeight" Value="Normal" />
-                                    </MultiTrigger.Conditions>
-                                    <Setter TargetName="TabBd" Property="Background" Value="#E2E8F0" />
-                                </MultiTrigger>
-                            </ControlTemplate.Triggers>
-                        </ControlTemplate>
-                    </Button.Template>
-                </Button>
-
-                <Button x:Name="NavSettingsBtn" Click="NavSettingsBtn_Click" FocusVisualStyle="{x:Null}" Margin="0,0,0,4" Cursor="Hand" BorderThickness="0" Padding="12,10">
-                    <Button.Template>
-                        <ControlTemplate TargetType="Button">
-                            <Border x:Name="TabBd" Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}">
-                                <TextBlock Text="{DynamicResource L_nav_settings_icon}" FontSize="13.5" Foreground="{TemplateBinding Foreground}" FontWeight="{TemplateBinding FontWeight}" />
-                            </Border>
-                            <ControlTemplate.Triggers>
-                                <MultiTrigger>
-                                    <MultiTrigger.Conditions>
-                                        <Condition Property="IsMouseOver" Value="True" />
-                                        <Condition Property="FontWeight" Value="Normal" />
-                                    </MultiTrigger.Conditions>
-                                    <Setter TargetName="TabBd" Property="Background" Value="#E2E8F0" />
+                                    <Setter TargetName="TabBd" Property="Background" Value="#E8E8EA" />
                                 </MultiTrigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
@@ -222,10 +143,91 @@
                 </Button>
             </StackPanel>
 
-            <!-- Bottom Community Strip + Global Status Card -->
-            <StackPanel Grid.Row="2">
-                <!-- Join Group Chat & Announcements Strip -->
-                <Grid Margin="10,4,10,4">
+            <!-- Quiet Fluent Footer: Secondary Tools + Compact Host Status Pill -->
+            <StackPanel Grid.Row="2" Margin="10,0,10,10">
+                <Border Height="1" Background="{StaticResource DividerBrush}" Margin="4,0,4,8" />
+
+                <!-- Secondary Tools (Compact, De-emphasized) -->
+                <StackPanel Margin="0,0,0,8">
+                    <Button x:Name="NavDiagnosticsBtn" Click="NavDiagnosticsBtn_Click" FocusVisualStyle="{x:Null}" Margin="0,0,0,2" Cursor="Hand" BorderThickness="0" Padding="10,6">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border x:Name="TabBd" Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                                    <TextBlock Text="{DynamicResource L_nav_diagnostics_icon}" FontSize="12" Foreground="{TemplateBinding Foreground}" FontWeight="{TemplateBinding FontWeight}" />
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <MultiTrigger>
+                                        <MultiTrigger.Conditions>
+                                            <Condition Property="IsMouseOver" Value="True" />
+                                            <Condition Property="FontWeight" Value="Normal" />
+                                        </MultiTrigger.Conditions>
+                                        <Setter TargetName="TabBd" Property="Background" Value="#E8E8EA" />
+                                    </MultiTrigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Button.Template>
+                    </Button>
+
+                    <Button x:Name="NavSecurityBtn" Click="NavSecurityBtn_Click" FocusVisualStyle="{x:Null}" Margin="0,0,0,2" Cursor="Hand" BorderThickness="0" Padding="10,6">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border x:Name="TabBd" Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                                    <TextBlock Text="{DynamicResource L_nav_security_icon}" FontSize="12" Foreground="{TemplateBinding Foreground}" FontWeight="{TemplateBinding FontWeight}" />
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <MultiTrigger>
+                                        <MultiTrigger.Conditions>
+                                            <Condition Property="IsMouseOver" Value="True" />
+                                            <Condition Property="FontWeight" Value="Normal" />
+                                        </MultiTrigger.Conditions>
+                                        <Setter TargetName="TabBd" Property="Background" Value="#E8E8EA" />
+                                    </MultiTrigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Button.Template>
+                    </Button>
+
+                    <Button x:Name="NavNetworkBtn" Click="NavNetworkBtn_Click" FocusVisualStyle="{x:Null}" Margin="0,0,0,2" Cursor="Hand" BorderThickness="0" Padding="10,6">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border x:Name="TabBd" Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                                    <TextBlock Text="{DynamicResource L_nav_network_icon}" FontSize="12" Foreground="{TemplateBinding Foreground}" FontWeight="{TemplateBinding FontWeight}" />
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <MultiTrigger>
+                                        <MultiTrigger.Conditions>
+                                            <Condition Property="IsMouseOver" Value="True" />
+                                            <Condition Property="FontWeight" Value="Normal" />
+                                        </MultiTrigger.Conditions>
+                                        <Setter TargetName="TabBd" Property="Background" Value="#E8E8EA" />
+                                    </MultiTrigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Button.Template>
+                    </Button>
+
+                    <Button x:Name="NavSettingsBtn" Click="NavSettingsBtn_Click" FocusVisualStyle="{x:Null}" Margin="0,0,0,2" Cursor="Hand" BorderThickness="0" Padding="10,6">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border x:Name="TabBd" Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                                    <TextBlock Text="{DynamicResource L_nav_settings_icon}" FontSize="12" Foreground="{TemplateBinding Foreground}" FontWeight="{TemplateBinding FontWeight}" />
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <MultiTrigger>
+                                        <MultiTrigger.Conditions>
+                                            <Condition Property="IsMouseOver" Value="True" />
+                                            <Condition Property="FontWeight" Value="Normal" />
+                                        </MultiTrigger.Conditions>
+                                        <Setter TargetName="TabBd" Property="Background" Value="#E8E8EA" />
+                                    </MultiTrigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Button.Template>
+                    </Button>
+                </StackPanel>
+
+                <!-- Slim Community / Notices Row -->
+                <Grid Margin="0,0,0,8">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="6" />
@@ -238,24 +240,20 @@
                             FocusVisualStyle="{x:Null}"
                             Cursor="Hand"
                             BorderThickness="0"
-                            Padding="4,7">
+                            Padding="6,5">
                         <Button.Template>
                             <ControlTemplate TargetType="Button">
-                                <Border x:Name="CardBd" Background="#E8EEF5" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="8" Padding="{TemplateBinding Padding}">
-                                    <StackPanel HorizontalAlignment="Center">
-                                        <TextBlock Text="💬" FontSize="13" HorizontalAlignment="Center" Margin="0,0,0,2" />
-                                        <TextBlock x:Name="SidebarGroupChatLabel"
-                                                   Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}"
-                                                   FontSize="10.5"
-                                                   FontWeight="Medium"
-                                                   Foreground="{StaticResource TextPrimary}"
-                                                   TextTrimming="CharacterEllipsis"
-                                                   HorizontalAlignment="Center" />
-                                    </StackPanel>
+                                <Border x:Name="CardBd" Background="Transparent" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                                    <TextBlock x:Name="SidebarGroupChatLabel"
+                                               Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}"
+                                               FontSize="11"
+                                               Foreground="{StaticResource TextSecondary}"
+                                               TextTrimming="CharacterEllipsis"
+                                               HorizontalAlignment="Center" />
                                 </Border>
                                 <ControlTemplate.Triggers>
                                     <Trigger Property="IsMouseOver" Value="True">
-                                        <Setter TargetName="CardBd" Property="Background" Value="#DCE5F0" />
+                                        <Setter TargetName="CardBd" Property="Background" Value="#E8E8EA" />
                                     </Trigger>
                                 </ControlTemplate.Triggers>
                             </ControlTemplate>
@@ -268,34 +266,28 @@
                             FocusVisualStyle="{x:Null}"
                             Cursor="Hand"
                             BorderThickness="0"
-                            Padding="4,7">
+                            Padding="6,5">
                         <Button.Template>
                             <ControlTemplate TargetType="Button">
                                 <Grid>
-                                    <Border x:Name="CardBd" Background="#E8EEF5" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="8" Padding="{TemplateBinding Padding}">
-                                        <StackPanel HorizontalAlignment="Center">
-                                            <TextBlock Text="📢" FontSize="13" HorizontalAlignment="Center" Margin="0,0,0,2" />
-                                            <TextBlock Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}"
-                                                       FontSize="10.5"
-                                                       FontWeight="Medium"
-                                                       Foreground="{StaticResource TextPrimary}"
-                                                       TextTrimming="CharacterEllipsis"
-                                                       HorizontalAlignment="Center" />
-                                        </StackPanel>
+                                    <Border x:Name="CardBd" Background="Transparent" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                                        <TextBlock Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}"
+                                                   FontSize="11"
+                                                   Foreground="{StaticResource TextSecondary}"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   HorizontalAlignment="Center" />
                                     </Border>
                                     <Ellipse x:Name="RedDot"
-                                             Width="8" Height="8"
+                                             Width="6.5" Height="6.5"
                                              Fill="#EF4444"
-                                             Stroke="#F1F5F9"
-                                             StrokeThickness="1.5"
                                              HorizontalAlignment="Right"
                                              VerticalAlignment="Top"
-                                             Margin="0,4,5,0"
+                                             Margin="0,3,4,0"
                                              Visibility="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}" />
                                 </Grid>
                                 <ControlTemplate.Triggers>
                                     <Trigger Property="IsMouseOver" Value="True">
-                                        <Setter TargetName="CardBd" Property="Background" Value="#DCE5F0" />
+                                        <Setter TargetName="CardBd" Property="Background" Value="#E8E8EA" />
                                     </Trigger>
                                 </ControlTemplate.Triggers>
                             </ControlTemplate>
@@ -303,17 +295,16 @@
                     </Button>
                 </Grid>
 
-                <!-- Bottom Global Status Card -->
-                <Border Margin="10,4,10,12"
-                        Padding="11"
-                        CornerRadius="10"
-                        Background="#E8EEF5"
-                        BorderBrush="#CBD5E1"
+                <!-- Slim Fluent Host Status Pill -->
+                <Border Padding="10,8"
+                        CornerRadius="8"
+                        Background="{StaticResource CardBg}"
+                        BorderBrush="{StaticResource CardBorder}"
                         BorderThickness="1">
                     <StackPanel>
-                        <Grid Margin="0,0,0,7">
+                        <Grid>
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <Ellipse x:Name="SidebarHostDot" Width="8" Height="8" Fill="#F59E0B" Margin="0,0,6,0" />
+                                <Ellipse x:Name="SidebarHostDot" Width="7" Height="7" Fill="#F59E0B" Margin="0,0,7,0" />
                                 <TextBlock x:Name="SidebarHostLabel" Text="{DynamicResource L_sidebar_host_off}" FontSize="11.5" FontWeight="Medium" Foreground="{StaticResource TextPrimary}" />
                             </StackPanel>
                             <Button x:Name="SidebarHostToggleBtn"
@@ -325,15 +316,15 @@
                                     Click="ToggleHostBtn_Click" />
                         </Grid>
 
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Ellipse x:Name="SidebarClientDot" Width="8" Height="8" Fill="#94A3B8" Margin="0,0,6,0" />
-                            <TextBlock x:Name="SidebarClientSummary" Text="" FontSize="11" Foreground="{StaticResource TextSecondary}" />
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,5,0,0">
+                            <Ellipse x:Name="SidebarClientDot" Width="6" Height="6" Fill="#94A3B8" Margin="0,0,6,0" />
+                            <TextBlock x:Name="SidebarClientSummary" Text="" FontSize="10.5" Foreground="{StaticResource TextSecondary}" />
                         </StackPanel>
 
                         <Button x:Name="SidebarDisconnectAllBtn"
                                 Content="{DynamicResource L_sidebar_disconnect_all}"
-                                Margin="0,8,0,0"
-                                Padding="8,4"
+                                Margin="0,6,0,0"
+                                Padding="8,3"
                                 FontSize="11"
                                 Visibility="Collapsed"
                                 Style="{StaticResource DangerButtonStyle}"
@@ -357,17 +348,17 @@
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <!-- Top Draggable Header Bar + Window Controls -->
-            <Grid Grid.Row="0" Background="{StaticResource CardBg}" MouseLeftButtonDown="DraggableTopRegion_MouseLeftButtonDown">
+            <!-- Minimal Single-Line Fluent Header Bar + Window Controls -->
+            <Grid Grid.Row="0" Height="50" Background="{StaticResource CardBg}" MouseLeftButtonDown="DraggableTopRegion_MouseLeftButtonDown">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
-                <StackPanel Grid.Column="0" Margin="22,14,12,12">
-                    <TextBlock x:Name="PageHeaderTitle" Text="{DynamicResource L_nav_remote}" FontSize="18" FontWeight="Bold" Foreground="{StaticResource TextPrimary}" />
-                    <TextBlock x:Name="PageHeaderSubtitle" Text="{DynamicResource L_nav_remote_sub}" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,2,0,0" />
+                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="22,0,12,0">
+                    <TextBlock x:Name="PageHeaderTitle" Text="{DynamicResource L_nav_remote}" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" />
+                    <TextBlock x:Name="PageHeaderSubtitle" Text="{DynamicResource L_nav_remote_sub}" Visibility="Collapsed" />
                 </StackPanel>
 
                 <Button x:Name="TopAddDeviceBtn"
@@ -1818,10 +1809,10 @@
 
             </Grid>
 
-            <Border Grid.Row="3" Background="{StaticResource DividerBrush}" />
+            <Border Grid.Row="3" Background="{StaticResource DividerBrush}" Visibility="Collapsed" />
 
-            <!-- Bottom Status Bar -->
-            <Grid Grid.Row="4" Background="#F1F5F9" Margin="0">
+            <!-- Bottom Status Bar (Collapsed for Zero-Clutter Canvas; elements preserved for code-behind binding) -->
+            <Grid Grid.Row="4" Background="#F3F3F3" Margin="0" Visibility="Collapsed">
                 <Grid Margin="18,7,18,7">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <Ellipse x:Name="BottomStatusDot" Width="8" Height="8" Fill="#94A3B8" Margin="0,0,8,0" />

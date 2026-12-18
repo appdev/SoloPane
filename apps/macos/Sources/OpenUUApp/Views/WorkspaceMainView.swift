@@ -23,7 +23,7 @@ struct WorkspaceMainView: View {
     @State private var editingDevice: ManagedRemoteDevice?
 
     var body: some View {
-        WorkspaceBodyView(
+        SoloPaneWorkspaceShell(
             state: state,
             deviceBook: state.deviceBook,
             showingAddDeviceSheet: $showingAddDeviceSheet,
@@ -872,7 +872,7 @@ struct RemoteControlHomeView: View {
     }
 }
 
-private struct QuickConnectStepBanner: View {
+struct QuickConnectStepBanner: View {
     @ObservedObject var session: RemotePeerSession
     var onCancel: () -> Void
     var onDismissError: () -> Void
@@ -1965,7 +1965,7 @@ struct DeviceEditorSheet: View {
 // Host Anti-Fraud Security Warning Modal Sheet (3s Mandatory Countdown)
 // ============================================================================
 
-private struct HostAntiFraudWarningSheet: View {
+struct HostAntiFraudWarningSheet: View {
     @ObservedObject var state: AppState
     @State private var remainingSeconds: Int = 3
     @State private var dontShowAgain: Bool = false
@@ -2102,7 +2102,7 @@ private struct HostAntiFraudWarningSheet: View {
 // Host System Permissions Check & Onboarding Guide Sheet
 // ============================================================================
 
-private struct HostPermissionGuideSheet: View {
+struct HostPermissionGuideSheet: View {
     @ObservedObject var state: AppState
     @State private var isChecking = false
 
