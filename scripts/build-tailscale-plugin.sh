@@ -23,7 +23,7 @@ file="$out/OpenUU-Tailscale-$arch"
   python3 ../../../scripts/tailscale-notices.py > "$out/tailscale-$arch-notices.txt"
   go build -mod=readonly -tags=ts_omit_logtail -trimpath -ldflags='-s -w' -o "$file" ./cmd/openuu-tailscale
 )
-lipo -verify_arch "$arch" "$file"
+lipo "$file" -verify_arch "$arch"
 codesign --force --sign "${OPENUU_CODESIGN_IDENTITY:--}" --options runtime "$file"
 codesign --verify --strict "$file"
 python3 - "$file" "$out/tailscale-$arch.json" <<'PY'

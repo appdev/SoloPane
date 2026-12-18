@@ -85,7 +85,7 @@ for arch in arm64 x86_64; do
     helper="$ROOT_DIR/build/plugins/OpenUU-Tailscale-$arch"
     asset="SoloPane-v${RELEASE_VERSION}-Tailscale-$arch"
     codesign --verify --strict "$helper"
-    lipo -verify_arch "$arch" "$helper"
+    lipo "$helper" -verify_arch "$arch"
     python3 - "$manifest" "$helper" "$asset" <<'PYHELPER'
 import hashlib, json, pathlib, sys
 manifest, binary, name = sys.argv[1:]
