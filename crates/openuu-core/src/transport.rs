@@ -1917,6 +1917,7 @@ async fn complete_host_handshake(
 pub struct PendingClientTransport {
     started: Instant,
     backend: Option<SessionBackend>,
+    tailscale: bool,
     iroh_endpoint: Option<iroh::Endpoint>,
     host_cert_fp: Option<String>,
     host_endpoint_id: Option<String>,
@@ -2036,6 +2037,7 @@ impl PendingClientTransport {
             client_identity,
             pairing_pin,
             diagnostic_only,
+            self.tailscale,
             std::env::consts::OS,
         )
         .await?;
@@ -2173,14 +2175,14 @@ pub(crate) async fn dial_quinn(
         Some(ep) => Some(ep),
         None => crate::tailscale::client(host_addr.ip()).await?,
     };
-    let mut endpoint = match prepared {
-        Some(endpoint) => endpoint,
+    let (mut endpoint, tailscale) = match prepared {
+        Some(endpoint) => (endpoint, true),
         #[cfg(feature = "embedded-tsnet")]
         None if crate::tsnet::is_overlay(host_addr.ip()) => {
             let dir = crate::tsnet::state_dir().ok_or_else(|| OpenUUError::Wan("tsnet disabled".into()))?;
-            crate::tsnet::bind(_identity, &dir, 0, None).await?
+            (crate::tsnet::bind(_identity, &dir, 0, None).await?, true)
         }
-        None => Endpoint::client(bind_addr)?,
+        None => (Endpoint::client(bind_addr)?, false),
     };
     endpoint.set_default_client_config(client_config);
 
@@ -2190,6 +2192,7 @@ pub(crate) async fn dial_quinn(
     Ok(PendingClientTransport {
         started,
         backend: Some(SessionBackend::Quinn(conn)),
+        tailscale,
         iroh_endpoint: None,
         host_cert_fp,
         host_endpoint_id: None,
@@ -2325,6 +2328,7 @@ where
     Ok(PendingClientTransport {
         started,
         backend: Some(SessionBackend::Iroh(conn)),
+        tailscale: false,
         iroh_endpoint: Some(endpoint.clone()),
         host_cert_fp: None,
         host_endpoint_id: Some(host_endpoint_id),
@@ -2389,6 +2393,7 @@ async fn complete_client_handshake(
     client_identity: &DeviceIdentity,
     pairing_pin: &str,
     diagnostic_only: bool,
+    tailscale: bool,
     client_os: &str,
 ) -> Result<(
     Arc<PeerSession>,
@@ -2429,8 +2434,8 @@ async fn complete_client_handshake(
     }
 
     let verified_host_pk = verify_channel_auth_proof(&ack.public_key, &ack.device_id, guard.backend());
-    // Browsers run their own WebRTC offer. Diagnostic probes never upgrade.
-    let offer_native_p2p = !diagnostic_only && !client_os.eq_ignore_ascii_case("web");
+    // Native ICE opens sockets outside the selected Tailscale endpoint.
+    let offer_native_p2p = !tailscale && !diagnostic_only && !client_os.eq_ignore_ascii_case("web");
     let (session, channels) = spawn_session_loops(
         guard.take(),
         started,
@@ -4592,6 +4597,7 @@ mod tests {
             &client_id,
             pin,
             false,
+            false,
             "macos",
         )
         .await
@@ -4776,6 +4782,7 @@ mod tests {
             BackendRecvStream::Iroh(rx),
             &client_id,
             pin,
+            false,
             false,
             "web",
         )

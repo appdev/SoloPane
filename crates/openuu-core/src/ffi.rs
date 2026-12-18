@@ -6990,7 +6990,8 @@ mod tests {
         let wait = |prefix: &str| {
             let deadline = std::time::Instant::now() + Duration::from_secs(18);
             loop {
-                let msg = rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).unwrap();
+                let msg = rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                    .unwrap_or_else(|err| panic!("{role} waiting for {prefix}: {err}"));
                 if msg.starts_with(prefix) { return msg; }
                 assert!(!msg.contains("connect failed"), "{msg}");
             }
@@ -7032,6 +7033,7 @@ mod tests {
                     loop {
                         let msg = wait(r#"{"type":"link_quality""#);
                         let event: serde_json::Value = serde_json::from_str(&msg).unwrap();
+                        assert_ne!(event["link_transport"], "webrtc", "Tailscale session changed transport");
                         if event["link_transport"] == transport && event["link_mode"] == mode {
                             break;
                         }
