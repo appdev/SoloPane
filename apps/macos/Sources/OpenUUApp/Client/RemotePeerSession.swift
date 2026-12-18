@@ -74,6 +74,8 @@ final class RemotePeerSession: ObservableObject, Identifiable {
     @Published var openWindowCount: Int = 0
     @Published var openPanes: [OpenPaneItem] = []
     @Published var qualityMode: StreamQualityMode = .auto
+    @Published var singleWindowMouseMode: SingleWindowMouseMode = .full
+    var onSingleWindowMouseModeChanged: ((SingleWindowMouseMode) -> Void)?
     @Published var preferHEVC: Bool = true
     @Published var latestVideoTelemetryByWindow: [UInt32: VideoStreamTelemetry] = [:]
 
@@ -99,6 +101,18 @@ final class RemotePeerSession: ObservableObject, Identifiable {
             for winID in windowToDockKey.keys where !locallyClosedWindows.contains(winID) {
                 bridge.requestKeyframe(windowID: winID)
             }
+        }
+        onStateMutated?()
+    }
+
+    func applySingleWindowMouseMode(_ mode: SingleWindowMouseMode, notifyOwner: Bool = true) {
+        self.singleWindowMouseMode = mode
+        broadcastToSessionProxies(ParentToProxyControl(kind: .setMouseMode, mouseMode: mode.rawValue))
+        if phase.isConnected {
+            bridge.sendMouseInteractionMode(mode: mode)
+        }
+        if notifyOwner {
+            onSingleWindowMouseModeChanged?(mode)
         }
         onStateMutated?()
     }
@@ -277,6 +291,7 @@ final class RemotePeerSession: ObservableObject, Identifiable {
                         preferHEVC: self.preferHEVC,
                         hevcUnsupported: false
                     )
+                    self.bridge.sendMouseInteractionMode(mode: self.singleWindowMouseMode)
                     let snapshot = self.bridge.getIdentitySnapshot()
                     self.connectedTailIP = snapshot?.active_tail_ip
                     let remoteDevID = snapshot?.active_peer_id ?? ""
@@ -525,7 +540,8 @@ final class RemotePeerSession: ObservableObject, Identifiable {
                 boolValue: showDebugHUD,
                 uint32Value: qualityMode.rawValue,
                 secondBoolValue: isAudioMuted,
-                thirdBoolValue: isWanMode
+                thirdBoolValue: isWanMode,
+                mouseMode: singleWindowMouseMode.rawValue
             ),
             to: appKey
         )
@@ -639,7 +655,7 @@ final class RemotePeerSession: ObservableObject, Identifiable {
 
         case .beforePasteShortcut:
             pasteTask = Task { [weak self] in
-                guard let self else { return }
+                guard let self, !Task.isCancelled else { return }
                 await onBeforePasteShortcut?()
                 guard !Task.isCancelled else { return }
                 pasteTask = nil
@@ -655,6 +671,11 @@ final class RemotePeerSession: ObservableObject, Identifiable {
         case .setQualityMode:
             if let raw = msg.qualityMode, let mode = StreamQualityMode(rawValue: raw) {
                 applyStreamQuality(mode: mode, preferHEVC: preferHEVC)
+            }
+
+        case .setMouseMode:
+            if let raw = msg.mouseMode, let mode = SingleWindowMouseMode(rawValue: raw) {
+                applySingleWindowMouseMode(mode)
             }
 
         case .setHostScreenOff:
@@ -854,9 +875,6 @@ final class RemotePeerSession: ObservableObject, Identifiable {
     }
 
     func disconnect() {
-        pasteTask?.cancel()
-        pasteTask = nil
-        deferredKeys.removeAll()
         bridge.disconnect()
         cleanupSessionWindows()
         connectingStartedAt = nil
@@ -1031,7 +1049,8 @@ final class RemotePeerSession: ObservableObject, Identifiable {
                 uint32Value: qualityMode.rawValue,
                 stringValue: "clear_suppressed",
                 secondBoolValue: isAudioMuted,
-                thirdBoolValue: isWanMode
+                thirdBoolValue: isWanMode,
+                mouseMode: singleWindowMouseMode.rawValue
             ),
             to: appKey
         )
@@ -1166,6 +1185,9 @@ final class RemotePeerSession: ObservableObject, Identifiable {
     }
 
     func cleanupSessionWindows() {
+        pasteTask?.cancel()
+        pasteTask = nil
+        deferredKeys.removeAll()
         visibility = RemoteWindowVisibility()
         lastFocus = nil
         audioPlayer.stop()

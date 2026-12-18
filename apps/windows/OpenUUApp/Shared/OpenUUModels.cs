@@ -634,6 +634,9 @@ public sealed class ControlEventMessage
     [JsonPropertyName("mute_host")]
     public bool? MuteHost { get; set; }
 
+    [JsonPropertyName("mouse_mode")]
+    public uint? MouseMode { get; set; }
+
     [JsonPropertyName("quality_mode")]
     public uint? QualityMode { get; set; }
 

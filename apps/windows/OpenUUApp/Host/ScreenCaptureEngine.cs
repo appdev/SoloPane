@@ -645,7 +645,10 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                     effFps = Math.Min(effFps, rtt >= 250 ? 18 : rtt >= 160 ? 20 : 24);
                     if (q.MaxFps > 0) effFps = Math.Min(effFps, q.MaxFps);
                 }
-                if (budget != null && !budget.Cc) effFps = Math.Min(effFps, budget.MaxFps);
+                bool directBudget = tier == StreamNetworkTier.WanDirect && budget is { Cc: false };
+                if (budget != null && !budget.Cc)
+                    effFps = Math.Min(effFps, directBudget ? Math.Max(20, budget.MaxFps) : budget.MaxFps);
+                if (directBudget && q.MaxFps > 0) effFps = Math.Min(effFps, q.MaxFps);
                 // A congestion-control (Cc) budget only limits bitrate, matching the
                 // macOS and Linux hosts: never shrink the encoded size or FPS for it.
                 var sizeBudget = budget is { Cc: true } ? null : budget;
@@ -660,7 +663,7 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                 {
                     // Reserve 0.08 bits per pixel per frame before the native encoder's rate floors.
                     int detailFps = (int)(bitrate * 100L / (pixels * 8L));
-                    effFps = Math.Min(effFps, Math.Max(1, detailFps));
+                    effFps = Math.Min(effFps, Math.Max(directBudget ? 20 : 1, detailFps));
                 }
                 else if (originalRelay && !originalRamp && pixels > 1280 * 720 && bitrate <= 2_700_000)
                 {

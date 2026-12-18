@@ -47,6 +47,8 @@ struct ActiveProxyWindow {
     updating_screen_btn: Rc<Cell<bool>>,
     raw_kb_btn: gtk4::ToggleButton,
     updating_kb_btn: Rc<Cell<bool>>,
+    mouse_mode_btn: gtk4::ToggleButton,
+    updating_mouse_btn: Rc<Cell<bool>>,
     key_router: Rc<RefCell<KeyInputRouter>>,
     im_ctx: gtk4::IMMulticontext,
     logical_size: Rc<Cell<(f32, f32)>>,
@@ -143,6 +145,8 @@ impl SessionWindowController {
         root_box.append(&scroller);
         library_win.set_child(Some(&root_box));
 
+        let init_mouse_mode = prefs.borrow().single_window_mouse_mode;
+        session.set_single_window_mouse_mode(init_mouse_mode);
         let ctrl = Rc::new(Self {
             app: app.clone(),
             session: session.clone(),
@@ -763,6 +767,28 @@ impl SessionWindowController {
         )));
         let updating_kb_btn = Rc::new(Cell::new(false));
 
+        let init_mouse_full = self.session.single_window_mouse_mode() == 0;
+        let mouse_mode_btn = gtk4::ToggleButton::with_label(if init_mouse_full {
+            tr("🖱 完整鼠标", "🖱 Full Mouse")
+        } else {
+            tr("🖱 静默点击", "🖱 Silent Mouse")
+        });
+        mouse_mode_btn.set_focus_on_click(false);
+        mouse_mode_btn.set_active(init_mouse_full);
+        mouse_mode_btn.set_visible(window_id != FULL_DESKTOP_WINDOW_ID);
+        mouse_mode_btn.set_tooltip_text(Some(if init_mouse_full {
+            tr(
+                "单窗口鼠标：完整交互模式（实时悬停、光标同步与顺滑拖动；点击切为静默不打扰）",
+                "Single-window mouse: Full interactive mode (live hover, cursor sync & smooth drag; click for Silent mode)",
+            )
+        } else {
+            tr(
+                "单窗口鼠标：静默不打扰模式（仅点击接管，不抢主机物理鼠标；点击切为完整交互）",
+                "Single-window mouse: Silent mode (click-only takeover without moving Host cursor on hover; click for Full mode)",
+            )
+        }));
+        let updating_mouse_btn = Rc::new(Cell::new(false));
+
         let audio_btn = gtk4::ToggleButton::with_label(tr("远程声音", "Audio"));
         audio_btn.set_focus_on_click(false);
         audio_btn.set_active(self.session.audio_preferences().0);
@@ -829,6 +855,7 @@ impl SessionWindowController {
         header.pack_end(&mute_host_btn);
         header.pack_end(&audio_btn);
         header.pack_end(&raw_kb_btn);
+        header.pack_end(&mouse_mode_btn);
         header.pack_end(&quality_dd);
         gtk_win.set_titlebar(Some(&header));
 
@@ -870,6 +897,20 @@ impl SessionWindowController {
                         KeyboardInputMode::SmartIme
                     };
                     c.apply_keyboard_mode(mode);
+                    if let Some(ov) = ov_weak.upgrade() {
+                        ov.grab_focus();
+                    }
+                }
+            });
+        }
+        {
+            let c = self.clone();
+            let guard_flag = updating_mouse_btn.clone();
+            let ov_weak = overlay.downgrade();
+            mouse_mode_btn.connect_toggled(move |btn| {
+                if !guard_flag.get() {
+                    let mode = if btn.is_active() { 0 } else { 1 };
+                    c.apply_single_window_mouse_mode(mode);
                     if let Some(ov) = ov_weak.upgrade() {
                         ov.grab_focus();
                     }
@@ -988,6 +1029,8 @@ impl SessionWindowController {
                 updating_screen_btn,
                 raw_kb_btn,
                 updating_kb_btn,
+                mouse_mode_btn,
+                updating_mouse_btn,
                 key_router,
                 im_ctx,
                 logical_size,
@@ -1038,6 +1081,38 @@ impl SessionWindowController {
             pw.updating_kb_btn.set(true);
             pw.raw_kb_btn.set_active(is_raw);
             pw.updating_kb_btn.set(false);
+        }
+    }
+
+    fn apply_single_window_mouse_mode(&self, mode: u32) {
+        let normalized = if mode == 1 { 1 } else { 0 };
+        self.prefs.borrow_mut().single_window_mouse_mode = normalized;
+        self.prefs.borrow().save();
+        self.session.set_single_window_mouse_mode(normalized);
+
+        let is_full = normalized == 0;
+        let label = if is_full {
+            tr("🖱 完整鼠标", "🖱 Full Mouse")
+        } else {
+            tr("🖱 静默点击", "🖱 Silent Mouse")
+        };
+        let tip = if is_full {
+            tr(
+                "单窗口鼠标：完整交互模式（实时悬停、光标同步与顺滑拖动；点击切为静默不打扰）",
+                "Single-window mouse: Full interactive mode (live hover, cursor sync & smooth drag; click for Silent mode)",
+            )
+        } else {
+            tr(
+                "单窗口鼠标：静默不打扰模式（仅点击接管，不抢主机物理鼠标；点击切为完整交互）",
+                "Single-window mouse: Silent mode (click-only takeover without moving Host cursor on hover; click for Full mode)",
+            )
+        };
+        for pw in self.proxy_windows.borrow().values() {
+            pw.updating_mouse_btn.set(true);
+            pw.mouse_mode_btn.set_active(is_full);
+            pw.mouse_mode_btn.set_label(label);
+            pw.mouse_mode_btn.set_tooltip_text(Some(tip));
+            pw.updating_mouse_btn.set(false);
         }
     }
 

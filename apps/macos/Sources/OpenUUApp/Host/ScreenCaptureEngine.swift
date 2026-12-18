@@ -596,7 +596,12 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     }
 
     func effectiveTargetFPS(baseFPS: Int, encodedPixels: Int) -> Int {
-        let normal = normalTargetFPS(baseFPS: baseFPS, encodedPixels: encodedPixels)
+        var normal = normalTargetFPS(baseFPS: baseFPS, encodedPixels: encodedPixels)
+        // Apply the floor after both the transport and pixel-detail caps.
+        if networkTier == .wanDirect, let budget = activeTransportBudget, !budget.cc {
+            normal = min(baseFPS, max(20, normal))
+            if clientQuality.maxFPS > 0 { normal = min(normal, clientQuality.maxFPS) }
+        }
         return desktopActivityState == .background ? min(normal, 5) : normal
     }
 

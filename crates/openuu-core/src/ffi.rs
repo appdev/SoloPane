@@ -1238,6 +1238,9 @@ enum ControlEventJson {
         status_hint: String,
     },
     HostUnlockReq {},
+    MouseInteractionMode {
+        mouse_mode: u32,
+    },
     Other {
         debug: String,
     },
@@ -1463,6 +1466,11 @@ fn envelope_to_json(env: &pb::ControlEnvelope) -> String {
         }
         Some(pb::control_envelope::Payload::HostUnlockReq(_)) => {
             ControlEventJson::HostUnlockReq {}
+        }
+        Some(pb::control_envelope::Payload::MouseInteractionMode(mm)) => {
+            ControlEventJson::MouseInteractionMode {
+                mouse_mode: mm.mode.max(0) as u32,
+            }
         }
         other => ControlEventJson::Other {
             debug: format!("{other:?}"),
@@ -6053,6 +6061,29 @@ pub unsafe extern "C" fn openuu_send_host_unlock_req(rt: *mut OpenUURuntime) -> 
     )
 }
 
+/// Send single-window mouse interaction mode (Client -> Host).
+/// `mode`: 0 = Full live hover & drag, 1 = Silent non-intrusive click-only.
+#[no_mangle]
+pub unsafe extern "C" fn openuu_send_mouse_interaction_mode(
+    rt: *mut OpenUURuntime,
+    mode: u32,
+) -> i32 {
+    if rt.is_null() {
+        return -1;
+    }
+    let normalized = if mode == 1 {
+        pb::mouse_interaction_mode_request::Mode::Silent as i32
+    } else {
+        pb::mouse_interaction_mode_request::Mode::Full as i32
+    };
+    send_control_async(
+        &*rt,
+        pb::control_envelope::Payload::MouseInteractionMode(pb::MouseInteractionModeRequest {
+            mode: normalized,
+        }),
+    )
+}
+
 /// Returns 1 if the host's active peer was already trusted before this session's handshake,
 /// 0 if it was freshly paired via PIN during this session, or -1 if there is no active host session.
 #[no_mangle]
@@ -9325,6 +9356,21 @@ mod tests {
                 }
             }
             assert!(got_lock_state, "client must receive host_lock_state");
+
+            // Verify single-window mouse_interaction_mode round-trip (Client -> Host).
+            assert_eq!(openuu_send_mouse_interaction_mode(client_rt, 1), 0);
+            let mut seen_mouse_mode = None;
+            for _ in 0..15 {
+                if let Ok(raw) = h_ctrl_rx.recv_timeout(Duration::from_millis(200)) {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                        if v["type"] == "mouse_interaction_mode" {
+                            seen_mouse_mode = v["mouse_mode"].as_u64();
+                            break;
+                        }
+                    }
+                }
+            }
+            assert_eq!(seen_mouse_mode, Some(1), "host must receive mouse_interaction_mode");
 
             openuu_disconnect(client_rt);
             // Wait briefly for host to observe disconnect, then confirm trusted query returns -1.

@@ -367,7 +367,7 @@ struct SimLink { bandwidth_bps, queue_bytes, base_delay, loss, jitter }
 3. **Linux 编码器能否动态改码率**：GStreamer 的各个编码器表现不一致，需要逐个确认；如果改码率会触发重建，就提高档位间隔。
 4. **两条路径交错到达**：见 5.8。
 5. **iOS/Android 客户端**：它们也通过 core 的 `start_native_webrtc_offer` 发起连接，理论上不用改；但移动端的 UDP 缓冲区上限更低，需要实机确认。
-6. **浏览器客户端得不到改善**：这是有意的取舍。
+6. **浏览器客户端得不到改善**：RTP 仍然不做，是有意的取舍；DataChannel 上的 1 秒 RTO 卡顿在 12.7 里单独处理。
 
 ## 11. 实施顺序与工作量
 
@@ -377,3 +377,121 @@ struct SimLink { bandwidth_bps, queue_bytes, base_delay, loss, jitter }
 4. 实网验证和调参：2–3 天
 5. 输入通道（5.11）：2–3 天，和第 2 步并行，优先级看阶段 0 的输入延迟数据
 6. 阶段 2、3 根据第 4 步的数据再决定是否做
+
+## 12. 第二轮：所有 WAN 连接统一走 RTP
+
+状态：草案，待确认后实施（2026-12-18）
+
+### 12.1 背景：为什么还要再改一轮
+
+第 5 节落地后，RTP 视频只在"iroh 走中继、升级到 WebRTC"时才会用上。12-18 实测同一条公司↔家里链路（客户端 core.log）：
+
+| 时间 | 链路 | 每 10 秒帧数 | gap_p99 | 卡顿(>100ms) |
+|---|---|---|---|---|
+| 12:54–12:58 | WebRTC RTP 直连 | 335–351（约 34fps） | 47–54ms | 0 |
+| 13:20 之后 | iroh QUIC 直连 | 4–92 | 280–3310ms | 每窗口 5–53 次 |
+
+两段的 RTT 都是 15–18ms，差别完全来自视频管线：
+
+- `native_p2p_upgrade_loop` 只在 `LinkMode::WanRelay` 时发 offer；iroh 自己打通直连后，连续两次检测到非中继就走 `hand_back`，把已经建好的 WebRTC 关掉，视频退回 QUIC。
+- iroh 直连的码率预算来自 `transport/relay_rate.rs` 的 RelayRate。这套逻辑按中继设计，最低一档是 480 长边、6fps、100kbps，加档要靠客户端回执。静止桌面帧很小，回执证据不够，预算就卡在最低档。
+- 主机在 `ScreenCaptureEngine.swift` 里对非 cc 预算执行 `tierCap = min(tierCap, budget.maxFPS)`，采集帧率被压到 6fps。新加的静止保底出帧用的是 `max(1/30 秒, 采集间隔)`，也跟着变成 6fps。
+- QUIC 视频是每个窗口一条可靠有序流，丢包有队头阻塞；单帧写超过 1 秒就重置流、等 IDR。
+
+另外排查时发现还有几种连接方式同样没走到 RTP，一并列在下面。
+
+### 12.2 各连接方式现状
+
+| # | 连接方式 | 视频管线 | 码率控制 | 处理 |
+|---|---|---|---|---|
+| 1 | WebRTC 原生（iroh 中继后升级） | RTP | str0m BWE → `RtpRate`（cc） | 已是目标形态，12.4 继续补 |
+| 2 | iroh 直连，公网地址 | QUIC 可靠流 | RelayRate，最低 6fps | 12.3 |
+| 3 | iroh 中继 | QUIC 可靠流，随后升级到 1 | RelayRate | 只是过渡，不改 |
+| 4 | quinn 公网直连（IPv6 公网、DDNS、端口转发、Tailscale 应用） | QUIC 可靠流 | 无传输层预算：`SessionBackend::video_path()` 对 Quinn 直接返回 `Unmanaged`；也从不发 offer | 12.3、12.5 |
+| 5 | iroh 直连到私网/代理地址（10.x 公司 VPN、198.18/15 Clash 假 IP） | QUIC 可靠流 | 无预算：`video_path()` 只看 `is_lan_or_private_ip` 就判成 `Unmanaged`，而 `link_telemetry` 对没通过物理局域网验证的地址判 `WanDirect`，两边矛盾 | 12.3 |
+| 6 | 浏览器客户端 | `openuu-media` DataChannel（可靠有序 SCTP） | DataChannel 排队时延 | 12.7 |
+| 7 | 已验证的物理局域网（quinn） | QUIC 可靠流 | 无预算（按设计） | 12.8，只加统计 |
+| 8 | 移动端系统 Tailscale | QUIC 可靠流 | 一律按中继处理 | 不改 |
+
+第 5 种很可能就是 12-17 那批会话的问题：主机 tier=wan_direct，但 RTT 377–895ms、target 1000kbps、开流 5 秒内 5 个 IDR。
+
+总体原则：**除了已验证的物理局域网，所有会话的视频都走 WebRTC RTP；iroh / quinn 只负责建连、控制和兜底，兜底时也要守住帧率。**
+
+### 12.3 B1：WAN 会话统一升级到 RTP（核心）
+
+只改客户端的 `crates/openuu-core/src/transport.rs`。主机收到 offer 时不检查链路状态，直接 `accept_browser_webrtc_offer`，所以新客户端连旧主机也能用上。
+
+1. **发 offer 的条件**：由"`mode == WanRelay`"改为"不是已验证的物理局域网"，覆盖第 2、4、5 种。
+2. **删掉 `hand_back` 分支**：iroh 直连后不再交还。WebRTC 真断开时仍按 5.8 回到原通道，由客户端发 `FallbackRelay`。
+3. **首次 offer 的等待**：非中继时由 1.8 秒缩短到约 0.5 秒，减少开头在 QUIC 上的时间；中继维持 1.8 秒（给 iroh 留打洞时间）。重试间隔 30 秒、最多 4 次不变。
+4. **修正第 5 种的判断矛盾**：`video_path()` 里，私网地址要同时通过 `is_verified_physical_lan_peer` 才返回 `Unmanaged`，其余按 `Direct { rtt_ms, sent_bytes }` 处理，交给 RelayRate，作为 RTP 连不上时的兜底。
+
+代价与风险：
+
+- 开流后从 QUIC 切到 RTP 会多一个 IDR，受 600ms 关键帧间隔保护。
+- Tailscale 或公司 VPN 下，WebRTC 走公网 srflx 候选，可能被防火墙拦住。拦住就留在原通道，不会比现在差。
+- 两边各多开一组 UDP socket 做 ICE。
+- 第 4 种的 quinn 会话以前从不发 offer，`observe_link`、`FallbackRelay` 等在 quinn 后端上要补测一遍。
+
+验证：客户端 core.log 在 iroh 直连、IPv6 直连下都能看到 `negotiated native RTP video path`；`video smoothness` 回到约 34fps、gap_p99 ≤ 60ms。
+
+### 12.4 B2：补齐 RTP 管线
+
+这一步需要把 str0m 0.26 放进仓库（`third_party/str0m`），在根 `Cargo.toml` 用 `[patch.crates-io]` 指向它，即 5.10 里说的 fork。之后升级 str0m 要手动合并，**动手前要确认接受这份维护成本**。
+
+| 项 | 改法 | 依据 |
+|---|---|---|
+| pacer | `PACING_FACTOR` 1.1 → 2.5，`MAX_BURST_SIZE` 63KB → 128KB（5.10 的判断标准已满足，直接做） | 200KB 的 IDR 在 8Mbps 下按 1.1 倍要约 180ms 发完，按 2.5 倍约 80ms。UU 超过 200ms 的卡顿里有 156 次记在 pacer 上 |
+| 重组超时 | 在 `set_reordering_size_video(8)` 之外加时间上限 `max(3 × RTT, 60ms)`，超时放弃该帧并请求关键帧 | str0m 视频重组只按帧数放弃，帧率低或有空档时要等很久 |
+| 丢包统计 | `video smoothness` 增加 NACK 数、重传数、丢包率 | 第 6 节的 FEC 做不做，靠这组数据决定 |
+| FEC | 暂缓，仍按第 6 节 | 直连 RTT 15ms 时 NACK 一个来回就能补上 |
+
+BWE 起步已经是 8Mbps（`enable_bwe(8000)`），和 UU 的 `PcFactoryDefaultBitrates` 一致，不改。
+
+### 12.5 B3：RTP 连不上时的兜底
+
+适用于 ICE 失败、只能走 iroh 或 quinn 的情况。
+
+- `transport/relay_rate.rs`：
+  - 直连时帧率不低于 20fps。链路紧张时降分辨率和码率，不降帧率。
+  - RTT < 60ms 时从 `(3100, 1440, 24, 2050)` 这一档起步，不再从 1100kbps 起步。
+- quinn 公网直连接入 RelayRate：`video_path()` 对 Quinn 也返回 `Direct`，RTT 用 `rtt()`，发送字节数取连接统计。
+- 主机直连时的帧率下限保 20fps：
+  - macOS：`ScreenCaptureEngine.swift` 中 `!budget.cc` 时的 `tierCap` 计算；
+  - Windows：`ScreenCaptureEngine.cs` 中对应位置；
+  - Linux：`crates/openuu-linux/src/host/manager.rs`。
+- 和已实现的静止保底出帧（直连最高 30fps）配合：静止时也有持续的小帧和回执，档位能爬上去。
+
+不做：把 QUIC 视频改成 datagram + FEC。那相当于在 QUIC 上再实现一遍 RTP，投入产出不划算。
+
+### 12.6 B4：会话保活
+
+视频改走 RTP 后，iroh 断开的影响更显眼。12-18 01:50 那次就是 iroh 空闲 12 秒超时（`wan_transport_config` 的 `max_idle_timeout`），控制流结束后 `transport.rs` 把好好的 WebRTC 也一起拆了，14 秒后才重连。
+
+改法：WebRTC 还活着、控制消息已经走 DataChannel 时，iroh / quinn 断开不关闭会话，在后台重连。要先梳理文件传输等功能对 QUIC 单向流的依赖，所以单独做。
+
+### 12.7 B5：浏览器客户端
+
+第 2 节把"浏览器改用 RTP"列为不做，这一条不变；但可靠有序 SCTP 的 1 秒 RTO 卡顿可以先在 DataChannel 上解决：
+
+- **B5a**：`deploy/cloudflare-worker/public/web/transport.js` 里的 `openuu-media` 改为 `ordered: false`，并设置 `maxPacketLifeTime`。接收端发现某窗口丢帧，就丢弃后续 P 帧并请求关键帧。主机侧对浏览器会话也要按帧顺序处理乱序。
+- **B5b**（暂不做）：改用浏览器原生 RTP 视频轨，NACK、TWCC、抖动缓冲交给浏览器。代价是多窗口要对应多条轨道，frame-meta 要靠 Encoded Transform 才能读到，而且会绕开现有的 WebCodecs 管线。看 B5a 的效果再决定。
+
+改了 `public/` 下的静态文件，按 AGENTS.md 更新 `index.html` 的 `?v=` 和 `i18n.js` 的 `I18N_ASSET_VER`，并同步到香港服务器。
+
+### 12.8 B6：局域网 Wi-Fi
+
+不改管线，只在局域网会话里也输出 `video smoothness`，等有 Wi-Fi 场景的实测数据再定。
+
+### 12.9 顺序与验证
+
+| 阶段 | 依赖 | 验证 |
+|---|---|---|
+| B1 | 无 | iroh 直连 / IPv6 直连均出现 `negotiated native RTP video path`；约 34fps，gap_p99 ≤ 60ms |
+| B2 | B1；确认接受 str0m fork | 开流头 10 秒 p95 和 IDR 发送耗时下降；丢包统计有输出 |
+| B3 | 无，可与 B1 并行 | 禁用 WebRTC 时，采集帧率 ≥ 20fps |
+| B4 | B1 | 人为断开 iroh，画面不中断 |
+| B5a | 无 | 浏览器在丢包下的卡顿统计 |
+| B6 | 无 | 只加统计 |
+
+每个阶段单独提交、单独验证。版本号按 AGENTS.md 只用奇数补丁号，CHANGELOG 写中英双语。

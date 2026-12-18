@@ -665,6 +665,12 @@ public sealed unsafe class OpenUUBridge : IDisposable
         OpenUUNativeMethods.openuu_send_host_unlock_req(_runtime);
     }
 
+    public void SendMouseInteractionMode(uint mode)
+    {
+        if (_disposed || _runtime == IntPtr.Zero) return;
+        OpenUUNativeMethods.openuu_send_mouse_interaction_mode(_runtime, mode == 1 ? 1u : 0u);
+    }
+
     /// <summary>
     /// Returns 1 if the host's active peer was already trusted before this session's handshake,
     /// 0 if freshly paired via PIN during this session, or -1 if no active host session.

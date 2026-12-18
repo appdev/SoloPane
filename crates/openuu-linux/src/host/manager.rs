@@ -40,6 +40,10 @@ struct X11StreamSlot {
     force_kf: bool,
 }
 
+fn apply_direct_fps_floor(fps: u32, floor: u32, base_fps: u32) -> u32 {
+    if floor == 0 { fps } else { fps.max(floor).min(base_fps) }
+}
+
 struct HostActiveSession {
     desktop: Desktop,
     is_full_desktop: bool,
@@ -135,9 +139,26 @@ impl HostActiveSession {
 
     fn effective_quality(&self) -> ClientStreamQualityConfig {
         if self.uses_transport_budget() {
-            self.relay_budget.limit(self.quality)
+            let mut budget = self.relay_budget;
+            if budget.max_fps > 0 {
+                budget.max_fps = budget.max_fps.max(self.direct_fps_floor());
+            }
+            budget.limit(self.quality)
         } else {
             self.quality
+        }
+    }
+
+    // Locked quality also has a pixel-based cadence cap after budget selection.
+    fn direct_fps_floor(&self) -> u32 {
+        if self.network_tier != StreamNetworkTier::WanDirect || self.relay_budget.cc
+            || self.relay_budget == RelayBudget::default()
+        {
+            return 0;
+        }
+        match self.quality.max_fps {
+            0 => 20,
+            cap => cap.min(20),
         }
     }
 
@@ -204,6 +225,7 @@ pub struct HostSessionCoordinator {
     unlocked_by_openuu: AtomicBool,
     pending_start_sessions: Mutex<Vec<(String, u32)>>,
     has_active_client: AtomicBool,
+    single_window_mouse_mode: AtomicU32,
     capture_thread: std::sync::OnceLock<thread::Thread>,
     closed: AtomicBool,
 }
@@ -251,6 +273,7 @@ impl HostSessionCoordinator {
             unlocked_by_openuu: AtomicBool::new(false),
             pending_start_sessions: Mutex::new(Vec::new()),
             has_active_client: AtomicBool::new(false),
+            single_window_mouse_mode: AtomicU32::new(0),
             capture_thread: std::sync::OnceLock::new(),
             closed: AtomicBool::new(false),
         });
@@ -391,6 +414,7 @@ impl HostSessionCoordinator {
 
     fn on_client_disconnected(&self) {
         self.has_active_client.store(false, Ordering::Relaxed);
+        self.single_window_mouse_mode.store(0, Ordering::Relaxed);
         self.audio_streamer.set_active_scope(false);
         if let Ok(mut sess) = self.session.lock() {
             sess.clear_streams();
@@ -479,6 +503,10 @@ impl HostSessionCoordinator {
             } => {
                 self.audio_streamer
                     .update_preferences(audio_enabled, mute_host);
+            }
+            ControlEvent::MouseInteractionMode { mouse_mode } => {
+                self.single_window_mouse_mode
+                    .store(if mouse_mode == 1 { 1 } else { 0 }, Ordering::Relaxed);
             }
             ControlEvent::StreamQuality {
                 quality_mode,
@@ -800,12 +828,13 @@ impl HostSessionCoordinator {
                 }
                 if let Some(ref portal) = sess.wayland_portal {
                     let grant = portal.grant().clone();
-                    let params = compute_stream_params(
+                    let fps = self.target_fps.load(Ordering::Relaxed);
+                    let mut params = compute_stream_params(
                         grant.logical_width as f32,
                         grant.logical_height as f32,
                         grant.logical_width,
                         grant.logical_height,
-                        self.target_fps.load(Ordering::Relaxed),
+                        fps,
                         false,
                         self.dynamic_res.load(Ordering::Relaxed),
                         sess.network_tier,
@@ -813,6 +842,7 @@ impl HostSessionCoordinator {
                         sess.congestion_level,
                         sess.effective_quality(),
                     );
+                    params.fps = apply_direct_fps_floor(params.fps, sess.direct_fps_floor(), fps);
                     let cb = self.make_video_sender_cb();
                     if let Ok(enc) = PipeWireVideoEncoder::new(
                         FULL_DESKTOP_WINDOW_ID,
@@ -920,6 +950,24 @@ impl HostSessionCoordinator {
     }
 
     fn handle_mouse(&self, window_id: u32, x: f32, y: f32, event_type: i32, button: u32) {
+        if event_type == 4 {
+            return;
+        }
+        if event_type == 0
+            && window_id != FULL_DESKTOP_WINDOW_ID
+            && window_id != 0
+            && self.single_window_mouse_mode.load(Ordering::Relaxed) == 1
+        {
+            let is_popup = self
+                .session
+                .lock()
+                .ok()
+                .and_then(|s| s.last_snapshots.get(&window_id).map(|w| w.kind == 2))
+                .unwrap_or(false);
+            if !is_popup {
+                return;
+            }
+        }
         if matches!(event_type, 1 | 3) {
             self.notify_input(window_id, false);
         }
@@ -1222,7 +1270,7 @@ impl HostSessionCoordinator {
 
             let mut desktop_keyframe = None;
             let mut gnome_keyframes = Vec::new();
-            let (is_full, shared_apps, target_wids, tier, rtt, cong, quality) = {
+            let (is_full, shared_apps, target_wids, tier, rtt, cong, quality, fps_floor) = {
                 let mut sess = self.session.lock().expect("session lock");
                 if !sess.pending_keyframes.is_empty() {
                     for (&id, slot) in &mut x11_slots {
@@ -1252,6 +1300,7 @@ impl HostSessionCoordinator {
                     sess.rtt_ms,
                     sess.congestion_level,
                     sess.effective_quality(),
+                    sess.direct_fps_floor(),
                 )
             };
 
@@ -1285,7 +1334,7 @@ impl HostSessionCoordinator {
                         // X11 Full-Screen Capture
                         x11_slots.retain(|&k, _| k == FULL_DESKTOP_WINDOW_ID);
                         if let Ok(cap) = x11.capture_fullscreen() {
-                            let params = compute_stream_params(
+                            let mut params = compute_stream_params(
                                 cap.width as f32,
                                 cap.height as f32,
                                 cap.width,
@@ -1298,6 +1347,7 @@ impl HostSessionCoordinator {
                                 cong,
                                 quality,
                             );
+                            params.fps = apply_direct_fps_floor(params.fps, fps_floor, fps);
 
                             let need_recreate = match x11_slots.get_mut(&FULL_DESKTOP_WINDOW_ID) {
                                 None => true,
@@ -1404,7 +1454,7 @@ impl HostSessionCoordinator {
                             let Ok(cap) = x11.capture_window(win.window_id) else {
                                 continue;
                             };
-                            let params = compute_stream_params(
+                            let mut params = compute_stream_params(
                                 cap.width as f32,
                                 cap.height as f32,
                                 cap.width,
@@ -1417,6 +1467,7 @@ impl HostSessionCoordinator {
                                 cong,
                                 quality,
                             );
+                            params.fps = apply_direct_fps_floor(params.fps, fps_floor, fps);
 
                             let need_recreate = match x11_slots.get_mut(&win.window_id) {
                                 None => true,
@@ -1522,6 +1573,7 @@ impl HostSessionCoordinator {
                                     cong,
                                     quality,
                                 );
+                                params.fps = apply_direct_fps_floor(params.fps, fps_floor, fps);
                                 if let Some(existing) = sess.gnome_streams.get(&win.window_id) {
                                     let activity = sess.desktop.state(win.window_id);
                                     if activity == Activity::Background {
@@ -1593,9 +1645,11 @@ impl HostSessionCoordinator {
                         Some((enc, grant.logical_width, grant.logical_height))
                     });
                     if let Some((encoder, w, h)) = desktop {
-                        encoder.apply_params(compute_stream_params(
+                        let mut params = compute_stream_params(
                             w as f32, h as f32, w, h, fps, false, dyn_res, tier, rtt, cong, quality,
-                        ));
+                        );
+                        params.fps = apply_direct_fps_floor(params.fps, fps_floor, fps);
+                        encoder.apply_params(params);
                     }
                     thread::park_timeout(Duration::from_millis(120));
                     continue;
@@ -2020,6 +2074,32 @@ fn lock_linux_screen() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_budget_preserves_twenty_fps_and_lower_client_limits() {
+        let mut session = HostActiveSession::default();
+        session.quality = ClientStreamQualityConfig::preset(LOCKED_ORIGINAL);
+        let weak = RelayBudget { max_long_edge: 480, max_fps: 6, max_bitrate_kbps: 100, cc: false };
+        session.set_network_tier(StreamNetworkTier::WanDirect);
+        assert_eq!(session.direct_fps_floor(), 0);
+        session.set_relay_budget(weak);
+        assert_eq!(session.effective_quality().max_fps, 20);
+        assert_eq!(session.effective_quality().max_bitrate_kbps, 100);
+        assert_eq!(apply_direct_fps_floor(6, session.direct_fps_floor(), 15), 15);
+        assert_eq!(apply_direct_fps_floor(20, session.direct_fps_floor(), 15), 15);
+        assert_eq!(apply_direct_fps_floor(6, session.direct_fps_floor(), 45), 20);
+        session.quality.max_fps = 4;
+        assert_eq!(session.effective_quality().max_fps, 4);
+        assert_eq!(session.direct_fps_floor(), 4);
+        session.quality.max_fps = 60;
+        session.set_relay_budget(RelayBudget { cc: true, ..weak });
+        assert_eq!(session.effective_quality().max_fps, 60);
+        assert_eq!(session.direct_fps_floor(), 0);
+        session.set_network_tier(StreamNetworkTier::WanRelay);
+        session.set_relay_budget(weak);
+        assert_eq!(session.effective_quality().max_fps, 6);
+        assert_eq!(session.direct_fps_floor(), 0);
+    }
 
     #[test]
     fn relay_budget_limits_adaptive_presets_and_resets_without_mutating_client_quality() {

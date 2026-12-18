@@ -387,6 +387,10 @@ impl CoreBridge {
         unsafe { openuu_core::ffi::openuu_send_audio_control(self.rt, enabled, mute_host) }
     }
 
+    pub fn send_mouse_interaction_mode(&self, mode: u32) -> i32 {
+        unsafe { openuu_core::ffi::openuu_send_mouse_interaction_mode(self.rt, if mode == 1 { 1 } else { 0 }) }
+    }
+
     pub fn send_focus_window(&self, window_id: u32, occluded_ids: &[u32], has_visibility_state: bool) -> i32 {
         unsafe {
             openuu_core::ffi::openuu_send_focus_window(

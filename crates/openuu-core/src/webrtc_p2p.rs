@@ -1836,6 +1836,14 @@ async fn run_webrtc_loop(
                             );
                         }
                     }
+                    Event::MediaIngressStats(stats) => {
+                        if let Some(latency) = media_sink.as_ref().and_then(|s| s.latency.as_ref()) {
+                            rtp_receiver.on_ingress_stats(&stats, latency);
+                        }
+                    }
+                    Event::VideoFrameExpired(mid) if is_client => {
+                        recover_expired_video(&mut rtc, &mut rtp_receiver, mid, Instant::now());
+                    }
                     Event::MediaData(md) => {
                         if let Some(sinks) = &media_sink {
                             let now = Instant::now();

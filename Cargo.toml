@@ -6,6 +6,7 @@ members = [
     "crates/openuu-coord",
 ]
 exclude = [
+    "third_party/str0m",
     "crates/openuu-web",
     "crates/openuu-linux",
 ]
@@ -15,3 +16,10 @@ version = "0.13.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/onekb/OpenUU"
+
+[patch.crates-io]
+# Local str0m 0.26.0 fork (B2):
+# 1. Pacer: PACING_FACTOR 1.1 -> 2.5, MAX_BURST_SIZE 63KB -> 128KB
+# 2. Video reassembly deadline cap: max(3 * RTT, 60ms)
+# 3. Ingress RTX packet counter on MediaIngressStats
+str0m = { path = "third_party/str0m" }

@@ -37,6 +37,7 @@ pub const MAX_INPUT_PAYLOAD: usize = 1024;
 /// After a large envelope went over `openuu-ctrl`, keep all input there for this long so the
 /// following keys (e.g. Enter after a paste) cannot overtake it on the faster channel.
 const CTRL_PIN_AFTER_LARGE: Duration = Duration::from_secs(1);
+const CTRL_PIN_AFTER_CLIPBOARD: Duration = Duration::from_millis(500);
 /// Maximum age of a tracked held key/button before assuming its up event was lost on focus switch.
 const HELD_KEY_MAX_AGE: Duration = Duration::from_secs(5);
 const MAX_RETRANSMITS: u8 = 3;
@@ -105,6 +106,7 @@ pub fn decode_ack(data: &[u8]) -> Option<u32> {
 #[derive(Clone, Copy)]
 pub(crate) struct InputMeta {
     pub discrete: bool,
+    clipboard: bool,
     edge: Option<((u8, u32, u32), bool)>,
 }
 
@@ -117,9 +119,12 @@ impl InputMeta {
             Payload::MouseEvent(m) if m.r#type == Type::Down as i32 || m.r#type == Type::Up as i32 =>
                 Some(((1, m.window_id, m.button), m.r#type == Type::Down as i32)),
             Payload::MouseEvent(_) | Payload::ScrollEvent(_) | Payload::TextCommit(_) => None,
+            Payload::ClipboardSync(_) | Payload::FileDrop(_) => {
+                return Some(Self { discrete: false, clipboard: true, edge: None });
+            }
             _ => return None,
         };
-        Some(Self { discrete: is_discrete_input(env), edge })
+        Some(Self { discrete: is_discrete_input(env), clipboard: false, edge })
     }
 }
 
@@ -152,15 +157,14 @@ impl InputRouter {
         // can never be permanently blocked.
         self.held
             .retain(|_, pressed_at| now.saturating_duration_since(*pressed_at) < HELD_KEY_MAX_AGE);
-        let pinned = self.ctrl_pin_until.is_some_and(|t| now < t);
-        let use_input = if !confirmed || pinned {
-            false
-        } else if payload_len > MAX_INPUT_PAYLOAD {
+        // Keep paste on the same FIFO as the clipboard, even before the first input ACK.
+        if payload_len > MAX_INPUT_PAYLOAD {
             self.ctrl_pin_until = Some(now + CTRL_PIN_AFTER_LARGE);
-            false
-        } else {
-            self.on_input || self.held.is_empty()
-        };
+        } else if input.clipboard {
+            self.ctrl_pin_until = self.ctrl_pin_until.max(Some(now + CTRL_PIN_AFTER_CLIPBOARD));
+        }
+        let pinned = self.ctrl_pin_until.is_some_and(|t| now < t);
+        let use_input = confirmed && !pinned && (self.on_input || self.held.is_empty());
         self.on_input = use_input;
         if let Some((key, down)) = input.edge {
             if down { self.held.insert(key, now); } else { self.held.remove(&key); }
@@ -583,6 +587,39 @@ mod tests {
             payload: Some(pb::control_envelope::Payload::Ping(pb::Ping { timestamp_us: 1 })),
         };
         assert!(!r.route(&ping, 8, true, t0));
+    }
+
+    #[test]
+    fn clipboard_and_file_drop_pin_paste_until_key_up() {
+        use pb::control_envelope::Payload;
+        let key = |is_down| pb::ControlEnvelope {
+            payload: Some(Payload::KeyEvent(pb::KeyEvent {
+                key_code: 9,
+                is_down,
+                modifiers: 8, // Cmd+V
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let now = Instant::now();
+        let expiry = now + CTRL_PIN_AFTER_CLIPBOARD;
+        for payload in [
+            Payload::ClipboardSync(Default::default()),
+            Payload::FileDrop(Default::default()),
+        ] {
+            let mut router = InputRouter::default();
+            let env = pb::ControlEnvelope { payload: Some(payload), ..Default::default() };
+            assert!(router.route(&key(true), 12, true, now));
+            assert!(router.route(&key(false), 12, true, now));
+            assert!(!router.route(&env, 32, true, now));
+            assert!(!router.route(&key(true), 12, true, now + Duration::from_millis(100)));
+            assert!(!router.route(&key(false), 12, true, expiry));
+            assert!(router.route(&key(true), 12, true, expiry));
+            assert!(router.route(&key(false), 12, true, expiry));
+            assert!(!router.route(&env, 2048, false, expiry));
+            assert!(!router.route(&env, 32, true, expiry));
+            assert!(!router.route(&key(true), 12, true, expiry + CTRL_PIN_AFTER_CLIPBOARD));
+        }
     }
 
     #[test]

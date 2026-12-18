@@ -21,7 +21,7 @@ public sealed class UserPrefsModel
     public string ManualHostPort { get; set; } = "39481";
     public string ClientPin { get; set; } = "";
     public string HostPin { get; set; } = "";
-    public bool SilentClick { get; set; } = true;
+    public bool SilentClick { get; set; } = false;
     public bool HoverCursor { get; set; } = true;
     public bool PreventSleep { get; set; } = true;
     public bool LockOnDisconnect { get; set; } = false;
@@ -32,6 +32,7 @@ public sealed class UserPrefsModel
     public bool DynamicRes { get; set; } = true;
     public int TargetFps { get; set; } = 45;
     public uint DefaultQualityMode { get; set; } = 0;
+    public uint SingleWindowMouseMode { get; set; } = 0;
     public bool DebugHud { get; set; } = false;
     public bool MapCtrlToMacCommand { get; set; } = true;
     public string CaptureScheme { get; set; } = "main";
@@ -227,6 +228,26 @@ public sealed class AppState : ObservableBase, IDisposable
         }
     }
 
+    private uint _defaultSingleWindowMouseMode = 0;
+    public uint DefaultSingleWindowMouseMode
+    {
+        get => _defaultSingleWindowMouseMode;
+        set
+        {
+            uint normalized = value == 1 ? 1u : 0u;
+            if (SetField(ref _defaultSingleWindowMouseMode, normalized))
+            {
+                _prefs.SingleWindowMouseMode = normalized;
+                SavePrefs();
+                foreach (var sess in _sessions.Values)
+                {
+                    if (sess.SingleWindowMouseMode != normalized)
+                        sess.ApplySingleWindowMouseMode(normalized, notifyOwner: false);
+                }
+            }
+        }
+    }
+
     private string _captureScheme = "main";
     public string CaptureScheme
     {
@@ -343,7 +364,7 @@ public sealed class AppState : ObservableBase, IDisposable
     private bool _clientRequestedAudioEnabled = true;
     private bool? _clientRequestedMuteHost;
 
-    private bool _silentClickMode = true;
+    private bool _silentClickMode = false;
     public bool SilentClickMode
     {
         get => _silentClickMode;
@@ -913,6 +934,7 @@ public sealed class AppState : ObservableBase, IDisposable
         _dynamicResolutionBoost = _prefs.DynamicRes;
         _targetFps = _prefs.TargetFps is 30 or 45 or 60 ? _prefs.TargetFps : 45;
         _defaultQualityMode = StreamQualityModes.Normalize(_prefs.DefaultQualityMode);
+        _defaultSingleWindowMouseMode = _prefs.SingleWindowMouseMode == 1 ? 1u : 0u;
         _showDebugHud = _prefs.DebugHud;
         _mapCtrlToMacCommand = _prefs.MapCtrlToMacCommand;
         _captureScheme = string.IsNullOrWhiteSpace(_prefs.CaptureScheme) ? "main" : _prefs.CaptureScheme;
@@ -1027,6 +1049,7 @@ public sealed class AppState : ObservableBase, IDisposable
                 else if (msg.Contains("disconnected", StringComparison.OrdinalIgnoreCase))
                 {
                     InputInjector.ReleaseModifiers();
+                    InputInjector.SetRemoteMouseModeOverride(null);
                     bool wasConnected = _hasActiveHostClient;
                     _hasActiveHostClient = false;
                     _clientRequestedAudioEnabled = true;
@@ -1185,6 +1208,11 @@ public sealed class AppState : ObservableBase, IDisposable
                         _clientRequestedMuteHost = muteHost;
                         SyncHostAudioPreferences();
                     });
+                    break;
+                }
+                case "mouse_interaction_mode":
+                {
+                    InputInjector.SetRemoteMouseModeOverride(evt.MouseMode ?? 0);
                     break;
                 }
                 case "clipboard_sync":
@@ -1537,6 +1565,8 @@ public sealed class AppState : ObservableBase, IDisposable
             MapCtrlToMacCommandPref = _mapCtrlToMacCommand
         };
         sess.ApplyStreamQuality(_defaultQualityMode);
+        sess.ApplySingleWindowMouseMode(_defaultSingleWindowMouseMode, notifyOwner: false);
+        sess.OnSingleWindowMouseModeChanged = mode => DefaultSingleWindowMouseMode = mode;
 
         sess.OnStateMutated = () =>
         {

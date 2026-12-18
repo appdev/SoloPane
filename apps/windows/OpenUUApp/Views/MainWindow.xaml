@@ -1207,33 +1207,44 @@
                 </Grid>
 
                 <!-- ======================================================== -->
-                <!-- PAGE 4: 安全与权限 (Host Capabilities, Service & Trust)    -->
+                <!-- PAGE 4: 安全与权限 (Win11 Settings Cards: Service & Trust) -->
                 <!-- ======================================================== -->
                 <ScrollViewer x:Name="PageSecurityPermissions" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
-                    <StackPanel Margin="22">
+                    <StackPanel Margin="26,20,26,28" MaxWidth="780" HorizontalAlignment="Left">
                         <!-- 1. Windows Host System Capabilities & Service -->
-                        <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,16">
+                        <TextBlock Text="{DynamicResource L_sec_env_title}" Style="{StaticResource SettingsSectionHeadingStyle}" Margin="2,0,0,7" />
+                        <Border Style="{StaticResource SettingsGroupCardStyle}">
                             <StackPanel>
-                                <TextBlock Text="{DynamicResource L_sec_env_title}" FontSize="14.5" FontWeight="Bold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,12" />
+                                <DockPanel Margin="16,12">
+                                    <Ellipse Width="7" Height="7" Fill="{StaticResource OnlineGreen}" VerticalAlignment="Center" Margin="0,0,10,0" />
+                                    <TextBlock Text="{DynamicResource L_sec_env_dwm}"
+                                               FontSize="12.5"
+                                               Foreground="{StaticResource TextPrimary}"
+                                               VerticalAlignment="Center"
+                                               TextWrapping="Wrap" />
+                                </DockPanel>
 
-                                <TextBlock Text="{DynamicResource L_sec_env_dwm}"
-                                           FontSize="12.5"
-                                           Foreground="{StaticResource OnlineGreen}"
-                                           Margin="0,0,0,8" />
+                                <Border Style="{StaticResource SettingsRowDividerStyle}" />
 
-                                <TextBlock Text="{DynamicResource L_sec_env_mf}"
-                                           FontSize="12.5"
-                                           Foreground="{StaticResource OnlineGreen}"
-                                           Margin="0,0,0,8" />
+                                <DockPanel Margin="16,12">
+                                    <Ellipse Width="7" Height="7" Fill="{StaticResource OnlineGreen}" VerticalAlignment="Center" Margin="0,0,10,0" />
+                                    <TextBlock Text="{DynamicResource L_sec_env_mf}"
+                                               FontSize="12.5"
+                                               Foreground="{StaticResource TextPrimary}"
+                                               VerticalAlignment="Center"
+                                               TextWrapping="Wrap" />
+                                </DockPanel>
 
-                                <Grid Margin="0,0,0,12">
+                                <Border Style="{StaticResource SettingsRowDividerStyle}" />
+
+                                <Grid Margin="16,12">
                                     <TextBlock x:Name="AdminStatusText"
                                                Text="{DynamicResource L_sec_env_uipi_std}"
                                                FontSize="12.5"
                                                Foreground="{StaticResource TextSecondary}"
                                                VerticalAlignment="Center"
                                                TextWrapping="Wrap"
-                                               Margin="0,0,165,0" />
+                                               Margin="0,0,170,0" />
                                     <Button x:Name="RelaunchAdminBtn"
                                             Content="{DynamicResource L_sec_relaunch_admin_btn}"
                                             HorizontalAlignment="Right"
@@ -1244,9 +1255,9 @@
                                             Click="RelaunchAdminBtn_Click" />
                                 </Grid>
 
-                                <Border Height="1" Background="{StaticResource DividerBrush}" Margin="0,0,0,12" />
+                                <Border Style="{StaticResource SettingsRowDividerStyle}" />
 
-                                <Grid>
+                                <Grid Margin="16,12">
                                     <TextBlock x:Name="ServiceStatusText"
                                                Text="{DynamicResource L_sec_env_svc_not_installed}"
                                                FontSize="12.5"
@@ -1290,12 +1301,12 @@
                         </Border>
 
                         <!-- 2. Trusted Peers Whitelist -->
-                        <Border x:Name="TrustedPeersCard" Style="{StaticResource CardBorderStyle}" Visibility="Collapsed" Margin="0,0,0,16">
+                        <Border x:Name="TrustedPeersCard" Style="{StaticResource SettingsGroupCardStyle}" Visibility="Collapsed" Margin="0,18,0,0" Padding="16,14">
                             <StackPanel>
                                 <TextBlock x:Name="TrustedPeersHeading"
                                            Text=""
-                                           FontSize="14.5"
-                                           FontWeight="Bold"
+                                           FontSize="13"
+                                           FontWeight="SemiBold"
                                            Foreground="{StaticResource TextPrimary}"
                                            Margin="0,0,0,10" />
                                 <StackPanel x:Name="TrustedPeersListPanel" />
@@ -1305,304 +1316,276 @@
                 </ScrollViewer>
 
                 <!-- ======================================================== -->
-                <!-- PAGE 6: 设置 (Language / Startup / FPS / Synergy / Update) -->
+                <!-- PAGE 6: 设置 (Win11 Native Grouped Settings Layout)        -->
                 <!-- ======================================================== -->
                 <ScrollViewer x:Name="PageGeneralSettings" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
-                    <StackPanel Margin="22">
-                        <!-- 1. Language -->
-                        <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,16">
+                    <StackPanel Margin="26,20,26,32" MaxWidth="780" HorizontalAlignment="Left">
+                        <!-- 1. General: Language & Startup -->
+                        <TextBlock Text="{DynamicResource L_lang_card_title}" Style="{StaticResource SettingsSectionHeadingStyle}" Margin="2,0,0,7" />
+                        <Border Style="{StaticResource SettingsGroupCardStyle}">
                             <StackPanel>
-                                <TextBlock Text="{DynamicResource L_lang_card_title}" FontSize="14.5" FontWeight="Bold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,12" />
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Text="{DynamicResource L_lang_display_label}" MinWidth="132" Margin="0,0,8,0" VerticalAlignment="Center" FontSize="13" Foreground="{StaticResource TextPrimary}" />
-                                    <ComboBox x:Name="LanguageCombo" Width="260" Height="30" SelectionChanged="LanguageCombo_SelectionChanged" />
-                                </StackPanel>
-                            </StackPanel>
-                        </Border>
-
-                        <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,16">
-                            <StackPanel>
-                                <DockPanel Margin="0,0,0,12">
-                                    <TextBlock Text="Tailscale" FontSize="14.5" FontWeight="Bold" Foreground="{StaticResource TextPrimary}" />
-                                    <TextBlock x:Name="TailState" TextAlignment="Right" TextWrapping="Wrap" Margin="12,0,0,0" Foreground="{StaticResource TextSecondary}" />
-                                </DockPanel>
-                                <WrapPanel>
-                                    <ComboBox x:Name="TailChoice" MinWidth="180" Height="30" SelectionChanged="TailChoiceChanged" Margin="0,0,16,8">
-                                        <ComboBoxItem Content="{DynamicResource L_tail_off}" />
-                                        <ComboBoxItem Content="{DynamicResource L_tail_system}" />
-                                        <ComboBoxItem Content="{DynamicResource L_tail_plugin}" />
-                                    </ComboBox>
-                                    <CheckBox x:Name="TailOnly" Style="{StaticResource ModernToggleSwitchStyle}" Margin="0,0,0,8" VerticalAlignment="Center"
-                                              Content="{DynamicResource L_tail_only}" Click="TailOnlyClicked" />
-                                </WrapPanel>
-                                <TextBlock Text="{DynamicResource L_tail_hint}" TextWrapping="Wrap" Foreground="{StaticResource TextSecondary}" />
-                                <TextBlock x:Name="TailService" Text="{DynamicResource L_tail_service}" TextWrapping="Wrap" Margin="0,8,0,0" Foreground="{StaticResource TextSecondary}" />
-                                <WrapPanel x:Name="TailActions">
-                                    <Button x:Name="TailInstall" Content="{DynamicResource L_tail_install}" Style="{StaticResource PrimaryButtonStyle}" Margin="0,10,8,0" Click="TailAction" />
-                                    <Button x:Name="TailFile" Content="{DynamicResource L_tail_file}" Style="{StaticResource SecondaryButtonStyle}" Margin="0,10,8,0" Click="TailAction" />
-                                    <Button x:Name="TailLogin" Content="{DynamicResource L_tail_signin}" Style="{StaticResource PrimaryButtonStyle}" Margin="0,10,8,0" Click="TailAction" />
-                                    <Button x:Name="TailRetry" Content="{DynamicResource L_tail_retry}" Style="{StaticResource SecondaryButtonStyle}" Margin="0,10,8,0" Click="TailAction" />
-                                    <Button x:Name="TailLogout" Content="{DynamicResource L_tail_signout}" Style="{StaticResource SecondaryButtonStyle}" Margin="0,10,8,0" Click="TailAction" />
-                                    <Button x:Name="TailRemove" Content="{DynamicResource L_tail_uninstall}" Style="{StaticResource SecondaryButtonStyle}" Margin="0,10,8,0" Click="TailAction" />
-                                </WrapPanel>
-                                <WrapPanel x:Name="TailPeers" Margin="0,10,0,0">
-                                    <ComboBox x:Name="TailNodes" Width="260" Height="30" Margin="0,0,8,0" />
-                                    <Button Style="{StaticResource SecondaryButtonStyle}" Content="{DynamicResource L_tail_peer}" Click="UseTailPeer" />
-                                </WrapPanel>
-                            </StackPanel>
-                        </Border>
-
-                        <!-- 2. Startup & Auto-Host -->
-                        <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,16">
-                            <StackPanel>
-                                <TextBlock Text="{DynamicResource L_sec_startup_title}" FontSize="14.5" FontWeight="Bold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,12" />
+                                <Grid Margin="16,11">
+                                    <TextBlock Text="{DynamicResource L_lang_display_label}" VerticalAlignment="Center" FontSize="13" Foreground="{StaticResource TextPrimary}" />
+                                    <ComboBox x:Name="LanguageCombo" Width="230" Height="30" HorizontalAlignment="Right" SelectionChanged="LanguageCombo_SelectionChanged" />
+                                </Grid>
+                                <Border Style="{StaticResource SettingsRowDividerStyle}" />
                                 <CheckBox x:Name="LaunchAtStartupCheck"
-                                          Style="{StaticResource ModernToggleSwitchStyle}"
+                                          Style="{StaticResource RightAlignedToggleSwitchStyle}"
                                           Content="{DynamicResource L_sec_launch_at_startup}"
-                                          Margin="0,0,0,10"
-                                          FontSize="12.5"
                                           Checked="LaunchAtStartupCheck_Changed"
                                           Unchecked="LaunchAtStartupCheck_Changed" />
-
+                                <Border Style="{StaticResource SettingsRowDividerStyle}" />
                                 <CheckBox x:Name="AutoStartHostCheck"
-                                          Style="{StaticResource ModernToggleSwitchStyle}"
+                                          Style="{StaticResource RightAlignedToggleSwitchStyle}"
                                           Content="{DynamicResource L_sec_auto_start_host}"
-                                          FontSize="12.5"
                                           Checked="AutoStartHostCheck_Changed"
                                           Unchecked="AutoStartHostCheck_Changed" />
                             </StackPanel>
                         </Border>
 
-                        <!-- 3. Frame Rate & Capture -->
-                        <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,16">
+                        <!-- 2. Display & Frame Rate -->
+                        <TextBlock Text="{DynamicResource L_sec_capture_title}" Style="{StaticResource SettingsSectionHeadingStyle}" />
+                        <Border Style="{StaticResource SettingsGroupCardStyle}">
                             <StackPanel>
-                                <TextBlock Text="{DynamicResource L_sec_capture_title}" FontSize="14.5" FontWeight="Bold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,14" />
-
-                                <StackPanel Margin="0,0,0,12">
+                                <StackPanel Margin="16,12">
+                                    <TextBlock Text="{DynamicResource L_sec_default_quality_label}" FontSize="13" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,8" />
                                     <WrapPanel Orientation="Horizontal">
-                                        <TextBlock Text="{DynamicResource L_sec_default_quality_label}" MinWidth="132" Margin="0,0,8,0" VerticalAlignment="Center" FontSize="13" Foreground="{StaticResource TextPrimary}" />
-                                        <Button x:Name="QualityAutoBtn" Content="{DynamicResource L_quality_auto}" Margin="0,0,6,0" Padding="11,6" Click="QualityAutoBtn_Click" />
-                                        <Button x:Name="QualityHighBtn" Content="{DynamicResource L_quality_high}" Margin="0,0,6,0" Padding="11,6" Click="QualityHighBtn_Click" />
-                                        <Button x:Name="QualityLockedBtn" Content="{DynamicResource L_quality_locked}" Margin="0,0,6,0" Padding="11,6" Click="QualityLockedBtn_Click" />
-                                        <Button x:Name="QualityBalancedBtn" Content="{DynamicResource L_quality_balanced}" Margin="0,0,6,0" Padding="11,6" Click="QualityBalancedBtn_Click" />
-                                        <Button x:Name="QualitySmoothBtn" Content="{DynamicResource L_quality_smooth}" Margin="0,0,6,0" Padding="11,6" Click="QualitySmoothBtn_Click" />
-                                        <Button x:Name="QualityLowBtn" Content="{DynamicResource L_quality_low}" Padding="11,6" Click="QualityLowBtn_Click" />
+                                        <Button x:Name="QualityAutoBtn" Content="{DynamicResource L_quality_auto}" Margin="0,0,6,6" Padding="11,5" FontSize="12" Click="QualityAutoBtn_Click" />
+                                        <Button x:Name="QualityHighBtn" Content="{DynamicResource L_quality_high}" Margin="0,0,6,6" Padding="11,5" FontSize="12" Click="QualityHighBtn_Click" />
+                                        <Button x:Name="QualityLockedBtn" Content="{DynamicResource L_quality_locked}" Margin="0,0,6,6" Padding="11,5" FontSize="12" Click="QualityLockedBtn_Click" />
+                                        <Button x:Name="QualityBalancedBtn" Content="{DynamicResource L_quality_balanced}" Margin="0,0,6,6" Padding="11,5" FontSize="12" Click="QualityBalancedBtn_Click" />
+                                        <Button x:Name="QualitySmoothBtn" Content="{DynamicResource L_quality_smooth}" Margin="0,0,6,6" Padding="11,5" FontSize="12" Click="QualitySmoothBtn_Click" />
+                                        <Button x:Name="QualityLowBtn" Content="{DynamicResource L_quality_low}" Margin="0,0,0,6" Padding="11,5" FontSize="12" Click="QualityLowBtn_Click" />
                                     </WrapPanel>
-                                    <TextBlock x:Name="DefaultQualityDetailText" TextWrapping="Wrap" Margin="140,4,0,0" FontSize="11.5" Foreground="{StaticResource TextSecondary}" />
+                                    <TextBlock x:Name="DefaultQualityDetailText" TextWrapping="Wrap" Margin="0,2,0,0" FontSize="11.5" Foreground="{StaticResource TextSecondary}" />
                                 </StackPanel>
 
-                                <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
-                                    <TextBlock Text="{DynamicResource L_sec_max_fps_label}" MinWidth="132" Margin="0,0,8,0" VerticalAlignment="Center" FontSize="13" Foreground="{StaticResource TextPrimary}" />
-                                    <Button x:Name="Fps30Btn" Content="{DynamicResource L_sec_fps30}" Margin="0,0,8,0" Padding="12,6" Click="Fps30Btn_Click" />
-                                    <Button x:Name="Fps45Btn" Content="{DynamicResource L_sec_fps45}" Margin="0,0,8,0" Padding="12,6" Click="Fps45Btn_Click" />
-                                    <Button x:Name="Fps60Btn" Content="{DynamicResource L_sec_fps60}" Padding="12,6" Click="Fps60Btn_Click" />
-                                </StackPanel>
+                                <Border Style="{StaticResource SettingsRowDividerStyle}" />
+
+                                <Grid Margin="16,11">
+                                    <TextBlock Text="{DynamicResource L_sec_max_fps_label}" VerticalAlignment="Center" FontSize="13" Foreground="{StaticResource TextPrimary}" />
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                        <Button x:Name="Fps30Btn" Content="{DynamicResource L_sec_fps30}" Margin="0,0,6,0" Padding="12,5" FontSize="12" Click="Fps30Btn_Click" />
+                                        <Button x:Name="Fps45Btn" Content="{DynamicResource L_sec_fps45}" Margin="0,0,6,0" Padding="12,5" FontSize="12" Click="Fps45Btn_Click" />
+                                        <Button x:Name="Fps60Btn" Content="{DynamicResource L_sec_fps60}" Padding="12,5" FontSize="12" Click="Fps60Btn_Click" />
+                                    </StackPanel>
+                                </Grid>
+
+                                <Border Style="{StaticResource SettingsRowDividerStyle}" />
 
                                 <CheckBox x:Name="DynResCheck"
-                                          Style="{StaticResource ModernToggleSwitchStyle}"
+                                          Style="{StaticResource RightAlignedToggleSwitchStyle}"
                                           Content="{DynamicResource L_sec_dyn_res}"
-                                          Margin="0,2,0,11"
-                                          FontSize="12.5"
                                           Checked="QualityCheck_Changed"
                                           Unchecked="QualityCheck_Changed" />
 
+                                <Border Style="{StaticResource SettingsRowDividerStyle}" />
+
                                 <CheckBox x:Name="DebugHudCheck"
-                                          Style="{StaticResource ModernToggleSwitchStyle}"
+                                          Style="{StaticResource RightAlignedToggleSwitchStyle}"
                                           Content="{DynamicResource L_sec_debug_hud}"
-                                          FontSize="12.5"
                                           Checked="QualityCheck_Changed"
                                           Unchecked="QualityCheck_Changed" />
                             </StackPanel>
                         </Border>
 
-                        <!-- 4. Multi-Host Synergy, Remote Audio & Keyboard -->
-                        <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,16">
+                        <!-- 3. Audio, Synergy & Input -->
+                        <TextBlock Text="{DynamicResource L_sec_synergy_title}" Style="{StaticResource SettingsSectionHeadingStyle}" />
+                        <Border Style="{StaticResource SettingsGroupCardStyle}">
                             <StackPanel>
-                                <TextBlock Text="{DynamicResource L_sec_synergy_title}" FontSize="14.5" FontWeight="Bold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,14" />
-
                                 <CheckBox x:Name="RemoteAudioCheck"
-                                          Style="{StaticResource ModernToggleSwitchStyle}"
+                                          Style="{StaticResource RightAlignedToggleSwitchStyle}"
                                           Content="{DynamicResource L_sec_remote_audio}"
-                                          Margin="0,0,0,11"
-                                          FontSize="12.5"
                                           Checked="QualityCheck_Changed"
                                           Unchecked="QualityCheck_Changed" />
-
+                                <Border Style="{StaticResource SettingsRowDividerStyle}" />
                                 <CheckBox x:Name="MuteHostAudioCheck"
-                                          Style="{StaticResource ModernToggleSwitchStyle}"
+                                          Style="{StaticResource RightAlignedToggleSwitchStyle}"
                                           Content="{DynamicResource L_sec_mute_host_audio}"
-                                          Margin="0,0,0,11"
-                                          FontSize="12.5"
                                           Checked="QualityCheck_Changed"
                                           Unchecked="QualityCheck_Changed" />
-
+                                <Border Style="{StaticResource SettingsRowDividerStyle}" />
                                 <CheckBox x:Name="ClipboardSyncCheck"
-                                          Style="{StaticResource ModernToggleSwitchStyle}"
+                                          Style="{StaticResource RightAlignedToggleSwitchStyle}"
                                           Content="{DynamicResource L_sec_clipboard_sync}"
-                                          Margin="0,0,0,11"
-                                          FontSize="12.5"
                                           Checked="QualityCheck_Changed"
                                           Unchecked="QualityCheck_Changed" />
-
+                                <Border Style="{StaticResource SettingsRowDividerStyle}" />
                                 <CheckBox x:Name="NotifSyncCheck"
-                                          Style="{StaticResource ModernToggleSwitchStyle}"
+                                          Style="{StaticResource RightAlignedToggleSwitchStyle}"
                                           Content="{DynamicResource L_sec_notif_sync}"
-                                          Margin="0,0,0,11"
-                                          FontSize="12.5"
                                           Checked="QualityCheck_Changed"
                                           Unchecked="QualityCheck_Changed" />
-
+                                <Border Style="{StaticResource SettingsRowDividerStyle}" />
                                 <CheckBox x:Name="MapCtrlToCmdCheck"
-                                          Style="{StaticResource ModernToggleSwitchStyle}"
+                                          Style="{StaticResource RightAlignedToggleSwitchStyle}"
                                           Content="{DynamicResource L_sec_map_ctrl_cmd}"
-                                          Margin="0,0,0,12"
-                                          FontSize="12.5"
                                           Checked="QualityCheck_Changed"
                                           Unchecked="QualityCheck_Changed" />
+                                <Border Style="{StaticResource SettingsRowDividerStyle}" />
+                                <CheckBox x:Name="SilentClickCheck"
+                                          Style="{StaticResource RightAlignedToggleSwitchStyle}"
+                                          Content="{DynamicResource L_sec_silent_click}"
+                                          Checked="QualityCheck_Changed"
+                                          Unchecked="QualityCheck_Changed" />
+                                <Border Style="{StaticResource SettingsRowDividerStyle}" />
+                                <CheckBox x:Name="HoverCursorCheck"
+                                          Style="{StaticResource RightAlignedToggleSwitchStyle}"
+                                          Content="{DynamicResource L_sec_hover_cursor}"
+                                          Checked="QualityCheck_Changed"
+                                          Unchecked="QualityCheck_Changed" />
+                                <Border Style="{StaticResource SettingsRowDividerStyle}" />
+                                <CheckBox x:Name="PreventSleepCheck"
+                                          Style="{StaticResource RightAlignedToggleSwitchStyle}"
+                                          Content="{DynamicResource L_sec_prevent_sleep}"
+                                          Checked="QualityCheck_Changed"
+                                          Unchecked="QualityCheck_Changed" />
+                            </StackPanel>
+                        </Border>
 
-                                <Border Height="1" Background="{StaticResource DividerBrush}" Margin="0,0,0,12" />
+                        <!-- 4. Privacy & Lock-Screen Auto-Unlock -->
+                        <TextBlock Text="{DynamicResource L_unlock_section_title}" Style="{StaticResource SettingsSectionHeadingStyle}" />
+                        <Border Style="{StaticResource SettingsGroupCardStyle}">
+                            <StackPanel>
+                                <CheckBox x:Name="LockOnDisconnectCheck"
+                                          Style="{StaticResource RightAlignedToggleSwitchStyle}"
+                                          Content="{DynamicResource L_sec_lock_on_disconnect}"
+                                          Checked="QualityCheck_Changed"
+                                          Unchecked="QualityCheck_Changed" />
+                                <Border Style="{StaticResource SettingsRowDividerStyle}" />
+                                <CheckBox x:Name="AutoUnlockEnabledCheck"
+                                          Style="{StaticResource RightAlignedToggleSwitchStyle}"
+                                          Content="{DynamicResource L_unlock_enable}"
+                                          Checked="AutoUnlockCheck_Changed"
+                                          Unchecked="AutoUnlockCheck_Changed" />
+                                <Border Style="{StaticResource SettingsRowDividerStyle}" />
+                                <CheckBox x:Name="RelockAfterAutoUnlockCheck"
+                                          Style="{StaticResource RightAlignedToggleSwitchStyle}"
+                                          Content="{DynamicResource L_unlock_relock_on_disconnect}"
+                                          Checked="AutoUnlockCheck_Changed"
+                                          Unchecked="AutoUnlockCheck_Changed" />
+                                <Border Style="{StaticResource SettingsRowDividerStyle}" />
 
-                                <WrapPanel>
-                                    <CheckBox x:Name="SilentClickCheck"
-                                              Style="{StaticResource ModernToggleSwitchStyle}"
-                                              Content="{DynamicResource L_sec_silent_click}"
-                                              Margin="0,0,26,6"
-                                              FontSize="12.5"
-                                              Checked="QualityCheck_Changed"
-                                              Unchecked="QualityCheck_Changed" />
-                                    <CheckBox x:Name="HoverCursorCheck"
-                                              Style="{StaticResource ModernToggleSwitchStyle}"
-                                              Content="{DynamicResource L_sec_hover_cursor}"
-                                              Margin="0,0,26,6"
-                                              FontSize="12.5"
-                                              Checked="QualityCheck_Changed"
-                                              Unchecked="QualityCheck_Changed" />
-                                    <CheckBox x:Name="PreventSleepCheck"
-                                              Style="{StaticResource ModernToggleSwitchStyle}"
-                                              Content="{DynamicResource L_sec_prevent_sleep}"
-                                              Margin="0,0,26,6"
-                                              FontSize="12.5"
-                                              Checked="QualityCheck_Changed"
-                                              Unchecked="QualityCheck_Changed" />
-                                    <CheckBox x:Name="LockOnDisconnectCheck"
-                                              Style="{StaticResource ModernToggleSwitchStyle}"
-                                              Content="{DynamicResource L_sec_lock_on_disconnect}"
-                                              Margin="0,0,0,6"
-                                              FontSize="12.5"
-                                              Checked="QualityCheck_Changed"
-                                              Unchecked="QualityCheck_Changed" />
-                                </WrapPanel>
-
-                                <!-- Lock-Screen Auto-Unlock (On-Host Only, DPAPI SYSTEM-Scoped) -->
-                                <Border Margin="0,12,0,0"
-                                        Padding="14,12"
-                                        CornerRadius="10"
-                                        Background="{StaticResource SubtleSurfaceBg}"
-                                        BorderBrush="{StaticResource CardBorder}"
-                                        BorderThickness="1">
-                                    <StackPanel>
-                                        <DockPanel Margin="0,0,0,6">
-                                            <TextBlock Text="{DynamicResource L_unlock_section_title}"
-                                                       FontSize="13.5"
-                                                       FontWeight="SemiBold"
-                                                       Foreground="{StaticResource TextPrimary}"
-                                                       VerticalAlignment="Center" />
-                                            <Button x:Name="ClearUnlockSecretBtn"
-                                                    DockPanel.Dock="Right"
-                                                    Content="{DynamicResource L_unlock_btn_clear}"
-                                                    HorizontalAlignment="Right"
-                                                    Padding="8,3"
-                                                    FontSize="11.5"
-                                                    Foreground="#EF4444"
-                                                    Background="Transparent"
-                                                    BorderThickness="0"
-                                                    Cursor="Hand"
-                                                    Visibility="Collapsed"
-                                                    Click="ClearUnlockSecretBtn_Click" />
-                                        </DockPanel>
+                                <StackPanel Margin="16,12">
+                                    <DockPanel Margin="0,0,0,6">
                                         <TextBlock Text="{DynamicResource L_unlock_section_desc}"
                                                    FontSize="11.5"
                                                    TextWrapping="Wrap"
                                                    Foreground="{StaticResource TextSecondary}"
-                                                   Margin="0,0,0,10" />
+                                                   VerticalAlignment="Center" />
+                                        <Button x:Name="ClearUnlockSecretBtn"
+                                                DockPanel.Dock="Right"
+                                                Content="{DynamicResource L_unlock_btn_clear}"
+                                                HorizontalAlignment="Right"
+                                                Padding="8,3"
+                                                FontSize="11.5"
+                                                Foreground="#EF4444"
+                                                Background="Transparent"
+                                                BorderThickness="0"
+                                                Cursor="Hand"
+                                                Visibility="Collapsed"
+                                                Click="ClearUnlockSecretBtn_Click" />
+                                    </DockPanel>
 
-                                        <TextBlock x:Name="UnlockServiceRequiredHint"
-                                                   Text="{DynamicResource L_unlock_needs_service}"
-                                                   FontSize="11.5"
-                                                   TextWrapping="Wrap"
-                                                   Foreground="#D97706"
-                                                   Margin="0,0,0,8"
-                                                   Visibility="Collapsed" />
+                                    <TextBlock x:Name="UnlockServiceRequiredHint"
+                                               Text="{DynamicResource L_unlock_needs_service}"
+                                               FontSize="11.5"
+                                               TextWrapping="Wrap"
+                                               Foreground="#D97706"
+                                               Margin="0,0,0,8"
+                                               Visibility="Collapsed" />
 
-                                        <WrapPanel Margin="0,0,0,8">
-                                            <CheckBox x:Name="AutoUnlockEnabledCheck"
-                                                      Style="{StaticResource ModernToggleSwitchStyle}"
-                                                      Content="{DynamicResource L_unlock_enable}"
-                                                      Margin="0,0,22,6"
-                                                      FontSize="12.5"
-                                                      Checked="AutoUnlockCheck_Changed"
-                                                      Unchecked="AutoUnlockCheck_Changed" />
-                                            <CheckBox x:Name="RelockAfterAutoUnlockCheck"
-                                                      Style="{StaticResource ModernToggleSwitchStyle}"
-                                                      Content="{DynamicResource L_unlock_relock_on_disconnect}"
-                                                      Margin="0,0,0,6"
-                                                      FontSize="12.5"
-                                                      Checked="AutoUnlockCheck_Changed"
-                                                      Unchecked="AutoUnlockCheck_Changed" />
-                                        </WrapPanel>
+                                    <Grid Margin="0,4,0,4">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <ComboBox x:Name="UnlockCredentialKindCombo"
+                                                  Grid.Column="0"
+                                                  Width="112"
+                                                  Margin="0,0,8,0"
+                                                  VerticalContentAlignment="Center"
+                                                  FontSize="12"
+                                                  SelectionChanged="UnlockCredentialKindCombo_SelectionChanged">
+                                            <ComboBoxItem Tag="password" Content="{DynamicResource L_unlock_kind_password}" />
+                                            <ComboBoxItem Tag="pin" Content="{DynamicResource L_unlock_kind_pin}" />
+                                        </ComboBox>
+                                        <PasswordBox x:Name="UnlockSecretBox"
+                                                     Grid.Column="1"
+                                                     Margin="0,0,8,0"
+                                                     Padding="8,5"
+                                                     FontSize="12.5"
+                                                     VerticalContentAlignment="Center" />
+                                        <Button x:Name="SaveUnlockSecretBtn"
+                                                Grid.Column="2"
+                                                Style="{StaticResource PrimaryButtonStyle}"
+                                                Content="{DynamicResource L_unlock_btn_verify_save}"
+                                                Padding="12,5"
+                                                FontSize="12"
+                                                Click="SaveUnlockSecretBtn_Click" />
+                                    </Grid>
 
-                                        <Grid Margin="0,2,0,4">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="Auto" />
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="Auto" />
-                                            </Grid.ColumnDefinitions>
-                                            <ComboBox x:Name="UnlockCredentialKindCombo"
-                                                      Grid.Column="0"
-                                                      Width="112"
-                                                      Margin="0,0,8,0"
-                                                      VerticalContentAlignment="Center"
-                                                      FontSize="12"
-                                                      SelectionChanged="UnlockCredentialKindCombo_SelectionChanged">
-                                                <ComboBoxItem Tag="password" Content="{DynamicResource L_unlock_kind_password}" />
-                                                <ComboBoxItem Tag="pin" Content="{DynamicResource L_unlock_kind_pin}" />
-                                            </ComboBox>
-                                            <PasswordBox x:Name="UnlockSecretBox"
-                                                         Grid.Column="1"
-                                                         Margin="0,0,8,0"
-                                                         Padding="8,5"
-                                                         FontSize="12.5"
-                                                         VerticalContentAlignment="Center" />
-                                            <Button x:Name="SaveUnlockSecretBtn"
-                                                    Grid.Column="2"
-                                                    Style="{StaticResource PrimaryButtonStyle}"
-                                                    Content="{DynamicResource L_unlock_btn_verify_save}"
-                                                    Padding="12,5"
-                                                    FontSize="12"
-                                                    Click="SaveUnlockSecretBtn_Click" />
-                                        </Grid>
-
-                                        <TextBlock x:Name="UnlockSecretStatusText"
-                                                   Text=""
-                                                   FontSize="11.5"
-                                                   TextWrapping="Wrap"
-                                                   Foreground="{StaticResource TextSecondary}"
-                                                   Margin="0,4,0,0" />
-                                    </StackPanel>
-                                </Border>
+                                    <TextBlock x:Name="UnlockSecretStatusText"
+                                               Text=""
+                                               FontSize="11.5"
+                                               TextWrapping="Wrap"
+                                               Foreground="{StaticResource TextSecondary}"
+                                               Margin="0,4,0,0" />
+                                </StackPanel>
                             </StackPanel>
                         </Border>
 
-                        <!-- 5. Software Version & Auto-Update -->
-                        <Border Style="{StaticResource CardBorderStyle}">
+                        <!-- 5. Tailscale Direct Plugin -->
+                        <DockPanel Margin="2,18,2,7">
+                            <TextBlock Text="Tailscale" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" />
+                            <TextBlock x:Name="TailState" TextAlignment="Right" TextWrapping="Wrap" Margin="12,0,0,0" FontSize="11.5" Foreground="{StaticResource TextSecondary}" />
+                        </DockPanel>
+                        <Border Style="{StaticResource SettingsGroupCardStyle}">
                             <StackPanel>
-                                <TextBlock Text="{DynamicResource L_sec_update_title}" FontSize="14.5" FontWeight="Bold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,12" />
+                                <Grid Margin="16,11">
+                                    <TextBlock Text="{DynamicResource L_tail_hint}" TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,200,0" />
+                                    <ComboBox x:Name="TailChoice" Width="186" Height="30" HorizontalAlignment="Right" SelectionChanged="TailChoiceChanged">
+                                        <ComboBoxItem Content="{DynamicResource L_tail_off}" />
+                                        <ComboBoxItem Content="{DynamicResource L_tail_system}" />
+                                        <ComboBoxItem Content="{DynamicResource L_tail_plugin}" />
+                                    </ComboBox>
+                                </Grid>
 
-                                <Grid Margin="0,0,0,12">
+                                <Border Style="{StaticResource SettingsRowDividerStyle}" />
+
+                                <CheckBox x:Name="TailOnly"
+                                          Style="{StaticResource RightAlignedToggleSwitchStyle}"
+                                          Content="{DynamicResource L_tail_only}"
+                                          Click="TailOnlyClicked" />
+
+                                <StackPanel Margin="16,0,16,12">
+                                    <TextBlock x:Name="TailService" Text="{DynamicResource L_tail_service}" TextWrapping="Wrap" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,2,0,0" />
+                                    <WrapPanel x:Name="TailActions">
+                                        <Button x:Name="TailInstall" Content="{DynamicResource L_tail_install}" Style="{StaticResource PrimaryButtonStyle}" Padding="11,5" FontSize="11.5" Margin="0,10,8,0" Click="TailAction" />
+                                        <Button x:Name="TailFile" Content="{DynamicResource L_tail_file}" Style="{StaticResource SecondaryButtonStyle}" Padding="11,5" FontSize="11.5" Margin="0,10,8,0" Click="TailAction" />
+                                        <Button x:Name="TailLogin" Content="{DynamicResource L_tail_signin}" Style="{StaticResource PrimaryButtonStyle}" Padding="11,5" FontSize="11.5" Margin="0,10,8,0" Click="TailAction" />
+                                        <Button x:Name="TailRetry" Content="{DynamicResource L_tail_retry}" Style="{StaticResource SecondaryButtonStyle}" Padding="11,5" FontSize="11.5" Margin="0,10,8,0" Click="TailAction" />
+                                        <Button x:Name="TailLogout" Content="{DynamicResource L_tail_signout}" Style="{StaticResource SecondaryButtonStyle}" Padding="11,5" FontSize="11.5" Margin="0,10,8,0" Click="TailAction" />
+                                        <Button x:Name="TailRemove" Content="{DynamicResource L_tail_uninstall}" Style="{StaticResource SecondaryButtonStyle}" Padding="11,5" FontSize="11.5" Margin="0,10,8,0" Click="TailAction" />
+                                    </WrapPanel>
+                                    <WrapPanel x:Name="TailPeers" Margin="0,10,0,0">
+                                        <ComboBox x:Name="TailNodes" Width="260" Height="30" Margin="0,0,8,0" />
+                                        <Button Style="{StaticResource SecondaryButtonStyle}" Padding="11,5" FontSize="11.5" Content="{DynamicResource L_tail_peer}" Click="UseTailPeer" />
+                                    </WrapPanel>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 6. Software Version & Auto-Update -->
+                        <TextBlock Text="{DynamicResource L_sec_update_title}" Style="{StaticResource SettingsSectionHeadingStyle}" />
+                        <Border Style="{StaticResource SettingsGroupCardStyle}">
+                            <StackPanel>
+                                <Grid Margin="16,12">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                         <TextBlock x:Name="SettingsCurrentVerText"
                                                    Text=""
-                                                   FontSize="12.5"
+                                                   FontSize="13"
                                                    FontWeight="SemiBold"
                                                    Foreground="{StaticResource TextPrimary}" />
                                         <Border x:Name="SettingsBetaTag"
@@ -1623,6 +1606,7 @@
                                         <TextBlock x:Name="SettingsUpdateSummaryText"
                                                    Text="{DynamicResource L_upd_status_not_checked}"
                                                    FontSize="12"
+                                                   Margin="8,0,0,0"
                                                    Foreground="{StaticResource TextSecondary}" />
                                     </StackPanel>
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
@@ -1643,24 +1627,28 @@
                                     </StackPanel>
                                 </Grid>
 
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,8">
-                                    <TextBlock Text="{DynamicResource L_sec_update_policy_label}" MinWidth="126" Margin="0,0,8,0" VerticalAlignment="Center" FontSize="12.5" />
-                                    <ComboBox x:Name="UpdatePolicyCombo" Width="270" Height="28" SelectionChanged="UpdatePolicyCombo_SelectionChanged" />
-                                </StackPanel>
+                                <Border Style="{StaticResource SettingsRowDividerStyle}" />
 
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Text="{DynamicResource L_sec_update_channel_label}" MinWidth="126" Margin="0,0,8,0" VerticalAlignment="Center" FontSize="12.5" />
-                                    <ComboBox x:Name="UpdateChannelCombo" Width="270" Height="28" SelectionChanged="UpdateChannelCombo_SelectionChanged" />
-                                </StackPanel>
+                                <Grid Margin="16,10">
+                                    <TextBlock Text="{DynamicResource L_sec_update_policy_label}" VerticalAlignment="Center" FontSize="13" Foreground="{StaticResource TextPrimary}" />
+                                    <ComboBox x:Name="UpdatePolicyCombo" Width="250" Height="30" HorizontalAlignment="Right" SelectionChanged="UpdatePolicyCombo_SelectionChanged" />
+                                </Grid>
+
+                                <Border Style="{StaticResource SettingsRowDividerStyle}" />
+
+                                <Grid Margin="16,10">
+                                    <TextBlock Text="{DynamicResource L_sec_update_channel_label}" VerticalAlignment="Center" FontSize="13" Foreground="{StaticResource TextPrimary}" />
+                                    <ComboBox x:Name="UpdateChannelCombo" Width="250" Height="30" HorizontalAlignment="Right" SelectionChanged="UpdateChannelCombo_SelectionChanged" />
+                                </Grid>
                             </StackPanel>
                         </Border>
                     </StackPanel>
                 </ScrollViewer>
 
                 <!-- ======================================================== -->
-                <!-- PAGE 4: 网络与日志 (WAN Config + AI Deploy + Logs)        -->
+                <!-- PAGE 4: 网络与日志 (Win11 WAN Config + Collapsible Self-Host + Logs) -->
                 <!-- ======================================================== -->
-                <Grid x:Name="PageNetworkLogs" Visibility="Collapsed" Margin="22">
+                <Grid x:Name="PageNetworkLogs" Visibility="Collapsed" Margin="26,18,26,22">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
@@ -1669,42 +1657,61 @@
                     </Grid.RowDefinitions>
 
                     <!-- 5-Layer WAN Configuration -->
-                    <Border Grid.Row="0" Style="{StaticResource CardBorderStyle}" Padding="16,14" Margin="0,0,0,12">
+                    <Border Grid.Row="0" Style="{StaticResource SettingsGroupCardStyle}" Margin="0,0,0,12">
                         <StackPanel>
-                            <TextBlock Text="{DynamicResource L_net_wan_title}"
-                                       FontSize="12.5"
-                                       FontWeight="Bold"
-                                       Foreground="{StaticResource TextPrimary}"
-                                       Margin="0,0,0,10" />
+                            <Grid Margin="16,11,16,8">
+                                <TextBlock Text="{DynamicResource L_net_wan_title}"
+                                           FontSize="12.5"
+                                           FontWeight="SemiBold"
+                                           Foreground="{StaticResource TextSecondary}"
+                                           VerticalAlignment="Center" />
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                    <Button Content="{DynamicResource L_net_use_public}"
+                                            Padding="11,4"
+                                            FontSize="11.5"
+                                            Margin="0,0,8,0"
+                                            Style="{StaticResource SecondaryButtonStyle}"
+                                            Click="ResetPublicWanBtn_Click" />
+                                    <Button Content="{DynamicResource L_net_save_btn}"
+                                            Padding="12,4"
+                                            FontSize="11.5"
+                                            Style="{StaticResource PrimaryButtonStyle}"
+                                            Click="SaveWanBtn_Click" />
+                                </StackPanel>
+                            </Grid>
 
-                            <Grid Margin="0,0,0,8">
+                            <Border Style="{StaticResource SettingsRowDividerStyle}" />
+
+                            <Grid Margin="16,8,16,6">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="156" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="{DynamicResource L_net_coord_label}" VerticalAlignment="Center" FontSize="12.5" />
-                                <TextBox x:Name="WanCoordBox" Grid.Column="1" FontFamily="Consolas" Style="{StaticResource RoundedTextBoxStyle}" TextChanged="WanFormField_Changed" />
+                                <TextBlock Grid.Column="0" Text="{DynamicResource L_net_coord_label}" VerticalAlignment="Center" FontSize="12.5" Foreground="{StaticResource TextPrimary}" />
+                                <TextBox x:Name="WanCoordBox" Grid.Column="1" FontFamily="Consolas" FontSize="12.5" Padding="9,5" Style="{StaticResource RoundedTextBoxStyle}" TextChanged="WanFormField_Changed" />
                             </Grid>
 
-                            <Grid Margin="0,0,0,8">
+                            <Grid Margin="16,4,16,6">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="156" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="{DynamicResource L_net_relay_label}" VerticalAlignment="Center" FontSize="12.5" />
-                                <TextBox x:Name="WanRelayBox" Grid.Column="1" FontFamily="Consolas" Style="{StaticResource RoundedTextBoxStyle}" TextChanged="WanFormField_Changed" />
+                                <TextBlock Grid.Column="0" Text="{DynamicResource L_net_relay_label}" VerticalAlignment="Center" FontSize="12.5" Foreground="{StaticResource TextPrimary}" />
+                                <TextBox x:Name="WanRelayBox" Grid.Column="1" FontFamily="Consolas" FontSize="12.5" Padding="9,5" Style="{StaticResource RoundedTextBoxStyle}" TextChanged="WanFormField_Changed" />
                             </Grid>
 
-                            <Grid Margin="0,0,0,12">
+                            <Grid Margin="16,4,16,10">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="156" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="{DynamicResource L_net_token_label}" VerticalAlignment="Center" FontSize="12.5" />
-                                <TextBox x:Name="WanTokenBox" Grid.Column="1" FontFamily="Consolas" Style="{StaticResource RoundedTextBoxStyle}" views:UiAssist.Placeholder="{DynamicResource L_net_token_ph}" TextChanged="WanFormField_Changed" />
+                                <TextBlock Grid.Column="0" Text="{DynamicResource L_net_token_label}" VerticalAlignment="Center" FontSize="12.5" Foreground="{StaticResource TextPrimary}" />
+                                <TextBox x:Name="WanTokenBox" Grid.Column="1" FontFamily="Consolas" FontSize="12.5" Padding="9,5" Style="{StaticResource RoundedTextBoxStyle}" views:UiAssist.Placeholder="{DynamicResource L_net_token_ph}" TextChanged="WanFormField_Changed" />
                             </Grid>
 
-                            <Grid Margin="0,0,0,10">
+                            <Border Style="{StaticResource SettingsRowDividerStyle}" />
+
+                            <Grid Margin="16,8">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />
@@ -1720,7 +1727,9 @@
                                            Foreground="{StaticResource TextSecondary}" />
                             </Grid>
 
-                            <Grid Margin="0,0,0,10">
+                            <Border Style="{StaticResource SettingsRowDividerStyle}" />
+
+                            <Grid Margin="16,8">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />
@@ -1736,68 +1745,57 @@
                                            Foreground="{StaticResource TextSecondary}" />
                             </Grid>
 
-                            <Grid>
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <CheckBox x:Name="WanFallbackCheck" Style="{StaticResource ModernToggleSwitchStyle}" Content="{DynamicResource L_net_public_fallback}" Margin="0,0,22,0" FontSize="12" Checked="WanFormCheck_Changed" Unchecked="WanFormCheck_Changed" />
-                                    <CheckBox x:Name="WanInsecureCheck" Style="{StaticResource ModernToggleSwitchStyle}" Content="{DynamicResource L_net_allow_insecure}" FontSize="12" Checked="WanFormCheck_Changed" Unchecked="WanFormCheck_Changed" />
-                                </StackPanel>
-                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                    <Button Content="{DynamicResource L_net_use_public}"
-                                            Padding="12,5"
-                                            FontSize="11.5"
-                                            Margin="0,0,8,0"
-                                            Style="{StaticResource SecondaryButtonStyle}"
-                                            Click="ResetPublicWanBtn_Click" />
-                                    <Button Content="{DynamicResource L_net_save_btn}"
-                                            Padding="12,5"
-                                            FontSize="11.5"
-                                            Style="{StaticResource PrimaryButtonStyle}"
-                                            Click="SaveWanBtn_Click" />
-                                </StackPanel>
-                            </Grid>
+                            <Border Style="{StaticResource SettingsRowDividerStyle}" />
+
+                            <StackPanel Orientation="Horizontal" Margin="16,9">
+                                <CheckBox x:Name="WanFallbackCheck" Style="{StaticResource ModernToggleSwitchStyle}" Content="{DynamicResource L_net_public_fallback}" Margin="0,0,22,0" FontSize="12" Checked="WanFormCheck_Changed" Unchecked="WanFormCheck_Changed" />
+                                <CheckBox x:Name="WanInsecureCheck" Style="{StaticResource ModernToggleSwitchStyle}" Content="{DynamicResource L_net_allow_insecure}" FontSize="12" Checked="WanFormCheck_Changed" Unchecked="WanFormCheck_Changed" />
+                            </StackPanel>
                         </StackPanel>
                     </Border>
 
-                    <!-- Self-Host AI Deploy Prompt -->
-                    <Border Grid.Row="1" Style="{StaticResource CardBorderStyle}" Padding="16,12" Margin="0,0,0,12">
-                        <StackPanel>
-                            <Grid Margin="0,0,0,6">
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Text="{DynamicResource L_net_selfhost_title}" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" />
-                                    <TextBlock x:Name="CopiedPromptBadge" Text="{DynamicResource L_net_prompt_copied_badge}" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource OnlineGreen}" Visibility="Collapsed" />
-                                </StackPanel>
-                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                    <Button Content="{DynamicResource L_net_copy_prompt_btn}" Padding="10,4" FontSize="11" Margin="0,0,6,0" Style="{StaticResource SecondaryButtonStyle}" Click="CopyDeployPromptOnlyBtn_Click" />
-                                    <Button Content="{DynamicResource L_net_copy_open_gh_btn}" Padding="10,4" FontSize="11" Style="{StaticResource PrimaryButtonStyle}" Click="CopyDeployPromptOpenGithubBtn_Click" />
-                                </StackPanel>
-                            </Grid>
-                            <Border Background="#F0F9FF" BorderBrush="#BAE6FD" BorderThickness="1" CornerRadius="7" Padding="10,6" MaxHeight="66">
-                                <ScrollViewer VerticalScrollBarVisibility="Auto">
-                                    <TextBlock x:Name="DeployPromptText"
-                                               FontFamily="Consolas"
-                                               FontSize="11"
-                                               Foreground="#0F172A"
-                                               TextWrapping="Wrap" />
-                                </ScrollViewer>
-                            </Border>
-                        </StackPanel>
+                    <!-- Self-Host AI Deploy Prompt (Collapsible Expander for Zero Clutter) -->
+                    <Border Grid.Row="1" Style="{StaticResource SettingsGroupCardStyle}" Padding="14,8" Margin="0,0,0,12">
+                        <Grid>
+                            <Expander IsExpanded="False" BorderThickness="0" Background="Transparent">
+                                <Expander.Header>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,3,220,3">
+                                        <TextBlock Text="{DynamicResource L_net_selfhost_title}" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" />
+                                        <TextBlock x:Name="CopiedPromptBadge" Text="{DynamicResource L_net_prompt_copied_badge}" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource OnlineGreen}" Margin="8,0,0,0" Visibility="Collapsed" />
+                                    </StackPanel>
+                                </Expander.Header>
+                                <Border Background="{StaticResource SubtleSurfaceBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,8,0,4" MaxHeight="76">
+                                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                        <TextBlock x:Name="DeployPromptText"
+                                                   FontFamily="Consolas"
+                                                   FontSize="11"
+                                                   Foreground="{StaticResource TextPrimary}"
+                                                   TextWrapping="Wrap" />
+                                    </ScrollViewer>
+                                </Border>
+                            </Expander>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,1,0,0">
+                                <Button Content="{DynamicResource L_net_copy_prompt_btn}" Padding="10,4" FontSize="11" Margin="0,0,6,0" Style="{StaticResource SecondaryButtonStyle}" Click="CopyDeployPromptOnlyBtn_Click" />
+                                <Button Content="{DynamicResource L_net_copy_open_gh_btn}" Padding="10,4" FontSize="11" Style="{StaticResource PrimaryButtonStyle}" Click="CopyDeployPromptOpenGithubBtn_Click" />
+                            </StackPanel>
+                        </Grid>
                     </Border>
 
                     <!-- Diagnostic Log Toolbar -->
-                    <Grid Grid.Row="2" Margin="0,0,0,8">
+                    <Grid Grid.Row="2" Margin="2,2,2,8">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBlock Text="{DynamicResource L_net_logs_title}" FontSize="13.5" FontWeight="Bold" Foreground="{StaticResource TextPrimary}" Margin="0,0,12,0" VerticalAlignment="Center" />
-                            <ComboBox x:Name="LogLevelCombo" Width="144" Height="30" SelectionChanged="LogLevelCombo_SelectionChanged" />
+                            <TextBlock Text="{DynamicResource L_net_logs_title}" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" Margin="0,0,12,0" VerticalAlignment="Center" />
+                            <ComboBox x:Name="LogLevelCombo" Width="136" Height="28" SelectionChanged="LogLevelCombo_SelectionChanged" />
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                            <Button Content="{DynamicResource L_net_copy_report}" Padding="11,5" FontSize="11.5" Margin="0,0,6,0" Style="{StaticResource PrimaryButtonStyle}" Click="CopyDiagLogsBtn_Click" />
-                            <Button Content="{DynamicResource L_net_open_log_dir}" Padding="11,5" FontSize="11.5" Margin="0,0,6,0" Style="{StaticResource SecondaryButtonStyle}" Click="OpenLogDirBtn_Click" />
-                            <Button Content="{DynamicResource L_btn_clear}" Padding="11,5" FontSize="11.5" Style="{StaticResource SecondaryButtonStyle}" Click="ClearLogsBtn_Click" />
+                            <Button Content="{DynamicResource L_net_copy_report}" Padding="11,4" FontSize="11.5" Margin="0,0,6,0" Style="{StaticResource PrimaryButtonStyle}" Click="CopyDiagLogsBtn_Click" />
+                            <Button Content="{DynamicResource L_net_open_log_dir}" Padding="11,4" FontSize="11.5" Margin="0,0,6,0" Style="{StaticResource SecondaryButtonStyle}" Click="OpenLogDirBtn_Click" />
+                            <Button Content="{DynamicResource L_btn_clear}" Padding="11,4" FontSize="11.5" Style="{StaticResource SecondaryButtonStyle}" Click="ClearLogsBtn_Click" />
                         </StackPanel>
                     </Grid>
 
                     <!-- Log Console -->
-                    <Border Grid.Row="3" Background="#0F172A" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="10" Padding="8">
+                    <Border Grid.Row="3" Background="#0F172A" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="8" Padding="8">
                         <ListBox x:Name="LogsListBox"
                                  Style="{StaticResource DarkLogListBoxStyle}"
                                  FontFamily="Consolas"

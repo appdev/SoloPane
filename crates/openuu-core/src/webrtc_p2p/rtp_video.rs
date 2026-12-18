@@ -352,6 +352,7 @@ pub struct RtpVideoReceiver {
     windows: HashMap<u32, RecvWindowState>,
     last_pli_by_mid: HashMap<Mid, Instant>,
     last_window: HashMap<Mid, u32>,
+    ingress: HashMap<Mid, Option<(u64, u64, u64)>>,
 }
 
 impl RtpVideoReceiver {
@@ -440,7 +441,10 @@ impl RtpVideoReceiver {
         data: impl Into<Bytes>,
         now: Instant,
     ) -> (Option<VideoFrame>, bool) {
-        self.last_window.insert(mid, meta.window_id);
+        if self.last_window.insert(mid, meta.window_id).is_some_and(|old| old != meta.window_id) {
+            // The next one-second sample can span both owners of this slot.
+            self.ingress.insert(mid, None);
+        }
         let (deliver, ask) = self.gate(
             meta.window_id,
             meta.is_keyframe(),
@@ -459,6 +463,26 @@ impl RtpVideoReceiver {
             payload: data.into(),
         });
         (frame, ask)
+    }
+
+    pub(super) fn on_ingress_stats(
+        &mut self,
+        stats: &str0m::stats::MediaIngressStats,
+        latency: &crate::transport::latency::LatencyTracker,
+    ) {
+        let Some(&id) = self.last_window.get(&stats.mid) else { return };
+        let totals = (stats.nacks, stats.rtx_packets, stats.packets);
+        let Some((nacks, rtx, packets)) = self.ingress.insert(stats.mid, Some(totals))
+            .unwrap_or(Some((0, 0, 0))) else { return };
+        // A restarted stream can reset its counters while keeping the same MID.
+        let delta = |new: u64, old| new.checked_sub(old).unwrap_or(new);
+        latency.record_rtp_ingress(
+            id,
+            delta(stats.nacks, nacks),
+            delta(stats.rtx_packets, rtx),
+            delta(stats.packets, packets),
+            stats.loss,
+        );
     }
 
     pub(super) fn dropped(&mut self, id: u32, now: Instant) -> bool {

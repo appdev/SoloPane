@@ -6,18 +6,21 @@
 /// only bytes arriving *after* the initial burst. Guessing one MTU instead
 /// badly overestimates short frames on TCP-backed relays.
 pub(crate) async fn read_payload(
-    stream: &mut iroh::endpoint::RecvStream,
+    stream: &mut (impl tokio::io::AsyncRead + Unpin),
     payload: &mut [u8],
     clock_us: impl Fn() -> u64,
 ) -> Result<(u64, u64, usize), ()> {
+    use tokio::io::AsyncReadExt;
     let start = clock_us();
     let mut buffered = 0;
     while buffered < payload.len() {
         let n = stream
             .read(&mut payload[buffered..])
             .await
-            .map_err(|_| ())?
-            .ok_or(())?;
+            .map_err(|_| ())?;
+        if n == 0 {
+            return Err(());
+        }
         if clock_us().saturating_sub(start) >= 1000 {
             stream
                 .read_exact(&mut payload[buffered + n..])

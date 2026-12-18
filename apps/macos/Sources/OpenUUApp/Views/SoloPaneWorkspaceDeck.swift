@@ -607,106 +607,27 @@ struct SoloPaneWorkspaceShell: View {
 
         case .device(let devID):
             let device = deviceBook.devices.first(where: { $0.id == devID })
-            let session = state.sessions[devID]
-            let isConnected = session?.phase.isConnected == true
-            let isConnecting = session?.phase.isConnecting == true
-            let isOnline = (deviceBook.presenceByID[devID]?.isOnline == true) || isConnected
-
-            HStack(spacing: 10) {
-                Text(device?.alias ?? session?.alias ?? L10n.t("device.remote_window"))
-                    .font(.system(size: 14.5, weight: .semibold))
-                    .lineLimit(1)
-
-                let statusText: String = {
-                    if isConnected { return L10n.t("devices.connected") }
-                    if isConnecting { return L10n.t("client.connecting") }
-                    return (deviceBook.presenceByID[devID] ?? .offline).label
-                }()
-                Text(statusText)
-                    .font(.system(size: 11, weight: .medium))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(
-                        (isConnected ? Color.accentColor : (isOnline ? Color.green : Color.secondary)).opacity(0.13)
-                    )
-                    .foregroundStyle(isConnected ? Color.accentColor : (isOnline ? Color.green : Color.secondary))
-                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-
-                if let badge = session?.linkBadge, !badge.isEmpty {
-                    Text(badge)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                } else if let dev = device {
-                    Text(dev.formattedTarget)
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 8)
-
-                if let sess = session, isConnected {
-                    Button(L10n.t("session.full_desktop")) {
-                        sess.openFullDesktop()
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.regular)
-
-                    Button(L10n.t("btn.disconnect")) {
-                        state.disconnectSession(id: sess.id)
-                    }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.red)
-                    .padding(.horizontal, 6)
-                } else if let dev = device {
-                    Button(L10n.t("btn.connect")) {
-                        state.connectDevice(dev, autoOpenDesktop: false)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.regular)
-                    .disabled(isConnecting)
-                }
-
-                if let dev = device {
-                    Button {
-                        state.openLinkDiagnostics(for: dev)
-                    } label: {
-                        Image(systemName: "waveform.path.ecg")
-                            .font(.system(size: 13))
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.borderless)
-                    .help(L10n.t("devices.menu_diagnose"))
-
-                    Menu {
-                        Button(L10n.t("devices.menu_edit")) {
-                            editingDevice = dev
-                        }
-                        Button(L10n.t("editor.favorite_toggle")) {
-                            deviceBook.toggleFavorite(id: dev.id)
-                        }
-                        Button(L10n.t("devices.menu_copy_addr")) {
-                            let pb = NSPasteboard.general
-                            pb.clearContents()
-                            pb.setString(dev.target, forType: .string)
-                            showToast(dev.formattedTarget)
-                        }
-                        Divider()
-                        Button(L10n.t("devices.menu_delete"), role: .destructive) {
-                            state.deleteManagedDevice(dev)
-                            pickInitialSelection()
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 13))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 24, height: 24)
-                    }
-                    .menuStyle(.borderlessButton)
-                    .frame(width: 24)
-                }
+            if let sess = state.sessions[devID] {
+                SoloPaneObservedDeviceHeader(
+                    state: state,
+                    deviceBook: deviceBook,
+                    devID: devID,
+                    device: device,
+                    session: sess,
+                    editingDevice: $editingDevice,
+                    onToast: showToast,
+                    onDeleteFallback: pickInitialSelection
+                )
+            } else {
+                SoloPaneStaticDeviceHeader(
+                    state: state,
+                    deviceBook: deviceBook,
+                    devID: devID,
+                    device: device,
+                    editingDevice: $editingDevice,
+                    onToast: showToast,
+                    onDeleteFallback: pickInitialSelection
+                )
             }
         }
     }
@@ -775,6 +696,191 @@ struct SoloPaneWorkspaceShell: View {
 }
 
 // ============================================================================
+// Device Header (Reacts Live to RemotePeerSession Phase & Link Badge)
+// ============================================================================
+
+private struct SoloPaneObservedDeviceHeader: View {
+    @ObservedObject var state: AppState
+    @ObservedObject var deviceBook: DeviceBookStore
+    let devID: String
+    let device: ManagedRemoteDevice?
+    @ObservedObject var session: RemotePeerSession
+    @Binding var editingDevice: ManagedRemoteDevice?
+    var onToast: (String) -> Void
+    var onDeleteFallback: () -> Void
+
+    var body: some View {
+        SoloPaneDeviceHeaderContent(
+            state: state,
+            deviceBook: deviceBook,
+            devID: devID,
+            device: device,
+            session: session,
+            isConnected: session.phase.isConnected,
+            isConnecting: session.phase.isConnecting,
+            linkBadge: session.linkBadge,
+            editingDevice: $editingDevice,
+            onToast: onToast,
+            onDeleteFallback: onDeleteFallback
+        )
+    }
+}
+
+private struct SoloPaneStaticDeviceHeader: View {
+    @ObservedObject var state: AppState
+    @ObservedObject var deviceBook: DeviceBookStore
+    let devID: String
+    let device: ManagedRemoteDevice?
+    @Binding var editingDevice: ManagedRemoteDevice?
+    var onToast: (String) -> Void
+    var onDeleteFallback: () -> Void
+
+    var body: some View {
+        SoloPaneDeviceHeaderContent(
+            state: state,
+            deviceBook: deviceBook,
+            devID: devID,
+            device: device,
+            session: nil,
+            isConnected: false,
+            isConnecting: false,
+            linkBadge: "",
+            editingDevice: $editingDevice,
+            onToast: onToast,
+            onDeleteFallback: onDeleteFallback
+        )
+    }
+}
+
+private struct SoloPaneDeviceHeaderContent: View {
+    @ObservedObject var state: AppState
+    @ObservedObject var deviceBook: DeviceBookStore
+    let devID: String
+    let device: ManagedRemoteDevice?
+    let session: RemotePeerSession?
+    let isConnected: Bool
+    let isConnecting: Bool
+    let linkBadge: String
+    @Binding var editingDevice: ManagedRemoteDevice?
+    var onToast: (String) -> Void
+    var onDeleteFallback: () -> Void
+
+    var body: some View {
+        let isOnline = (deviceBook.presenceByID[devID]?.isOnline == true) || isConnected
+
+        HStack(spacing: 10) {
+            Text(device?.alias ?? session?.alias ?? L10n.t("device.remote_window"))
+                .font(.system(size: 14.5, weight: .semibold))
+                .lineLimit(1)
+
+            let statusText: String = {
+                if isConnected { return L10n.t("devices.connected") }
+                if isConnecting { return L10n.t("client.connecting") }
+                return (deviceBook.presenceByID[devID] ?? .offline).label
+            }()
+            Text(statusText)
+                .font(.system(size: 11, weight: .medium))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(
+                    (isConnected ? Color.accentColor : (isOnline ? Color.green : Color.secondary)).opacity(0.13)
+                )
+                .foregroundStyle(isConnected ? Color.accentColor : (isOnline ? Color.green : Color.secondary))
+                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+
+            if isConnected && !linkBadge.isEmpty {
+                Text(linkBadge)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            } else if let dev = device {
+                Text(dev.formattedTarget)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            } else if let sess = session {
+                Text(sess.target)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 8)
+
+            if let sess = session, isConnected {
+                Button(L10n.t("session.full_desktop")) {
+                    sess.openFullDesktop()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+
+                Button(L10n.t("btn.disconnect")) {
+                    state.disconnectSession(id: sess.id)
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.red)
+                .padding(.horizontal, 6)
+            } else if let dev = device {
+                Button(L10n.t("btn.connect")) {
+                    state.connectDevice(dev, autoOpenDesktop: false)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.regular)
+                .disabled(isConnecting)
+            } else if let sess = session {
+                Button(L10n.t("btn.connect")) {
+                    sess.connect(password: state.quickConnectPassword, autoOpenDesktop: false)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.regular)
+                .disabled(isConnecting)
+            }
+
+            if let dev = device {
+                Button {
+                    state.openLinkDiagnostics(for: dev)
+                } label: {
+                    Image(systemName: "waveform.path.ecg")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.borderless)
+                .help(L10n.t("devices.menu_diagnose"))
+
+                Menu {
+                    Button(L10n.t("devices.menu_edit")) {
+                        editingDevice = dev
+                    }
+                    Button(L10n.t("editor.favorite_toggle")) {
+                        deviceBook.toggleFavorite(id: dev.id)
+                    }
+                    Button(L10n.t("devices.menu_copy_addr")) {
+                        let pb = NSPasteboard.general
+                        pb.clearContents()
+                        pb.setString(dev.target, forType: .string)
+                        onToast(dev.formattedTarget)
+                    }
+                    Divider()
+                    Button(L10n.t("devices.menu_delete"), role: .destructive) {
+                        state.deleteManagedDevice(dev)
+                        onDeleteFallback()
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .frame(width: 24)
+            }
+        }
+    }
+}
+
+// ============================================================================
 // Device Workspace Canvas (Adaptive Panes Grid + Remote Apps + Mode Picker)
 // ============================================================================
 
@@ -788,46 +894,65 @@ private struct SoloPaneDeviceCanvas: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 if let sess = session {
-                    SoloPaneSessionLiveBody(state: state, session: sess, onToast: onToast)
+                    SoloPaneSessionLiveBody(
+                        state: state,
+                        device: device,
+                        session: sess,
+                        onToast: onToast
+                    )
                 } else if let dev = device {
-                    disconnectedDeviceBody(dev)
+                    SoloPaneDisconnectedDeviceBody(
+                        targetDisplay: dev.formattedTarget,
+                        groupDisplay: L10n.displayGroupTag(dev.groupTag),
+                        notes: dev.notes,
+                        onConnectApps: { state.connectDevice(dev, autoOpenDesktop: false) },
+                        onConnectDesktop: { state.connectDevice(dev, autoOpenDesktop: true) }
+                    )
                 }
             }
             .padding(24)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
+}
 
-    private func disconnectedDeviceBody(_ dev: ManagedRemoteDevice) -> some View {
+private struct SoloPaneDisconnectedDeviceBody: View {
+    let targetDisplay: String
+    let groupDisplay: String?
+    let notes: String
+    var onConnectApps: () -> Void
+    var onConnectDesktop: () -> Void
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 14)], spacing: 14) {
                 modeCard(
                     title: L10n.t("client.connect_pick_apps"),
                     subtitle: L10n.t("tab.remote_home.sub"),
                     icon: "macwindow.on.rectangle",
-                    recommended: true
-                ) {
-                    state.connectDevice(dev, autoOpenDesktop: false)
-                }
+                    recommended: true,
+                    action: onConnectApps
+                )
 
                 modeCard(
                     title: L10n.t("client.open_desktop"),
                     subtitle: L10n.t("client.open_desktop_help"),
                     icon: "display",
-                    recommended: false
-                ) {
-                    state.connectDevice(dev, autoOpenDesktop: true)
-                }
+                    recommended: false,
+                    action: onConnectDesktop
+                )
             }
 
             // Minimal Metadata Table
             VStack(spacing: 0) {
-                metaRow(label: L10n.t("client.target_label"), value: dev.formattedTarget, monospaced: true)
-                Divider()
-                metaRow(label: L10n.t("editor.group_label"), value: L10n.displayGroupTag(dev.groupTag), monospaced: false)
-                if !dev.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                metaRow(label: L10n.t("client.target_label"), value: targetDisplay, monospaced: true)
+                if let groupDisplay, !groupDisplay.isEmpty {
                     Divider()
-                    metaRow(label: L10n.t("editor.notes_label"), value: dev.notes, monospaced: false)
+                    metaRow(label: L10n.t("editor.group_label"), value: groupDisplay, monospaced: false)
+                }
+                if !notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Divider()
+                    metaRow(label: L10n.t("editor.notes_label"), value: notes, monospaced: false)
                 }
             }
             .background(Color(nsColor: .controlBackgroundColor).opacity(0.65))
@@ -910,6 +1035,7 @@ private struct SoloPaneDeviceCanvas: View {
 
 private struct SoloPaneSessionLiveBody: View {
     @ObservedObject var state: AppState
+    let device: ManagedRemoteDevice?
     @ObservedObject var session: RemotePeerSession
     var onToast: (String) -> Void
 
@@ -921,6 +1047,26 @@ private struct SoloPaneSessionLiveBody: View {
                     onCancel: { state.disconnectSession(id: session.id) },
                     onDismissError: { session.clearError() }
                 )
+            }
+
+            if !session.phase.isConnected && !session.phase.isConnecting {
+                if let dev = device {
+                    SoloPaneDisconnectedDeviceBody(
+                        targetDisplay: dev.formattedTarget,
+                        groupDisplay: L10n.displayGroupTag(dev.groupTag),
+                        notes: dev.notes,
+                        onConnectApps: { state.connectDevice(dev, autoOpenDesktop: false) },
+                        onConnectDesktop: { state.connectDevice(dev, autoOpenDesktop: true) }
+                    )
+                } else {
+                    SoloPaneDisconnectedDeviceBody(
+                        targetDisplay: session.target,
+                        groupDisplay: nil,
+                        notes: "",
+                        onConnectApps: { session.connect(password: state.quickConnectPassword, autoOpenDesktop: false) },
+                        onConnectDesktop: { session.connect(password: state.quickConnectPassword, autoOpenDesktop: true) }
+                    )
+                }
             }
 
             if session.phase.isConnected {

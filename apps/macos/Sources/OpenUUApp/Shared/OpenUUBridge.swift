@@ -328,8 +328,14 @@ struct ControlEventMessage: Codable, Sendable {
     let cc: Bool?
     let prefer_hevc: Bool?
     let hevc_unsupported: Bool?
+    let mouse_mode: UInt32?
     let windows: [WindowTopologyItem]?
     let apps: [RemoteAppSummary]?
+}
+
+enum SingleWindowMouseMode: UInt32, CaseIterable, Sendable {
+    case full = 0
+    case silent = 1
 }
 
 struct EncodedVideoPacket: Sendable {
@@ -839,6 +845,10 @@ final class OpenUUBridge: @unchecked Sendable {
 
     func sendHostUnlockRequest() {
         _ = openuu_send_host_unlock_req(runtime)
+    }
+
+    func sendMouseInteractionMode(mode: SingleWindowMouseMode) {
+        _ = openuu_send_mouse_interaction_mode(runtime, mode.rawValue)
     }
 
     func getHostActivePeerTrusted() -> Int32 {

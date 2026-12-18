@@ -346,6 +346,7 @@ public sealed class ServiceHostWorker : IDisposable
                 else if (msg.Contains("disconnected", StringComparison.OrdinalIgnoreCase))
                 {
                     _inputInjector.ReleaseModifiers();
+                    _inputInjector.SetRemoteMouseModeOverride(null);
                     bool wasConnected = _hasActiveHostClient;
                     bool shouldRelock = wasConnected && (
                         _cfg.LockScreenOnDisconnect
@@ -490,6 +491,11 @@ public sealed class ServiceHostWorker : IDisposable
                         _clientRequestedMuteHost = muteHost;
                         SyncAudioPreferences();
                     });
+                    break;
+                }
+                case "mouse_interaction_mode":
+                {
+                    _inputInjector.SetRemoteMouseModeOverride(evt.MouseMode ?? 0);
                     break;
                 }
                 case "clipboard_sync":

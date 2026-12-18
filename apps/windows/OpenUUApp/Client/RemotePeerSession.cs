@@ -441,6 +441,23 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
         }
     }
 
+    private uint _singleWindowMouseMode;
+    public uint SingleWindowMouseMode => _singleWindowMouseMode;
+    public Action<uint>? OnSingleWindowMouseModeChanged { get; set; }
+
+    public void ApplySingleWindowMouseMode(uint mode, bool notifyOwner = true)
+    {
+        uint normalized = mode == 1 ? 1u : 0u;
+        _singleWindowMouseMode = normalized;
+        foreach (var win in _proxyWindows.Values)
+            win.SetMouseMode(normalized);
+        if (IsConnected)
+            Bridge.SendMouseInteractionMode(normalized);
+        if (notifyOwner)
+            OnSingleWindowMouseModeChanged?.Invoke(normalized);
+        OnStateMutated?.Invoke();
+    }
+
     private bool _muteHostSpeakers = true;
     public bool MuteHostSpeakers
     {
@@ -600,6 +617,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
                     // Send HEVC capability & initial quality preference before RequestAppList / StartSession.
                     bool hevcSupported = VideoDisplayRenderer.ProbeHevcDecoderSupported();
                     SendQualityPreference(hevcSupported);
+                    Bridge.SendMouseInteractionMode(_singleWindowMouseMode);
                     if (!hevcSupported)
                         OpenUULogger.Shared.Info("VIDEO", $"[{Alias}] HEVC decoder unavailable; requested H.264 stream from host");
                     Bridge.RequestAppList();
@@ -1188,12 +1206,14 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
         pw.SetDebugHudVisible(_showDebugHud);
         pw.SetAudioMuted(_isAudioMuted);
         pw.SetQualityMode(QualityMode);
+        pw.SetMouseMode(_singleWindowMouseMode);
         pw.SetRemoteHostOs(_remoteHostOs);
         pw.SetHostScreenPower(_hostScreenPower);
         pw.SetHostLockState(_hostLockState);
         pw.SetHostDisplays(_remoteDisplays, _activeDisplayWindowId);
         pw.OnToggleAudioMute = () => IsAudioMuted = !IsAudioMuted;
         pw.OnSelectQualityMode = mode => ApplyStreamQuality(mode, PreferHevc);
+        pw.OnSelectMouseMode = mode => ApplySingleWindowMouseMode(mode);
         pw.OnSelectHostDisplay = SelectFullDesktopDisplay;
         pw.OnDisplayLongEdgeChanged = UpdateDisplayLongEdge;
         pw.OnTelemetry = snap => EnforceDisplayLongEdge(pw, snap);

@@ -64,6 +64,10 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
         get { interactiveView.onSelectQualityMode }
         set { interactiveView.onSelectQualityMode = newValue }
     }
+    var onSelectMouseMode: ((SingleWindowMouseMode) -> Void)? {
+        get { interactiveView.onSelectMouseMode }
+        set { interactiveView.onSelectMouseMode = newValue }
+    }
     var onRequestHostScreenOff: ((Bool) -> Void)? {
         get { interactiveView.onRequestHostScreenOff }
         set { interactiveView.onRequestHostScreenOff = newValue }
@@ -86,6 +90,7 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
     private var currentTitle: String = ""
     private var currentAudioMuted = false
     private var currentQualityMode: StreamQualityMode = .auto
+    private var currentMouseMode: SingleWindowMouseMode = .full
     private var currentEnhanceLevel: VideoEnhanceLevel = .off
     private var currentRemoteHostOS: String = ""
     private var currentHostScreenPower = HostScreenPowerSnapshot()
@@ -206,6 +211,7 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
             barView.setTitle(currentTitle)
             barView.setAudioMuted(currentAudioMuted)
             barView.setQualityMode(currentQualityMode)
+            barView.setMouseMode(currentMouseMode)
             barView.setFullDesktopMode(currentWindowID == MultiWindowCaptureManager.fullDesktopWindowID)
             barView.setRemoteHostOS(currentRemoteHostOS)
             barView.setHostScreenPower(currentHostScreenPower)
@@ -233,6 +239,9 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
             }
             barView.onSelectQualityMode = { [weak self] mode in
                 self?.onSelectQualityMode?(mode)
+            }
+            barView.onSelectMouseMode = { [weak self] mode in
+                self?.onSelectMouseMode?(mode)
             }
             barView.setEnhanceLevel(currentEnhanceLevel)
             barView.onSelectEnhanceLevel = { [weak self] level in
@@ -804,6 +813,12 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
         detachedBarView?.setQualityMode(mode)
     }
 
+    func setMouseMode(_ mode: SingleWindowMouseMode) {
+        currentMouseMode = mode
+        interactiveView.setMouseMode(mode)
+        detachedBarView?.setMouseMode(mode)
+    }
+
     func setEnhanceLevel(_ level: VideoEnhanceLevel) {
         currentEnhanceLevel = level
         renderer.setEnhanceLevel(level)
@@ -929,6 +944,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     var onBeforePasteShortcut: (() -> Void)?
     var onToggleAudioMute: (() -> Void)?
     var onSelectQualityMode: ((StreamQualityMode) -> Void)?
+    var onSelectMouseMode: ((SingleWindowMouseMode) -> Void)?
     var onSelectEnhanceLevel: ((VideoEnhanceLevel) -> Void)?
     var onRequestHostScreenOff: ((Bool) -> Void)?
     var onToggleDockBar: (() -> Void)?
@@ -991,14 +1007,15 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     private var didStartLocalDragOut = false
     private var activeSentKeys: [UInt16: TrackedKeyPress] = [:]
     private var localKeyUpMonitor: Any?
-    private var remoteCopyChangeCount: Int?
+    private var remoteCopy: (changeCount: Int, expiresAt: TimeInterval)?
 
     func noteRemoteCopyIssued() {
-        remoteCopyChangeCount = NSPasteboard.general.changeCount
+        remoteCopy = (NSPasteboard.general.changeCount, ProcessInfo.processInfo.systemUptime + 2)
     }
 
     func shouldPushClipboardBeforePaste() -> Bool {
-        NSPasteboard.general.changeCount != remoteCopyChangeCount
+        guard let remoteCopy, ProcessInfo.processInfo.systemUptime < remoteCopy.expiresAt else { return true }
+        return NSPasteboard.general.changeCount != remoteCopy.changeCount
     }
 
     init(bridge: any ProxyInputSink, renderer: VideoDisplayRenderer, onDebugLog: ((String) -> Void)? = nil) {
@@ -1061,6 +1078,9 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
         hoverBar.onSelectQualityMode = { [weak self] mode in
             self?.onSelectQualityMode?(mode)
         }
+        hoverBar.onSelectMouseMode = { [weak self] mode in
+            self?.onSelectMouseMode?(mode)
+        }
         hoverBar.onSelectEnhanceLevel = { [weak self] level in
             self?.renderer.setEnhanceLevel(level)
             self?.onSelectEnhanceLevel?(level)
@@ -1090,6 +1110,10 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
 
     func setQualityMode(_ mode: StreamQualityMode) {
         hoverBar.setQualityMode(mode)
+    }
+
+    func setMouseMode(_ mode: SingleWindowMouseMode) {
+        hoverBar.setMouseMode(mode)
     }
 
     func setEnhanceLevel(_ level: VideoEnhanceLevel) {
@@ -1695,7 +1719,6 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
         // Only the few shortcuts explicitly bound on `DockProxyRunner`'s local menu bar pass through.
         guard event.type == .keyDown,
               remoteWindowID != 0,
-              !isFloatingPopover,
               window?.isKeyWindow == true else {
             return super.performKeyEquivalent(with: event)
         }
@@ -1805,21 +1828,8 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     override func keyUp(with event: NSEvent) {
         // Always replay the exact `(windowID, wireKeyCode, modifiers)` sent on `keyDown`, even if the user
         // released `⌘` / `⌃` a few milliseconds BEFORE releasing the letter key (e.g. `⌘A` -> lift `⌘` -> lift `A`).
-        if releaseTrackedKey(rawKeyCode: event.keyCode) {
-            return
-        }
-        let mods = event.modifierFlags
-        let isShortcut = mods.contains(.command) || mods.contains(.control)
-        let isControlKey = Self.nonTextControlKeyCodes.contains(event.keyCode)
-        if isShortcut || isControlKey {
-            bridge.sendKey(
-                windowID: remoteWindowID,
-                keyCode: Self.normalizedRemoteKeyCode(for: event.keyCode, isShortcut: isShortcut),
-                isDown: false,
-                isRepeat: false,
-                modifiers: modifierMask(mods)
-            )
-        }
+        // The local monitor or flagsChanged may already have sent the matching release.
+        releaseTrackedKey(rawKeyCode: event.keyCode)
     }
 
     override func flagsChanged(with event: NSEvent) {
@@ -1910,6 +1920,7 @@ private final class HoverTitlebarView: NSVisualEffectView {
     private let windowsKeysButton = NSButton()
     private let displayButton = NSButton()
     private let shortcutCaptureButton = NSButton()
+    private let mouseModeButton = NSButton()
     private let dockToggleButton = NSButton()
     private let qualityButton = NSButton()
     private let hostScreenButton = NSButton()
@@ -1920,6 +1931,7 @@ private final class HoverTitlebarView: NSVisualEffectView {
     var onCloseRemoteClicked: (() -> Void)?
     var onMuteClicked: (() -> Void)?
     var onSelectQualityMode: ((StreamQualityMode) -> Void)?
+    var onSelectMouseMode: ((SingleWindowMouseMode) -> Void)?
     var onSelectEnhanceLevel: ((VideoEnhanceLevel) -> Void)?
     var onRequestHostScreenOff: ((Bool) -> Void)?
     var onToggleDockClicked: (() -> Void)?
@@ -1996,6 +2008,17 @@ private final class HoverTitlebarView: NSVisualEffectView {
         shortcutCaptureButton.action = #selector(handleToggleShortcutCapture)
         addSubview(shortcutCaptureButton)
 
+        mouseModeButton.bezelStyle = .inline
+        mouseModeButton.isBordered = false
+        mouseModeButton.title = ""
+        mouseModeButton.imagePosition = .imageOnly
+        mouseModeButton.contentTintColor = .controlAccentColor
+        mouseModeButton.refusesFirstResponder = true
+        mouseModeButton.isHidden = false
+        mouseModeButton.target = self
+        mouseModeButton.action = #selector(handleToggleMouseMode)
+        addSubview(mouseModeButton)
+
         dockToggleButton.bezelStyle = .inline
         dockToggleButton.isBordered = false
         dockToggleButton.title = ""
@@ -2057,6 +2080,7 @@ private final class HoverTitlebarView: NSVisualEffectView {
 
     private var currentMuted = false
     private var currentQualityMode: StreamQualityMode = .auto
+    private var currentMouseMode: SingleWindowMouseMode = .full
     private var currentEnhanceLevel: VideoEnhanceLevel = .off
     private var currentIsDesktop = false
     private var currentRemoteHostOS = ""
@@ -2086,6 +2110,7 @@ private final class HoverTitlebarView: NSVisualEffectView {
         setDetached(currentDetached)
         setAudioMuted(currentMuted)
         setQualityMode(currentQualityMode)
+        setMouseMode(currentMouseMode)
         setHostScreenPower(currentHostScreenPower)
         setFullDesktopMode(currentIsDesktop)
         setSystemShortcutCapture(enabled: currentShortcutEnabled, active: currentShortcutActive, needsPermission: currentShortcutNeedsPerm)
@@ -2122,6 +2147,24 @@ private final class HoverTitlebarView: NSVisualEffectView {
 
     func setEnhanceLevel(_ level: VideoEnhanceLevel) {
         currentEnhanceLevel = level
+    }
+
+    func setMouseMode(_ mode: SingleWindowMouseMode) {
+        currentMouseMode = mode
+        let cfg = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+        if mode == .full {
+            let img = NSImage(systemSymbolName: "cursorarrow.motionlines", accessibilityDescription: L10n.t("proxy.mouse_mode_full_a11y"))
+                ?? NSImage(systemSymbolName: "cursorarrow", accessibilityDescription: L10n.t("proxy.mouse_mode_full_a11y"))
+            mouseModeButton.image = img?.withSymbolConfiguration(cfg)
+            mouseModeButton.contentTintColor = .controlAccentColor
+            mouseModeButton.toolTip = L10n.t("proxy.mouse_mode_full_tip")
+        } else {
+            let img = NSImage(systemSymbolName: "cursorarrow.click", accessibilityDescription: L10n.t("proxy.mouse_mode_silent_a11y"))
+                ?? NSImage(systemSymbolName: "cursorarrow", accessibilityDescription: L10n.t("proxy.mouse_mode_silent_a11y"))
+            mouseModeButton.image = img?.withSymbolConfiguration(cfg)
+            mouseModeButton.contentTintColor = .secondaryLabelColor
+            mouseModeButton.toolTip = L10n.t("proxy.mouse_mode_silent_tip")
+        }
     }
 
     func setQualityMode(_ mode: StreamQualityMode) {
@@ -2224,6 +2267,7 @@ private final class HoverTitlebarView: NSVisualEffectView {
         windowsKeysButton.isHidden = !(isDesktop && currentRemoteHostOS == "windows")
         displayButton.isHidden = !(isDesktop && currentHostDisplays.count >= 2)
         shortcutCaptureButton.isHidden = !isDesktop
+        mouseModeButton.isHidden = isDesktop
         closeButton.title = isDesktop ? L10n.t("proxy.exit_remote") : L10n.t("proxy.close_stream")
         closeButton.toolTip = isDesktop
             ? L10n.t("proxy.exit_remote_tip")
@@ -2243,6 +2287,7 @@ private final class HoverTitlebarView: NSVisualEffectView {
             leftBtnW = 0
         }
         let shortcutBtnW: CGFloat = shortcutCaptureButton.isHidden ? 0 : 24
+        let mouseModeBtnW: CGFloat = mouseModeButton.isHidden ? 0 : 24
         let displayBtnW: CGFloat = displayButton.isHidden ? 0 : max(64, ceil(displayButton.fittingSize.width) + 12)
         let dockBtnW: CGFloat = 24
         let qualityBtnW: CGFloat = max(56, ceil(qualityButton.fittingSize.width) + 12)
@@ -2273,6 +2318,9 @@ private final class HoverTitlebarView: NSVisualEffectView {
         if !shortcutCaptureButton.isHidden {
             shortcutCaptureButton.frame = NSRect(x: dockToggleButton.frame.minX - shortcutBtnW - 2, y: (bounds.height - btnH) / 2, width: shortcutBtnW, height: btnH)
             titleEndX = shortcutCaptureButton.frame.minX - 6
+        } else if !mouseModeButton.isHidden {
+            mouseModeButton.frame = NSRect(x: dockToggleButton.frame.minX - mouseModeBtnW - 2, y: (bounds.height - btnH) / 2, width: mouseModeBtnW, height: btnH)
+            titleEndX = mouseModeButton.frame.minX - 6
         }
         let titleStartX = leftBtnW > 0 ? (leftBtnW + 14) : 12
         titleLabel.frame = NSRect(x: titleStartX, y: (bounds.height - 15) / 2, width: max(40, titleEndX - titleStartX), height: 15)
@@ -2418,6 +2466,12 @@ private final class HoverTitlebarView: NSVisualEffectView {
 
     @objc private func handleToggleShortcutCapture() {
         onToggleShortcutCaptureClicked?()
+    }
+
+    @objc private func handleToggleMouseMode() {
+        let next: SingleWindowMouseMode = (currentMouseMode == .full) ? .silent : .full
+        setMouseMode(next)
+        onSelectMouseMode?(next)
     }
 
     @objc private func handleWindowsKeysMenu() {

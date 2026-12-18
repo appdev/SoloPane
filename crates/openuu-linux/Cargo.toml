@@ -1,5 +1,8 @@
 [workspace]
 
+[patch.crates-io]
+str0m = { path = "../../third_party/str0m" }
+
 [package]
 name = "openuu-linux"
 version = "0.13.0"

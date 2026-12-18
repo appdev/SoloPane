@@ -118,6 +118,7 @@ struct ParentToProxyControl: Codable, Sendable {
         case setDebugHUD
         case setAudioMuted
         case setQualityMode
+        case setMouseMode
         case setWanJitterMode
         case setRemoteHostOS
         case setHostScreenPower
@@ -155,6 +156,7 @@ struct ParentToProxyControl: Codable, Sendable {
     var hostDisplays: [HostDisplayOptionSnapshot]? = nil
     var selectedDisplayWindowID: UInt32? = nil
     var linkTransport: String? = nil
+    var mouseMode: UInt32? = nil
 }
 
 struct ProxyToParentControl: Codable, Sendable {
@@ -169,6 +171,7 @@ struct ProxyToParentControl: Codable, Sendable {
         case beforePasteShortcut
         case toggleAudioMute
         case setQualityMode
+        case setMouseMode
         case setHostScreenOff
         case requestHostUnlock
         case selectHostDisplay
@@ -207,6 +210,7 @@ struct ProxyToParentControl: Codable, Sendable {
     var filePaths: [String]? = nil
     var blobID: String? = nil
     var qualityMode: UInt32? = nil
+    var mouseMode: UInt32? = nil
     var boolValue: Bool? = nil
     var secondBoolValue: Bool? = nil
     var windowClosed: Bool? = nil

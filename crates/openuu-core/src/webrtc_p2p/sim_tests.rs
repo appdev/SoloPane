@@ -428,7 +428,12 @@ impl SimPair {
             match self.host.poll_output().unwrap() {
                 Output::Timeout(t) => return t,
                 Output::Transmit(tx) => {
-                    self.h2c_tx_timestamps.push(self.now);
+                    // Only time RTP media, excluding control, probes and padding.
+                    if tx.contents.len() >= 12 && tx.contents[0] & 0xe0 == 0x80
+                        && !(192..=223).contains(&tx.contents[1])
+                    {
+                        self.h2c_tx_timestamps.push(self.now);
+                    }
                     self.h2c.send(self.now, tx.contents.to_vec());
                 }
                 Output::Event(evt) => match evt {
@@ -747,12 +752,10 @@ fn sim_large_165kb_idr_delivers_intact_at_8mbps() {
         .last()
         .unwrap()
         .saturating_duration_since(*frame_tx.first().unwrap());
-    // Unpatched str0m 0.26 pacer uses pacing_rate = estimate * 1.1 with MAX_BURST_SIZE = 63KB.
-    // At ~7.5-8Mbps true TWCC BWE, the first 63KB bursts immediately and the remaining ~102KB
-    // paces at ~8.8Mbps (~101ms measured send span; exceeds the 60ms threshold in design
-    // Section 5.10, which documents a str0m pacer patch if sub-60ms IDR pacing is needed).
+    eprintln!("165KB IDR send span {send_span:?} at {}kbps BWE", est_before / 1000);
+    // B2: 2.5x pacing and a 128 kB burst cap replace the stock ~104 ms send span.
     assert!(
-        send_span < Duration::from_millis(160),
+        send_span < Duration::from_millis(60),
         "165KB IDR send span {:?} unexpectedly large at {}kbps BWE",
         send_span,
         est_before / 1000

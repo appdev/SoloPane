@@ -473,6 +473,10 @@ int32_t openuu_send_host_lock_state(
 /// Request Host to trigger its locally configured auto-unlock flow (Client -> Host; carries no credentials).
 int32_t openuu_send_host_unlock_req(OpenUURuntime *rt);
 
+/// Send single-window mouse interaction mode preference (Client -> Host).
+/// `mode`: 0 = Full live hover & drag, 1 = Silent non-intrusive click-only.
+int32_t openuu_send_mouse_interaction_mode(OpenUURuntime *rt, uint32_t mode);
+
 /// Returns 1 if the host's active peer was already trusted before this session's handshake,
 /// 0 if it was freshly paired via PIN during this session, or -1 if there is no active host session.
 int32_t openuu_host_active_peer_trusted(OpenUURuntime *rt);

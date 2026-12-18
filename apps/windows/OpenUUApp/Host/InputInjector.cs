@@ -70,8 +70,33 @@ public sealed class InputInjector : IDisposable
 
     public bool IsCurrentProcessAdmin { get; set; }
     public bool IsRunningAsSystem { get; set; }
-    public bool SilentMode { get; set; } = true;
+    public bool SilentMode { get; set; } = false;
     public bool HoverCursorSync { get; set; } = true;
+
+    // -1 = follow host SilentMode, 0 = Full live hover & drag, 1 = Silent non-intrusive
+    private volatile int _remoteMouseModeOverride = -1;
+
+    private bool EffectiveSilentMode => _remoteMouseModeOverride switch
+    {
+        0 => false,
+        1 => true,
+        _ => SilentMode
+    };
+
+    public void SetRemoteMouseModeOverride(uint? mode)
+    {
+        int next = mode.HasValue ? (mode.Value == 1 ? 1 : 0) : -1;
+        _remoteMouseModeOverride = next;
+        if (next == 0)
+        {
+            _restoreCursorCts?.Cancel();
+            _savedHostCursor = null;
+        }
+        else if (EffectiveSilentMode && !_isRemoteButtonDown)
+        {
+            ScheduleHostCursorRestore(25);
+        }
+    }
 
     public Action<string>? OnDebugLog { get; set; }
     public Action<string>? OnCursorKindChanged { get; set; }
@@ -305,7 +330,8 @@ public sealed class InputInjector : IDisposable
                     if (nowMs - _lastHoverTickMs < 30) return;
                     _lastHoverTickMs = nowMs;
 
-                    if (!isPopup && (!HoverCursorSync || SilentMode))
+                    bool fullOverride = _remoteMouseModeOverride == 0;
+                    if (!isPopup && !fullOverride && (!HoverCursorSync || EffectiveSilentMode))
                         return;
 
                     SendMouseAbsolute(px, py, Win32Interop.MOUSEEVENTF_MOVE, 0);
@@ -340,7 +366,8 @@ public sealed class InputInjector : IDisposable
                         : (button == 2 ? Win32Interop.MOUSEEVENTF_MIDDLEUP : Win32Interop.MOUSEEVENTF_LEFTUP);
                     SendMouseAbsolute(px, py, upFlag, 0);
                     InspectAndEmitCursor();
-                    ScheduleHostCursorRestore(65);
+                    if (EffectiveSilentMode)
+                        ScheduleHostCursorRestore(65);
                 }
                 break;
             }
@@ -359,7 +386,8 @@ public sealed class InputInjector : IDisposable
                     msg.ScrollPhase ?? 0,
                     msg.MomentumPhase ?? 0
                 );
-                ScheduleHostCursorRestore(35);
+                if (EffectiveSilentMode)
+                    ScheduleHostCursorRestore(35);
                 break;
             }
 
@@ -642,7 +670,7 @@ public sealed class InputInjector : IDisposable
 
     private void SaveHostCursorBeforeWarp()
     {
-        if (!SilentMode) return;
+        if (!EffectiveSilentMode) return;
         _restoreCursorCts?.Cancel();
         if (_savedHostCursor == null && Win32Interop.GetCursorPos(out var pt))
             _savedHostCursor = pt;
@@ -650,7 +678,7 @@ public sealed class InputInjector : IDisposable
 
     private void ScheduleHostCursorRestore(int delayMs)
     {
-        if (!SilentMode)
+        if (!EffectiveSilentMode)
         {
             _savedHostCursor = null;
             return;

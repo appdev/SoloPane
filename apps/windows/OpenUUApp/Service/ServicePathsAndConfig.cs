@@ -171,7 +171,7 @@ public sealed class ServiceHostConfigModel
     public bool MuteHostAudioDuringRemote { get; set; } = true;
     public bool ClipboardSyncEnabled { get; set; } = true;
     public bool NotificationSyncEnabled { get; set; } = true;
-    public bool SilentClickMode { get; set; } = true;
+    public bool SilentClickMode { get; set; } = false;
     public bool HoverCursorSync { get; set; } = true;
     public bool PreventDisplaySleep { get; set; } = true;
     public bool LockScreenOnDisconnect { get; set; } = false;

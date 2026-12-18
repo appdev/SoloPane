@@ -39,6 +39,7 @@ const TIERS: &[(u32, u32, u32, u32)] = &[
     (8900, 1920, 30, 6000),
 ];
 const START: usize = 5; // 1100 kbps, 720p Auto or 1080p recovery
+const FAST_DIRECT_START: usize = 7; // 2050 kbps, 1440 px, 24 fps
 const RECOVERY_EDGE: u32 = 1920;
 const NARROW: usize = 3; // 500 kbps
 const IDLE: Duration = Duration::from_secs(2);
@@ -796,12 +797,11 @@ impl RelayRate {
             return RelayBudget::default();
         };
         let emergency = std::mem::take(&mut self.emergency);
+        let start_tier = if direct && ms < 60 { FAST_DIRECT_START } else { START };
         if !self.active(now) {
             // A focus snapshot can precede the first budget poll on the selected path.
             self.reset_path();
-            // Propagation delay does not measure relay throughput. Start at
-            // a modest bitrate and wait for actual delivery or queue data.
-            self.tier = START;
+            self.tier = start_tier;
         }
         let dt = self
             .last_poll
@@ -1190,7 +1190,8 @@ impl RelayRate {
             && self
                 .last_keyframe
                 .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(1));
-        if direct && !self.direct_limited {
+        let entering_direct_limit = direct && !self.direct_limited;
+        if entering_direct_limit {
             if !severe && !lost && !(pressure && sustained) {
                 return RelayBudget::default();
             }
@@ -1199,7 +1200,7 @@ impl RelayRate {
                 .iter()
                 .rposition(|t| self.estimate >= t.0)
                 .unwrap_or_default()
-                .max(START);
+                .max(start_tier);
         }
         // The writer must replace a broken reference chain even if it was
         // only the ACKs that paused. With recent, clean forward timing, try
@@ -1287,6 +1288,9 @@ impl RelayRate {
                 self.video_detail = false;
                 self.change(now, 0);
             }
+        } else if entering_direct_limit {
+            // The first cap already responds to this pressure. Don't cut twice.
+            self.change(now, self.tier);
         } else if (lost && changed_ago >= Duration::from_millis(400)) || pressure {
             let steps = if queued {
                 2
@@ -1530,13 +1534,9 @@ impl RelayRate {
         let shape_kbps = (TIERS[self.tier].3 / self.windows.len().max(1) as u32).max(TIERS[0].3);
         let tier = TIERS.iter().rposition(|t| t.3 <= shape_kbps).unwrap();
         let max_long_edge = self.probe_edge.unwrap_or(u32::MAX).min(self.edge(tier));
-        let max_fps = if direct && self.prefer_detail && self.windows.len() == 1 {
-            match TIERS[tier].3 {
-                175..=300 => 6,
-                500 => 11,
-                _ => TIERS[tier].2,
-            }
-        } else if !direct && max_long_edge == RECOVERY_EDGE {
+        let max_fps = if direct {
+            TIERS[tier].2.max(20)
+        } else if max_long_edge == RECOVERY_EDGE {
             // Leave enough bits per frame for text. Hosts which know the
             // actual pixel count can pace more precisely under these caps.
             match TIERS[tier].3 {
@@ -1607,6 +1607,44 @@ mod tests {
     }
 
     #[test]
+    fn fast_direct_starts_at_1440_and_restarts_only_after_idle() {
+        let mut rate = RelayRate::default();
+        let now = Instant::now();
+        let start = RelayBudget {
+            max_long_edge: 1440,
+            max_fps: 24,
+            max_bitrate_kbps: 2050,
+            cc: false,
+        };
+        assert_eq!(rate.poll_direct(now, 59), RelayBudget::default());
+        rate.congestion();
+        assert_eq!(rate.poll_direct(now, 59), start);
+        rate.congestion();
+        assert!(rate.poll_direct(now + Duration::from_millis(500), 59).max_bitrate_kbps < 2050);
+        rate.emergency();
+        assert_eq!(rate.poll_direct(now + Duration::from_secs(1), 20).max_bitrate_kbps, 100);
+        let restart = now + Duration::from_secs(1) + IDLE;
+        assert_eq!(rate.poll_direct(restart, 20), RelayBudget::default());
+        rate.congestion();
+        assert_eq!(rate.poll_direct(restart, 60).max_bitrate_kbps, 1100);
+        assert_eq!(rate.poll(restart + IDLE, Some(20)).max_bitrate_kbps, 1100);
+    }
+
+    #[test]
+    fn direct_pressure_cuts_size_and_bitrate_but_keeps_twenty_fps() {
+        for mode in [0, 1, 5] {
+            let mut rate = RelayRate::default();
+            rate.select_quality(mode);
+            let now = Instant::now();
+            rate.poll_direct(now, 30);
+            rate.submitted(now, 1, 1000, false);
+            rate.emergency();
+            let b = rate.poll_direct(now, 30);
+            assert_eq!((b.max_long_edge, b.max_fps, b.max_bitrate_kbps), (480, 20, 100));
+        }
+    }
+
+    #[test]
     fn original_direct_replaces_cold_idr_once_without_repeated_resizes() {
         let mut rate = RelayRate {
             prefer_detail: true,
@@ -1620,7 +1658,7 @@ mod tests {
         let b = rate.poll_direct(now + Duration::from_millis(550), 70);
         assert_eq!(
             (b.max_long_edge, b.max_fps, b.max_bitrate_kbps),
-            (960, 6, 300)
+            (960, 20, 300)
         );
         assert_eq!(rate.edge(1), rate.edge(2));
         assert_eq!(rate.edge(2), rate.edge(3));

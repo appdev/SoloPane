@@ -61,7 +61,8 @@ final class DockProxyManager {
         }
 
         ipcServer.onControlMessage = { [weak self] appKey, msg in
-            Task { @MainActor [weak self] in
+            // Preserve socket order for beforePasteShortcut, keyDown and keyUp.
+            DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 switch msg.kind {
                 case .reopenRequested:
@@ -561,6 +562,7 @@ final class DockProxyRunner: NSObject, NSApplicationDelegate {
     private var showDebugHUD = false
     private var isAudioMuted = false
     private var currentQualityMode: StreamQualityMode = .auto
+    private var currentMouseMode: SingleWindowMouseMode = .full
     private var remoteHostOS: String = ""
     private var currentHostScreenPower = HostScreenPowerSnapshot()
     private var currentHostLockState = HostLockStateSnapshot()
@@ -819,6 +821,12 @@ final class DockProxyRunner: NSObject, NSApplicationDelegate {
                     ctrl.setQualityMode(mode)
                 }
             }
+            if let rawMouse = msg.mouseMode, let mode = SingleWindowMouseMode(rawValue: rawMouse) {
+                currentMouseMode = mode
+                for ctrl in proxyWindows.values {
+                    ctrl.setMouseMode(mode)
+                }
+            }
             if let wan = msg.thirdBoolValue {
                 fastVideoRouter.setWanJitterMode(wan)
             }
@@ -886,6 +894,14 @@ final class DockProxyRunner: NSObject, NSApplicationDelegate {
                 currentQualityMode = mode
                 for ctrl in proxyWindows.values {
                     ctrl.setQualityMode(mode)
+                }
+            }
+
+        case .setMouseMode:
+            if let raw = msg.mouseMode ?? msg.uint32Value, let mode = SingleWindowMouseMode(rawValue: raw) {
+                currentMouseMode = mode
+                for ctrl in proxyWindows.values {
+                    ctrl.setMouseMode(mode)
                 }
             }
 
@@ -1131,6 +1147,7 @@ final class DockProxyRunner: NSObject, NSApplicationDelegate {
         controller.setDebugHUDVisible(showDebugHUD)
         controller.setAudioMuted(isAudioMuted)
         controller.setQualityMode(currentQualityMode)
+        controller.setMouseMode(currentMouseMode)
         controller.setRemoteHostOS(remoteHostOS)
         controller.setHostScreenPower(currentHostScreenPower)
         controller.setHostLockState(currentHostLockState)
@@ -1152,6 +1169,13 @@ final class DockProxyRunner: NSObject, NSApplicationDelegate {
         }
         controller.onSelectQualityMode = { [weak self] mode in
             self?.ipcClient.sendControl(ProxyToParentControl(kind: .setQualityMode, qualityMode: mode.rawValue))
+        }
+        controller.onSelectMouseMode = { [weak self] mode in
+            self?.currentMouseMode = mode
+            for ctrl in self?.proxyWindows.values ?? [:].values {
+                ctrl.setMouseMode(mode)
+            }
+            self?.ipcClient.sendControl(ProxyToParentControl(kind: .setMouseMode, mouseMode: mode.rawValue))
         }
         controller.onRequestHostUnlock = { [weak self] in
             self?.ipcClient.sendControl(ProxyToParentControl(kind: .requestHostUnlock))

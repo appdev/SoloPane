@@ -68,6 +68,7 @@ struct SessionState {
     link_mode: String,
     rtt_ms: u32,
     quality_mode: u32,
+    single_window_mouse_mode: u32,
     audio_enabled: bool,
     mute_host: bool,
     apps: Vec<RemoteAppSummary>,
@@ -103,6 +104,7 @@ impl RemotePeerSession {
             link_mode: "lan".to_string(),
             rtt_ms: 0,
             quality_mode: ClientStreamQualityConfig::preset(initial_quality_mode).mode,
+            single_window_mouse_mode: 0,
             audio_enabled: true,
             mute_host: false,
             apps: Vec::new(),
@@ -153,6 +155,9 @@ impl RemotePeerSession {
                             .ui_tx
                             .try_send(SessionUiEvent::StatusChanged("Connected".to_string()));
                         Self::send_quality(&sess_worker.bridge, sess_worker.quality_mode(), false);
+                        let _ = sess_worker
+                            .bridge
+                            .send_mouse_interaction_mode(sess_worker.single_window_mouse_mode());
                         let _ = sess_worker.bridge.request_app_list(true);
                     }
                     Err(err) => {
@@ -230,6 +235,23 @@ impl RemotePeerSession {
 
     pub fn quality_mode(&self) -> u32 {
         self.state.lock().map(|g| g.quality_mode).unwrap_or(0)
+    }
+
+    pub fn single_window_mouse_mode(&self) -> u32 {
+        self.state
+            .lock()
+            .map(|g| g.single_window_mouse_mode)
+            .unwrap_or(0)
+    }
+
+    pub fn set_single_window_mouse_mode(&self, mode: u32) {
+        let normalized = if mode == 1 { 1 } else { 0 };
+        if let Ok(mut st) = self.state.lock() {
+            st.single_window_mouse_mode = normalized;
+        }
+        if self.connected.load(Ordering::Relaxed) {
+            let _ = self.bridge.send_mouse_interaction_mode(normalized);
+        }
     }
 
     fn send_quality(bridge: &CoreBridge, mode: u32, hevc_unsupported: bool) {

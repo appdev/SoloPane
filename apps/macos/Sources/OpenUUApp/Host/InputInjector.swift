@@ -20,6 +20,7 @@ final class InputInjector: @unchecked Sendable {
     private let injectQueue = DispatchQueue(label: "ren.onekb.openuu.input", qos: .userInteractive)
     private let privateEventSource = CGEventSource(stateID: .privateState)
     private var activeInjectedModifiers: CGEventFlags = []
+    private var shortcutDownAt: [CGKeyCode: TimeInterval] = [:]
     private var activeModifiersUsedHIDTap: Bool = false
     private var activeModifiersPID: pid_t = 0
     private var savedHostCursorPosition: CGPoint?
@@ -31,15 +32,39 @@ final class InputInjector: @unchecked Sendable {
     private var dragPasteboardBaselineCount: Int = 0
     private var dragOutEmittedForCurrentDrag: Bool = false
     private var suppressedCmdWKeyUpWindowID: CGWindowID = 0
+    private var suppressedClipboardKeyUps: [CGKeyCode: CGWindowID] = [:]
     private var lastHoverTime: CFAbsoluteTime = 0
     private var lastCursorKind: String = ""
-    private let clipboardCommitLock = NSLock()
-    private let pendingClipboardGroup = DispatchGroup()
+    private let clipboardCondition = NSCondition()
+    private var lastClipboardCommittedAt: TimeInterval = 0
     private var pendingClipboardCount: Int = 0
     private let orderedInputQueue = DispatchQueue(label: "ren.onekb.openuu.ordered-input", qos: .userInteractive)
     private var dragCheck: DispatchWorkItem?
-    var silentMode: Bool = true
+    var silentMode: Bool = false
+    private var remoteMouseModeOverride: UInt32? = nil
     var hoverCursorSync: Bool = true
+
+    private var effectiveSilentMode: Bool {
+        if let overrideMode = remoteMouseModeOverride {
+            return overrideMode == 1
+        }
+        return silentMode
+    }
+
+    func setRemoteMouseModeOverride(_ mode: UInt32?) {
+        injectQueue.async { [weak self] in
+            guard let self else { return }
+            self.remoteMouseModeOverride = mode
+            if mode == 1 || mode == nil {
+                if self.effectiveSilentMode && !self.isRemoteMouseButtonDown {
+                    self.scheduleHostCursorRestore(delayMs: 25)
+                }
+            } else {
+                self.pendingCursorRestore?.cancel()
+                self.pendingCursorRestore = nil
+            }
+        }
+    }
     var onDebugLog: ((String) -> Void)?
     var onCursorKindChanged: ((String) -> Void)?
     var onWindowResized: ((UInt32) -> Void)?
@@ -49,48 +74,36 @@ final class InputInjector: @unchecked Sendable {
     var onDragOutFilesDetected: (([URL]) -> Void)?
     var onUserInputActivity: (() -> Void)?
 
-    private let clipboardFileCondition = NSCondition()
     private var inFlightClipboardBlobIDs: Set<String> = []
 
     /// Called synchronously on the control-event thread when a clipboard file transfer (`window_id == 0`) begins.
     func noteClipboardFileTransferStarted(blobID: String) {
         let key = blobID.isEmpty ? "__anon__" : blobID
-        clipboardFileCondition.lock()
+        clipboardCondition.lock()
         inFlightClipboardBlobIDs.insert(key)
-        clipboardFileCondition.unlock()
+        clipboardCondition.unlock()
     }
 
     /// Called after the received clipboard file has been applied to `NSPasteboard.general` (or failed/cancelled).
     func noteClipboardFileTransferFinished(blobID: String?) {
-        clipboardFileCondition.lock()
+        clipboardCondition.lock()
         if let blobID, !blobID.isEmpty {
             inFlightClipboardBlobIDs.remove(blobID)
         } else {
             inFlightClipboardBlobIDs.removeAll()
         }
         if inFlightClipboardBlobIDs.isEmpty {
-            clipboardFileCondition.broadcast()
+            lastClipboardCommittedAt = ProcessInfo.processInfo.systemUptime
+            clipboardCondition.broadcast()
         }
-        clipboardFileCondition.unlock()
+        clipboardCondition.unlock()
     }
 
     func clearInFlightClipboardFileTransfers() {
-        clipboardFileCondition.lock()
+        clipboardCondition.lock()
         inFlightClipboardBlobIDs.removeAll()
-        clipboardFileCondition.broadcast()
-        clipboardFileCondition.unlock()
-    }
-
-    private func waitForInFlightClipboardFilesIfNeeded(timeout: TimeInterval) {
-        clipboardFileCondition.lock()
-        defer { clipboardFileCondition.unlock() }
-        guard !inFlightClipboardBlobIDs.isEmpty else { return }
-        let deadline = Date().addingTimeInterval(timeout)
-        while !inFlightClipboardBlobIDs.isEmpty {
-            if !clipboardFileCondition.wait(until: deadline) {
-                break
-            }
-        }
+        clipboardCondition.broadcast()
+        clipboardCondition.unlock()
     }
 
     static func hasAccessibilityPermission(prompt: Bool = false) -> Bool {
@@ -214,7 +227,7 @@ final class InputInjector: @unchecked Sendable {
     }
 
     private func scheduleHostCursorRestore(delayMs: Int = 25, forceEvenIfPopoverOpen: Bool = false) {
-        guard silentMode || activeVirtualDisplayBounds() != nil else {
+        guard effectiveSilentMode || activeVirtualDisplayBounds() != nil else {
             savedHostCursorPosition = nil
             return
         }
@@ -261,26 +274,30 @@ final class InputInjector: @unchecked Sendable {
     /// Registers an incoming `clipboard_sync` write before its main-actor task runs so any immediately
     /// following paste shortcut (`⌘V`) on `orderedInputQueue` waits deterministically for `NSPasteboard` commit.
     func beginPendingClipboardCommit() -> ClipboardCommitToken {
-        clipboardCommitLock.lock()
+        clipboardCondition.lock()
         pendingClipboardCount += 1
-        pendingClipboardGroup.enter()
-        clipboardCommitLock.unlock()
+        clipboardCondition.unlock()
         return ClipboardCommitToken { [weak self] in
             guard let self else { return }
-            self.clipboardCommitLock.lock()
-            self.pendingClipboardCount = max(0, self.pendingClipboardCount - 1)
-            self.pendingClipboardGroup.leave()
-            self.clipboardCommitLock.unlock()
+            self.clipboardCondition.lock()
+            self.pendingClipboardCount -= 1
+            self.lastClipboardCommittedAt = ProcessInfo.processInfo.systemUptime
+            self.clipboardCondition.broadcast()
+            self.clipboardCondition.unlock()
         }
     }
 
-    private func waitForPaste() {
-        let deadline = DispatchTime.now() + .milliseconds(250)
-        waitForInFlightClipboardFilesIfNeeded(timeout: 0.25)
-        clipboardCommitLock.lock()
-        let pending = pendingClipboardCount > 0
-        clipboardCommitLock.unlock()
-        if pending { _ = pendingClipboardGroup.wait(timeout: deadline) }
+    func waitForPaste() {
+        let deadline = Date().addingTimeInterval(1)
+        clipboardCondition.lock()
+        while pendingClipboardCount > 0 || !inFlightClipboardBlobIDs.isEmpty {
+            if !clipboardCondition.wait(until: deadline) { break }
+        }
+        let committedAt = lastClipboardCommittedAt
+        clipboardCondition.unlock()
+        // Allow pboard to publish the new generation before the foreground app reads it.
+        let remaining = committedAt + 0.008 - ProcessInfo.processInfo.systemUptime
+        if remaining > 0 { usleep(useconds_t(ceil(remaining * 1_000_000))) }
     }
 
     func handleControlEvent(_ msg: ControlEventMessage) {
@@ -294,7 +311,7 @@ final class InputInjector: @unchecked Sendable {
             guard let self else { return }
             if msg.type == "key", msg.is_down ?? true {
                 let flags = self.cgFlags(from: msg.modifiers ?? 0)
-                if flags.contains(.maskCommand),
+                if !flags.intersection([.maskCommand, .maskControl]).isEmpty,
                    Self.normalizedInjectedKeyCode(CGKeyCode(msg.key_code ?? 0), flags: flags) == 9 {
                     self.waitForPaste()
                 }
@@ -325,22 +342,12 @@ final class InputInjector: @unchecked Sendable {
                 usleep(20_000)
             }
 
-            if let down = CGEvent(keyboardEventSource: self.privateEventSource, virtualKey: 9 /* V */, keyDown: true),
-               let up = CGEvent(keyboardEventSource: self.privateEventSource, virtualKey: 9 /* V */, keyDown: false) {
-                let useHID = !self.silentMode
-                self.transitionInjectedModifiers(to: .maskCommand, useHIDTap: useHID, pid: resolved.pid)
-                Self.applyModifierFlags(.maskCommand, to: down)
-                Self.applyModifierFlags(.maskCommand, to: up)
-                if !useHID {
-                    down.postToPid(resolved.pid)
-                    usleep(12_000)
-                    up.postToPid(resolved.pid)
-                } else {
-                    down.post(tap: .cghidEventTap)
-                    usleep(12_000)
-                    up.post(tap: .cghidEventTap)
-                }
-                self.releaseAllInjectedModifiers()
+            guard self.confirmClipboardTarget(pid: resolved.pid, windowID: windowID) else { return }
+            for isDown in [true, false] {
+                self.postInjectedKeyEvent(
+                    keyCode: 9, isDown: isDown, isRepeat: false, flags: .maskCommand,
+                    useHIDTap: true, pid: resolved.pid
+                )
             }
             let names = fileURLs.map(\.lastPathComponent).joined(separator: ", ")
             self.onDebugLog?(L10n.f("log.input_pasted_files", names))
@@ -463,7 +470,9 @@ final class InputInjector: @unchecked Sendable {
                 ev.location = point
                 ev.post(tap: .cghidEventTap)
             }
-            scheduleHostCursorRestore(delayMs: 20)
+            if effectiveSilentMode {
+                scheduleHostCursorRestore(delayMs: 20)
+            }
 
         case "key":
             let rawModifiers = msg.modifiers ?? 0
@@ -550,11 +559,12 @@ final class InputInjector: @unchecked Sendable {
             // ignored when delivered via `postToPid` to an inactive app. Route Command shortcuts through
             // foreground activation + `.cghidEventTap` just like `⌘W` so copy/paste/undo always fire.
             let isCommandShortcut = flags.contains(.maskCommand)
+            let isClipboardShortcut = (isCommandShortcut || flags.contains(.maskControl)) && [7, 8, 9].contains(keyCode)
             let requiresHIDTap =
                 isSystemGlobalShortcut ||
-                isCommandShortcut ||
+                isCommandShortcut || isClipboardShortcut ||
                 (keyCode == 53 && (isRemoteMouseButtonDown || targetAppHasOpenFloatingPopover()))
-            let useHIDTap = !silentMode || requiresHIDTap
+            let useHIDTap = !effectiveSilentMode || requiresHIDTap
             if !useHIDTap {
                 if isDown && !isRepeat {
                     ensureWindowFocusedInsideApp(
@@ -567,7 +577,19 @@ final class InputInjector: @unchecked Sendable {
             } else if isDown && !isRepeat && !isRemoteMouseButtonDown && !isSystemGlobalShortcut {
                 let changed = bringTargetWindowToFront(windowID: effectiveWinID, rawFrame: resolved.frame, windowLayer: resolved.layer, clickPoint: nil)
                 if changed {
-                    usleep(35_000)
+                    usleep(isClipboardShortcut ? 50_000 : 35_000)
+                }
+            }
+            if suppressedClipboardKeyUps[keyCode] == effectiveWinID {
+                if isRepeat && isDown { return }
+                suppressedClipboardKeyUps.removeValue(forKey: keyCode)
+                if !isDown { return }
+            }
+            if isDown && isClipboardShortcut {
+                guard confirmClipboardTarget(pid: resolved.pid, windowID: effectiveWinID, isRepeat: isRepeat) else {
+                    // A rejected repeat must not swallow the release of an accepted initial press.
+                    if !isRepeat { suppressedClipboardKeyUps[keyCode] = effectiveWinID }
+                    return
                 }
             }
             postInjectedKeyEvent(
@@ -955,6 +977,29 @@ final class InputInjector: @unchecked Sendable {
         return nil
     }
 
+    private func confirmClipboardTarget(pid: pid_t, windowID: CGWindowID, isRepeat: Bool = false) -> Bool {
+        // XPC panels and accessory apps can own keyboard focus without becoming active.
+        guard let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy == .regular else { return true }
+        if isRepeat { return app.isActive }
+        let ready = Self.waitForClipboardActivation(
+            isActive: { app.isActive },
+            retry: { AXWindowLookup.activateProcess(pid, windowID: windowID) }
+        )
+        if !ready {
+            OpenUULogger.shared.warn("INPUT", "clipboard shortcut skipped after activation timeout win=\(windowID) pid=\(pid)")
+        }
+        return ready
+    }
+
+    static func waitForClipboardActivation(isActive: () -> Bool, retry: () -> Void) -> Bool {
+        for attempt in 0..<6 {
+            if isActive() { return true }
+            if attempt == 3 { retry() }
+            usleep(15_000)
+        }
+        return isActive()
+    }
+
     /// Brings the target app and specific captured window (`windowID`) to the front using Accessibility API.
     /// Returns `true` if WindowServer focus / Z-order was changed (so caller can wait briefly before clicking).
     @discardableResult
@@ -1217,11 +1262,12 @@ final class InputInjector: @unchecked Sendable {
             lastHoverTime = now
 
             let hasOpenPopover = (windowLayer > 0) || targetAppHasOpenFloatingPopover()
-            // When no floating popover is open, respect silentMode / Virtual Display cursor isolation so normal
-            // mouse movements over the main window never pull the host user's physical cursor away.
-            // As soon as a floating popover (like WeChat's emoji panel) IS open, we MUST warp & post `.mouseMoved`
-            // so AppKit's `NSTrackingArea` delivers `mouseEntered`/`mouseMoved` to each sticker cell!
-            guard hasOpenPopover || (hoverCursorSync && !silentMode && activeVirtualDisplayBounds() == nil) else {
+            let isFullInteractive = !effectiveSilentMode
+            // In Silent mode, only inject hover while a floating popover (like WeChat's emoji panel) is open
+            // so normal mouse movements never pull the Host user's physical cursor away.
+            // In Full interactive mode, mirror full-desktop live hover (including on Virtual Display — cursor
+            // restores cleanly back to the main display when the remote pointer exits via type == 4).
+            guard hasOpenPopover || (isFullInteractive && (hoverCursorSync || remoteMouseModeOverride == 0)) else {
                 return
             }
 
@@ -1230,7 +1276,7 @@ final class InputInjector: @unchecked Sendable {
                 let appAX = AXUIElementCreateApplication(targetPID)
                 AXUIElementSetAttributeValue(appAX, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
                 NSRunningApplication(processIdentifier: targetPID)?.activate()
-            } else if !isTargetActive {
+            } else if !isTargetActive && !isFullInteractive {
                 return
             }
 
@@ -1243,16 +1289,23 @@ final class InputInjector: @unchecked Sendable {
                 relY: relY,
                 allowRelocate: false
             )
-            if hasOpenPopover {
+            // When target app is inactive in Full interactive mode on a shared physical display,
+            // only inject hover if the point is not occluded by an unrelated foreground window.
+            if !isTargetActive && !hasOpenPopover && !isPointOnVirtualDisplay(prepared.point) {
+                if let top = topmostWindowAtPoint(prepared.point), top.pid != targetPID {
+                    return
+                }
+            }
+            if hasOpenPopover || isPointOnVirtualDisplay(prepared.point) {
                 captureHostCursorBeforeWarp()
             }
             CGWarpMouseCursorPosition(prepared.point)
             CGAssociateMouseAndMouseCursorPosition(1)
-            if let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: prepared.point, mouseButton: .left) {
+            if let move = CGEvent(mouseEventSource: privateEventSource, mouseType: .mouseMoved, mouseCursorPosition: prepared.point, mouseButton: .left) {
                 move.post(tap: .cghidEventTap)
             }
             inspectAndEmitCursorShape()
-            if hasOpenPopover {
+            if hasOpenPopover && effectiveSilentMode {
                 scheduleHostCursorRestore(delayMs: 350, forceEvenIfPopoverOpen: false)
             }
             return
@@ -1416,9 +1469,12 @@ final class InputInjector: @unchecked Sendable {
             if cgButton == .left {
                 onWindowLeftClickReleased?(windowID, relX, relY, prepared.contentFrame.size)
             }
-            // Wait 180ms AFTER mouseUp so the target app finishes click/double-click dispatch and spawning any
-            // child window or popover before checking `targetAppHasOpenFloatingPopover()` and restoring the cursor.
-            scheduleHostCursorRestore(delayMs: 180)
+            // Only restore host physical cursor after mouseUp in Silent mode.
+            // In Full interactive mode, keep the cursor in place for seamless follow-up hover/drag
+            // (and restore on Virtual Display only when the pointer exits the proxy window via type == 4).
+            if effectiveSilentMode {
+                scheduleHostCursorRestore(delayMs: 180)
+            }
         }
     }
 
@@ -1591,8 +1647,15 @@ final class InputInjector: @unchecked Sendable {
             return
         }
 
+        let isShortcut = !cleanFlags.intersection([.maskCommand, .maskControl]).isEmpty
         if isDown {
+            let newModifiers = cleanFlags.subtracting(activeInjectedModifiers)
             transitionInjectedModifiers(to: cleanFlags, useHIDTap: useHIDTap, pid: pid)
+            if isShortcut && !newModifiers.isEmpty { usleep(3_000) }
+        } else if let postedAt = shortcutDownAt.removeValue(forKey: keyCode) {
+            // Activation or clipboard catch-up can queue both edges in the same run-loop turn.
+            let remaining = postedAt + 0.016 - ProcessInfo.processInfo.systemUptime
+            if remaining > 0 { usleep(useconds_t(ceil(remaining * 1_000_000))) }
         }
 
         if let ev = CGEvent(keyboardEventSource: privateEventSource, virtualKey: keyCode, keyDown: isDown) {
@@ -1604,6 +1667,9 @@ final class InputInjector: @unchecked Sendable {
                 ev.post(tap: .cghidEventTap)
             } else if pid != 0 {
                 ev.postToPid(pid)
+            }
+            if isDown && isShortcut {
+                shortcutDownAt[keyCode] = ProcessInfo.processInfo.systemUptime
             }
         }
 
@@ -1630,7 +1696,7 @@ final class InputInjector: @unchecked Sendable {
                 Self.applyModifierFlags([], to: up)
                 down.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
                 up.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
-                if silentMode {
+                if effectiveSilentMode {
                     down.postToPid(targetPID)
                     up.postToPid(targetPID)
                 } else {

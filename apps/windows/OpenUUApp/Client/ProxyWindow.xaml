@@ -154,6 +154,14 @@
                 </Button>
 
                 <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="MouseModeBtn"
+                            Click="MouseModeBtn_Click"
+                            Padding="7,3"
+                            Margin="0,0,4,0"
+                            FontSize="11"
+                            Foreground="#60A5FA"
+                            Style="{StaticResource DarkCapsuleButtonStyle}" />
+
                     <Button x:Name="DisplayBtn"
                             Click="DisplayBtn_Click"
                             Padding="7,3"

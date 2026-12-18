@@ -769,38 +769,42 @@ impl MainWindow {
         };
 
         // Helper: GNOME ActionRow-style preference row
-        let make_row = |title: &str, subtitle: Option<&str>, trailing: &gtk4::Widget| -> gtk4::ListBoxRow {
-            let row = gtk4::ListBoxRow::new();
-            row.set_activatable(false);
-            let h = gtk4::Box::new(gtk4::Orientation::Horizontal, 16);
-            h.set_margin_top(11);
-            h.set_margin_bottom(11);
-            h.set_margin_start(16);
-            h.set_margin_end(16);
-            let text_box = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
-            text_box.set_hexpand(true);
-            text_box.set_valign(gtk4::Align::Center);
-            let lbl = gtk4::Label::new(Some(title));
-            lbl.set_xalign(0.0);
-            lbl.set_wrap(true);
-            text_box.append(&lbl);
-            if let Some(sub) = subtitle {
-                let sub_lbl = gtk4::Label::new(Some(sub));
-                sub_lbl.set_xalign(0.0);
-                sub_lbl.set_wrap(true);
-                sub_lbl.add_css_class("dim-label");
-                sub_lbl.add_css_class("caption");
-                text_box.append(&sub_lbl);
-            }
-            trailing.set_valign(gtk4::Align::Center);
-            h.append(&text_box);
-            h.append(trailing);
-            row.set_child(Some(&h));
-            row
-        };
+        let make_row =
+            |title: &str, subtitle: Option<&str>, trailing: &gtk4::Widget| -> gtk4::ListBoxRow {
+                let row = gtk4::ListBoxRow::new();
+                row.set_activatable(false);
+                let h = gtk4::Box::new(gtk4::Orientation::Horizontal, 16);
+                h.set_margin_top(11);
+                h.set_margin_bottom(11);
+                h.set_margin_start(16);
+                h.set_margin_end(16);
+                let text_box = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+                text_box.set_hexpand(true);
+                text_box.set_valign(gtk4::Align::Center);
+                let lbl = gtk4::Label::new(Some(title));
+                lbl.set_xalign(0.0);
+                lbl.set_wrap(true);
+                text_box.append(&lbl);
+                if let Some(sub) = subtitle {
+                    let sub_lbl = gtk4::Label::new(Some(sub));
+                    sub_lbl.set_xalign(0.0);
+                    sub_lbl.set_wrap(true);
+                    sub_lbl.add_css_class("dim-label");
+                    sub_lbl.add_css_class("caption");
+                    text_box.append(&sub_lbl);
+                }
+                trailing.set_valign(gtk4::Align::Center);
+                h.append(&text_box);
+                h.append(trailing);
+                row.set_child(Some(&h));
+                row
+            };
 
         // Helper: Native GNOME Switch row
-        let make_switch_row = |title: &str, subtitle: Option<&str>, active: bool| -> (gtk4::ListBoxRow, gtk4::Switch) {
+        let make_switch_row = |title: &str,
+                               subtitle: Option<&str>,
+                               active: bool|
+         -> (gtk4::ListBoxRow, gtk4::Switch) {
             let sw = gtk4::Switch::new();
             sw.set_active(active);
             let row = make_row(title, subtitle, sw.upcast_ref());
@@ -808,8 +812,7 @@ impl MainWindow {
         };
 
         // 1. General & Display Group
-        let (general_group, general_list) =
-            make_group(tr("常规与画面", "General & Display"));
+        let (general_group, general_list) = make_group(tr("常规与画面", "General & Display"));
 
         let lang_dd = gtk4::DropDown::from_strings(&["Auto", "简体中文", "English"]);
         let cur_lang_idx = match self.prefs.borrow().language {
@@ -889,8 +892,7 @@ impl MainWindow {
         general_list.append(&dyn_res_row);
 
         // 2. Synergy & Input Group
-        let (synergy_group, synergy_list) =
-            make_group(tr("协同与键鼠", "Sync & Input"));
+        let (synergy_group, synergy_list) = make_group(tr("协同与键鼠", "Sync & Input"));
 
         let kb_mode_dd = gtk4::DropDown::from_strings(&[
             tr("智能本地输入法 (推荐)", "Smart Local IME (Recommended)"),
@@ -932,7 +934,10 @@ impl MainWindow {
 
         let (clip_row, clip_sw) = make_switch_row(
             tr("双向剪贴板同步", "Bidirectional Clipboard Sync"),
-            Some(tr("自动同步文本与截图", "Sync text and screenshots across devices")),
+            Some(tr(
+                "自动同步文本与截图",
+                "Sync text and screenshots across devices",
+            )),
             self.prefs.borrow().clipboard_sync,
         );
         {
@@ -953,12 +958,14 @@ impl MainWindow {
         synergy_list.append(&clip_row);
 
         // 3. Privacy & Lock-Screen Group
-        let (privacy_group, privacy_list) =
-            make_group(tr("隐私与锁屏", "Privacy & Lock Screen"));
+        let (privacy_group, privacy_list) = make_group(tr("隐私与锁屏", "Privacy & Lock Screen"));
 
         let (lock_row, lock_sw) = make_switch_row(
             tr("断开远程连接后自动锁屏", "Auto-Lock on Disconnect"),
-            Some(tr("作为被控端时生效", "Applies when this Linux PC is the host")),
+            Some(tr(
+                "作为被控端时生效",
+                "Applies when this Linux PC is the host",
+            )),
             self.prefs.borrow().lock_screen_on_disconnect,
         );
         {
@@ -982,14 +989,20 @@ impl MainWindow {
         );
 
         let (relock_auto_row, relock_auto_sw) = make_switch_row(
-            tr("自动解锁会话断开后重新锁屏", "Re-Lock After Auto-Unlock Session"),
+            tr(
+                "自动解锁会话断开后重新锁屏",
+                "Re-Lock After Auto-Unlock Session",
+            ),
             None,
             self.prefs.borrow().relock_after_auto_unlock,
         );
 
         let unlock_method_dd = gtk4::DropDown::from_strings(&[
             tr("systemd-logind（推荐）", "systemd-logind (Recommended)"),
-            tr("键盘注入密码（Secret Service）", "Keyboard Injection (Secret Service)"),
+            tr(
+                "键盘注入密码（Secret Service）",
+                "Keyboard Injection (Secret Service)",
+            ),
         ]);
         unlock_method_dd.set_selected(match self.prefs.borrow().auto_unlock_method {
             crate::models::AutoUnlockMethod::Logind => 0,
@@ -1142,7 +1155,10 @@ impl MainWindow {
         relay_entry.set_placeholder_text(Some("https://openuu-relay.1kb.ren"));
 
         let (fallback_row, fallback_sw) = make_switch_row(
-            tr("启用公共 n0 Iroh Relay 兜底", "Public n0 Iroh Relay Fallback"),
+            tr(
+                "启用公共 n0 Iroh Relay 兜底",
+                "Public n0 Iroh Relay Fallback",
+            ),
             None,
             wan_snap.enable_public_fallback,
         );

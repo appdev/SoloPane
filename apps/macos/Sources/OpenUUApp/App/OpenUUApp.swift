@@ -86,6 +86,7 @@ final class AppState: ObservableObject {
         static let dynamicRes = "openuu.host.dynamicResolutionBoost"
         static let targetFPS = "openuu.host.targetFPS"
         static let defaultQuality = "openuu.client.defaultQualityMode"
+        static let singleWindowMouseMode = "openuu.client.singleWindowMouseMode"
         static let debugHUD = "openuu.client.showDebugHUD"
         static let remoteAudioSync = "openuu.host.remoteAudioSync"
         static let muteHostAudio = "openuu.host.muteHostAudio"
@@ -136,7 +137,7 @@ final class AppState: ObservableObject {
     }
     @Published var isHostPasswordRevealed: Bool = false
     @Published var isQuickPasswordRevealed: Bool = false
-    @Published var silentClickMode: Bool = UserDefaults.standard.object(forKey: PrefKey.silentClick) as? Bool ?? true {
+    @Published var silentClickMode: Bool = UserDefaults.standard.object(forKey: PrefKey.silentClick) as? Bool ?? false {
         didSet {
             inputInjector.silentMode = silentClickMode
             UserDefaults.standard.set(silentClickMode, forKey: PrefKey.silentClick)
@@ -182,6 +183,20 @@ final class AppState: ObservableObject {
             UserDefaults.standard.set(Int(defaultQualityMode.rawValue), forKey: PrefKey.defaultQuality)
             for sess in sessions.values {
                 sess.applyStreamQuality(mode: defaultQualityMode)
+            }
+        }
+    }
+    @Published var defaultSingleWindowMouseMode: SingleWindowMouseMode = {
+        if let saved = UserDefaults.standard.object(forKey: PrefKey.singleWindowMouseMode) as? Int,
+           let mode = SingleWindowMouseMode(rawValue: UInt32(max(0, saved))) {
+            return mode
+        }
+        return .full
+    }() {
+        didSet {
+            UserDefaults.standard.set(Int(defaultSingleWindowMouseMode.rawValue), forKey: PrefKey.singleWindowMouseMode)
+            for sess in sessions.values where sess.singleWindowMouseMode != defaultSingleWindowMouseMode {
+                sess.applySingleWindowMouseMode(defaultSingleWindowMouseMode, notifyOwner: false)
             }
         }
     }
@@ -963,6 +978,7 @@ final class AppState: ObservableObject {
                         self.clientRequestedMuteHost = nil
                         self.hostLink = nil
                         self.notificationMonitor.stop()
+                        self.inputInjector.setRemoteMouseModeOverride(nil)
                         self.inputInjector.clearInFlightClipboardFileTransfers()
                         self.notifyClipboardPeerDisconnected(bridge: self.hostBridge)
                         self.reconcileClipboardSyncState()
@@ -1173,6 +1189,9 @@ final class AppState: ObservableObject {
                     self.clientRequestedMuteHost = muteHost
                     self.syncHostAudioPreferences()
                 }
+            case "mouse_interaction_mode":
+                let mode = evt.mouse_mode ?? 0
+                self.inputInjector.setRemoteMouseModeOverride(mode)
             case "host_screen_power_req":
                 let wantOff = evt.screen_off ?? false
                 Task { @MainActor in
@@ -1720,6 +1739,13 @@ final class AppState: ObservableObject {
         )
         sess.showDebugHUD = showDebugHUD
         sess.qualityMode = defaultQualityMode
+        sess.singleWindowMouseMode = defaultSingleWindowMouseMode
+        sess.onSingleWindowMouseModeChanged = { [weak self] mode in
+            guard let self else { return }
+            if self.defaultSingleWindowMouseMode != mode {
+                self.defaultSingleWindowMouseMode = mode
+            }
+        }
         sess.onStateMutated = { [weak self] in
             guard let self else { return }
             self.reconcileClipboardSyncState()
@@ -2285,6 +2311,7 @@ final class AppState: ObservableObject {
         captureManager.setLink(.lan, rttMs: 0)
         sleepPreventer.releaseAll()
         hostBridge.stopHost()
+        inputInjector.setRemoteMouseModeOverride(nil)
         inputInjector.setMobileViewportTarget(onlyMobileWindow: false, targetWindowID: 0)
         inputInjector.setVirtualDisplayID(0)
         virtualDisplayManager.destroyVirtualDisplay()

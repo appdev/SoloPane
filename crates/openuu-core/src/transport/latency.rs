@@ -154,6 +154,10 @@ struct WindowSmoothness {
     stalls_100ms: u64,
     stalls_250ms: u64,
     keyframes: u64,
+    nacks: u64,
+    rtx: u64,
+    reported_packets: u64,
+    estimated_lost: f64,
 }
 
 impl WindowSmoothness {
@@ -166,6 +170,10 @@ impl WindowSmoothness {
             stalls_100ms: 0,
             stalls_250ms: 0,
             keyframes: 0,
+            nacks: 0,
+            rtx: 0,
+            reported_packets: 0,
+            estimated_lost: 0.0,
         }
     }
 
@@ -197,6 +205,9 @@ impl WindowSmoothness {
                 stalls_100ms: self.stalls_100ms,
                 stalls_250ms: self.stalls_250ms,
                 keyframes: self.keyframes,
+                nacks: self.nacks,
+                rtx: self.rtx,
+                loss_pct: 100.0 * self.estimated_lost / self.reported_packets.max(1) as f64,
             };
             self.started_at = now;
             self.gaps_ms.clear();
@@ -204,13 +215,17 @@ impl WindowSmoothness {
             self.stalls_100ms = 0;
             self.stalls_250ms = 0;
             self.keyframes = 0;
+            self.nacks = 0;
+            self.rtx = 0;
+            self.reported_packets = 0;
+            self.estimated_lost = 0.0;
             return Some(summary);
         }
         None
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct SmoothnessSummary {
     pub frames: u64,
     pub gap_p50_ms: u32,
@@ -218,6 +233,9 @@ pub(crate) struct SmoothnessSummary {
     pub stalls_100ms: u64,
     pub stalls_250ms: u64,
     pub keyframes: u64,
+    pub nacks: u64,
+    pub rtx: u64,
+    pub loss_pct: f64,
 }
 
 /// Shared per-session latency tracker for both Host send path and Client receive path.
@@ -398,6 +416,25 @@ impl LatencyTracker {
         self.record_client_smoothness_at(window_id, is_keyframe, Instant::now());
     }
 
+    pub(crate) fn record_rtp_ingress(
+        &self,
+        window_id: u32,
+        nacks: u64,
+        rtx: u64,
+        packets: u64,
+        loss: Option<f32>,
+    ) {
+        let Ok(mut map) = self.smoothness.lock() else { return };
+        let Some(window) = map.get_mut(&window_id) else { return };
+        window.nacks = window.nacks.saturating_add(nacks);
+        window.rtx = window.rtx.saturating_add(rtx);
+        // RTCP loss is a fraction, not a cumulative counter. Weight by new packets only.
+        if let Some(fraction) = loss {
+            window.reported_packets = window.reported_packets.saturating_add(packets);
+            window.estimated_lost += packets as f64 * f64::from(fraction);
+        }
+    }
+
     pub(crate) fn record_client_smoothness_at(
         &self,
         window_id: u32,
@@ -420,14 +457,17 @@ impl LatencyTracker {
         if let Some(s) = summary {
             info!(
                 target: "openuu::latency",
-                "video smoothness window={} frames={} gap_p50_ms={} gap_p99_ms={} stalls_100ms={} stalls_250ms={} keyframes={}",
+                "video smoothness window={} frames={} gap_p50_ms={} gap_p99_ms={} stalls_100ms={} stalls_250ms={} keyframes={} nacks={} rtx={} loss_pct={:.2}",
                 window_id,
                 s.frames,
                 s.gap_p50_ms,
                 s.gap_p99_ms,
                 s.stalls_100ms,
                 s.stalls_250ms,
-                s.keyframes
+                s.keyframes,
+                s.nacks,
+                s.rtx,
+                s.loss_pct
             );
         }
         summary
@@ -499,6 +539,25 @@ mod tests {
         let (p50, p95) = percentiles(&mut vals);
         assert_eq!(p50, 50.0);
         assert_eq!(p95, 95.0);
+    }
+
+    #[test]
+    fn smoothness_weights_loss_by_packet_delta_and_resets_per_window() {
+        let tracker = LatencyTracker::new();
+        let now = Instant::now();
+        for id in [1, 2] {
+            tracker.record_client_smoothness_at(id, true, now);
+        }
+        tracker.record_rtp_ingress(1, 2, 1, 100, Some(0.25));
+        tracker.record_rtp_ingress(1, 1, 3, 300, Some(0.0));
+        tracker.record_rtp_ingress(1, 0, 0, 100, None);
+        let end = now + SMOOTHNESS_INTERVAL;
+        let s = tracker.record_client_smoothness_at(1, false, end).unwrap();
+        assert_eq!((s.nacks, s.rtx, s.loss_pct), (3, 4, 6.25));
+        for id in [1, 2] {
+            let s = tracker.record_client_smoothness_at(id, false, end + SMOOTHNESS_INTERVAL).unwrap();
+            assert_eq!((s.nacks, s.rtx, s.loss_pct), (0, 0, 0.0));
+        }
     }
 
     #[test]

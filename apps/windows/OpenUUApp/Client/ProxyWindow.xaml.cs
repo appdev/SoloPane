@@ -59,6 +59,7 @@ public partial class ProxyWindow : Window
     private WpfButton? _detachedWinKeysBtn;
     private TextBlock? _detachedTitleText;
     private WpfButton? _detachedDockBtn;
+    private WpfButton? _detachedMouseModeBtn;
     private WpfButton? _detachedDisplayBtn;
     private WpfButton? _detachedQualityBtn;
     private WpfButton? _detachedHostScreenBtn;
@@ -88,6 +89,7 @@ public partial class ProxyWindow : Window
     private double _debugHudDragStartY;
     private bool _isAudioMuted;
     private uint _qualityMode;
+    private uint _mouseMode;
     private string _remoteHostOs = "";
     private HostScreenPowerSnapshot _hostScreenPower = new();
     private HostLockStateSnapshot _hostLockState = new();
@@ -108,6 +110,7 @@ public partial class ProxyWindow : Window
     private double _wheelLineRemainder;
     private long _lastWheelMs;
     private uint? _remoteCopyClipboardSeq;
+    private long _remoteCopyExpiresMs;
     private readonly List<DragOutItemDescriptor> _pendingDragOutItems = new();
     private readonly Dictionary<int, (uint WindowId, uint CgKey, uint Modifiers)> _activeSentKeys = new();
     private System.Windows.Input.Cursor _remoteCursor = System.Windows.Input.Cursors.Arrow;
@@ -163,6 +166,7 @@ public partial class ProxyWindow : Window
     public Action? OnBeforePasteShortcut { get; set; }
     public Action? OnToggleAudioMute { get; set; }
     public Action<uint>? OnSelectQualityMode { get; set; }
+    public Action<uint>? OnSelectMouseMode { get; set; }
     public Action<VideoStreamTelemetry>? OnTelemetry { get; set; }
     public Action<uint, int>? OnDisplayLongEdgeChanged { get; set; }
     public Action<bool>? OnRequestHostScreenOff { get; set; }
@@ -429,6 +433,7 @@ public partial class ProxyWindow : Window
         MuteAudioBtn.ToolTip = _isAudioMuted ? L10n.T("proxy.audio_muted_tip") : L10n.T("proxy.audio_on_tip");
         DockToggleBtn.ToolTip = L10n.T("proxy.dock_bar_above_tip");
         UpdateQualityButtonVisuals();
+        UpdateMouseModeButtonVisuals();
         SyncDetachedBarContent();
         if (!IsFloatingPopover)
             WindowTaskbarInfo.Description = string.IsNullOrWhiteSpace(_lastBadgeText) ? Title : L10n.F("proxy.unread_desc", Title, _lastBadgeText);
@@ -570,6 +575,7 @@ public partial class ProxyWindow : Window
         WinKeysBtn.Visibility = showWinKeys ? Visibility.Visible : Visibility.Collapsed;
         CloseStreamBtn.Content = isDesktop ? L10n.T("proxy.exit_desktop") : L10n.T("proxy.close_stream");
         UpdateDisplayButtonVisuals();
+        UpdateMouseModeButtonVisuals();
 
         double logW = Math.Max(50.0, reportedWidth / 2.0);
         double logH = Math.Max(36.0, reportedHeight / 2.0);
@@ -1123,6 +1129,16 @@ public partial class ProxyWindow : Window
         e.Handled = true;
     }
 
+    private void NoteRemoteCopyIssued()
+    {
+        _remoteCopyClipboardSeq = Win32Interop.GetClipboardSequenceNumber();
+        _remoteCopyExpiresMs = Environment.TickCount64 + 2000;
+    }
+
+    private bool ShouldPushClipboardBeforePaste() =>
+        Environment.TickCount64 >= _remoteCopyExpiresMs ||
+        Win32Interop.GetClipboardSequenceNumber() != _remoteCopyClipboardSeq;
+
     private void OnSurfacePreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
         if (_currentWindowId == 0) return;
@@ -1174,10 +1190,9 @@ public partial class ProxyWindow : Window
                                    (!isMacHost || (mods & KeyCodeMapper.ModCmd) != 0);
 
             if (!e.IsRepeat && isEffectiveCopy)
-                _remoteCopyClipboardSeq = Win32Interop.GetClipboardSequenceNumber();
+                NoteRemoteCopyIssued();
 
-            if (!e.IsRepeat && isEffectivePaste &&
-                Win32Interop.GetClipboardSequenceNumber() != _remoteCopyClipboardSeq)
+            if (!e.IsRepeat && isEffectivePaste && ShouldPushClipboardBeforePaste())
             {
                 OnBeforePasteShortcut?.Invoke();
             }
@@ -1702,6 +1717,16 @@ public partial class ProxyWindow : Window
                 Orientation = System.Windows.Controls.Orientation.Horizontal,
                 VerticalAlignment = VerticalAlignment.Center
             };
+            _detachedMouseModeBtn = new WpfButton
+            {
+                Padding = new Thickness(7, 3, 7, 3),
+                Margin = new Thickness(0, 0, 4, 0),
+                FontSize = 11,
+                Style = (Style)FindResource("DarkCapsuleButtonStyle")
+            };
+            _detachedMouseModeBtn.Click += MouseModeBtn_Click;
+            qualityPanel.Children.Add(_detachedMouseModeBtn);
+
             _detachedDisplayBtn = new WpfButton
             {
                 Padding = new Thickness(7, 3, 7, 3),
@@ -1829,6 +1854,8 @@ public partial class ProxyWindow : Window
             _detachedTitleText.Text = Title;
         if (_detachedDockBtn != null)
             _detachedDockBtn.ToolTip = L10n.T("proxy.dock_bar_inside_tip");
+        if (_detachedMouseModeBtn != null)
+            ApplyMouseModeButtonStyle(_detachedMouseModeBtn, isDesktop);
         if (_detachedDisplayBtn != null)
         {
             _detachedDisplayBtn.Content = $"🖥 {L10n.T("proxy.display_btn")} ▾";
@@ -1909,6 +1936,7 @@ public partial class ProxyWindow : Window
         _detachedWinKeysBtn = null;
         _detachedTitleText = null;
         _detachedDockBtn = null;
+        _detachedMouseModeBtn = null;
         _detachedDisplayBtn = null;
         _detachedQualityBtn = null;
         _detachedHostScreenBtn = null;
@@ -2033,6 +2061,37 @@ public partial class ProxyWindow : Window
         _qualityMode = StreamQualityModes.Normalize(mode);
         UpdateQualityButtonVisuals();
         SyncDetachedBarContent();
+    }
+
+    public void SetMouseMode(uint mode)
+    {
+        _mouseMode = mode == 1 ? 1u : 0u;
+        UpdateMouseModeButtonVisuals();
+        SyncDetachedBarContent();
+    }
+
+    private void ApplyMouseModeButtonStyle(WpfButton btn, bool isDesktop)
+    {
+        btn.Visibility = isDesktop ? Visibility.Collapsed : Visibility.Visible;
+        bool isFull = _mouseMode == 0;
+        btn.Content = isFull ? L10n.T("proxy.mouse_mode_full_short") : L10n.T("proxy.mouse_mode_silent_short");
+        btn.Foreground = isFull
+            ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(96, 165, 250))
+            : new SolidColorBrush(System.Windows.Media.Color.FromRgb(148, 163, 184));
+        btn.ToolTip = isFull ? L10n.T("proxy.mouse_mode_full_tip") : L10n.T("proxy.mouse_mode_silent_tip");
+    }
+
+    private void UpdateMouseModeButtonVisuals()
+    {
+        bool isDesktop = _currentWindowId == MultiWindowCaptureManager.FullDesktopWindowId;
+        ApplyMouseModeButtonStyle(MouseModeBtn, isDesktop);
+    }
+
+    private void MouseModeBtn_Click(object sender, RoutedEventArgs e)
+    {
+        uint next = _mouseMode == 0 ? 1u : 0u;
+        SetMouseMode(next);
+        OnSelectMouseMode?.Invoke(next);
     }
 
     public void SetHostDisplays(IReadOnlyList<RemoteAppWindowBrief> displays, uint selectedWindowId)
@@ -2315,12 +2374,12 @@ public partial class ProxyWindow : Window
         menu.Items.Add(new WpfSeparator());
         AddItem($"Ctrl + C  ({L10n.T("proxy.win_key_copy")})", () =>
         {
-            _remoteCopyClipboardSeq = Win32Interop.GetClipboardSequenceNumber();
+            NoteRemoteCopyIssued();
             SendChord(8 /* C */, KeyCodeMapper.ModCtrl);
         });
         AddItem($"Ctrl + V  ({L10n.T("proxy.win_key_paste")})", () =>
         {
-            if (Win32Interop.GetClipboardSequenceNumber() != _remoteCopyClipboardSeq)
+            if (ShouldPushClipboardBeforePaste())
                 OnBeforePasteShortcut?.Invoke();
             SendChord(9 /* V */, KeyCodeMapper.ModCtrl);
         });

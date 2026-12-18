@@ -279,7 +279,7 @@ pub(crate) enum BackendRecvStream {
     Iroh(iroh::endpoint::RecvStream),
 }
 
-/// Only the native iroh WAN path shares the media feedback controller.
+/// Both native QUIC backends share the WAN media feedback controller.
 /// A WebRTC bridge and a LAN stream retain their own flow control.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) enum VideoPath {
@@ -304,6 +304,50 @@ impl VideoPath {
             Self::Relay(ms) | Self::Direct { rtt_ms: ms, .. } => Some(ms),
         }
     }
+}
+
+fn physical_lan(ip: IpAddr) -> bool {
+    is_lan_or_private_ip(ip) && is_verified_physical_lan_peer(ip)
+}
+
+fn quinn_link(ip: IpAddr) -> (LinkMode, LinkTransport) {
+    #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
+    if crate::tailscale::mobile::enabled() && crate::tailscale::mobile::tunnel_source(ip).is_some() {
+        return (LinkMode::WanRelay, LinkTransport::TailscaleSystem);
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    if let Some(path) = crate::tailscale::path(ip) {
+        return path;
+    }
+    #[cfg(feature = "embedded-tsnet")]
+    if crate::tsnet::is_overlay(ip) {
+        let mode = if crate::tsnet::is_direct(ip) { LinkMode::WanDirect } else { LinkMode::WanRelay };
+        return (mode, LinkTransport::Quic);
+    }
+    let mode = if physical_lan(ip) { LinkMode::Lan } else { LinkMode::WanDirect };
+    (mode, LinkTransport::Quic)
+}
+
+// Route verification opens a socket and enumerates interfaces. Only cache it for
+// video pacing, never for authentication, LAN permissions or upgrade decisions.
+fn video_mode(ip: IpAddr, quinn: bool) -> LinkMode {
+    thread_local! {
+        static LAST: std::cell::Cell<Option<(IpAddr, bool, Instant, LinkMode)>> = const { std::cell::Cell::new(None) };
+    }
+    if let Some((peer, backend, at, mode)) = LAST.get() {
+        if peer == ip && backend == quinn && at.elapsed() < Duration::from_secs(1) {
+            return mode;
+        }
+    }
+    let mode = if quinn {
+        quinn_link(ip).0
+    } else if physical_lan(ip) {
+        LinkMode::Lan
+    } else {
+        LinkMode::WanDirect
+    };
+    LAST.set(Some((ip, quinn, Instant::now(), mode)));
+    mode
 }
 
 impl SessionBackend {
@@ -391,14 +435,26 @@ impl SessionBackend {
         }
     }
 
-    // Hot path for video writes. Full telemetry also inspects local interfaces
-    // on LAN links, and is only needed by the periodic link monitor.
     fn video_path(&self) -> VideoPath {
-        let Self::Iroh(c) = self else { return VideoPath::Unmanaged };
+        let c = match self {
+            Self::Quinn(c) => {
+                let mode = video_mode(c.remote_address().ip(), true);
+                if mode == LinkMode::Lan {
+                    return VideoPath::Unmanaged;
+                }
+                let rtt_ms = c.rtt().as_millis().min(9999) as u32;
+                return if mode == LinkMode::WanRelay {
+                    VideoPath::Relay(rtt_ms)
+                } else {
+                    VideoPath::Direct { rtt_ms, sent_bytes: c.stats().udp_tx.bytes }
+                };
+            }
+            Self::Iroh(c) => c,
+        };
         let paths = c.paths();
         let selected = paths.iter().find(|p| p.is_selected()).or_else(|| paths.iter().next());
         let Some(p) = selected else { return VideoPath::Relay(0) };
-        if matches!(p.remote_addr(), iroh::TransportAddr::Ip(sa) if is_lan_or_private_ip(sa.ip())) {
+        if matches!(p.remote_addr(), iroh::TransportAddr::Ip(sa) if video_mode(sa.ip(), false) == LinkMode::Lan) {
             return VideoPath::Unmanaged;
         }
         let stats = p.stats();
@@ -414,29 +470,14 @@ impl SessionBackend {
         match self {
             Self::Quinn(c) => {
                 let addr = c.remote_address();
-                let physical_lan =
-                    is_lan_or_private_ip(addr.ip()) && is_verified_physical_lan_peer(addr.ip());
-                let mode = if physical_lan {
-                    LinkMode::Lan
-                } else {
-                    LinkMode::WanDirect
-                };
-                #[cfg(feature = "embedded-tsnet")]
-                let mode = if crate::tsnet::is_overlay(addr.ip()) && !crate::tsnet::is_direct(addr.ip()) {
-                    LinkMode::WanRelay
-                } else { mode };
-                let link_transport = LinkTransport::Quic;
-                #[cfg(any(target_os = "macos", windows))]
-                let (mode, link_transport) =
-                    crate::tailscale::path(addr.ip()).unwrap_or((mode, link_transport));
-                let physical_lan = mode == LinkMode::Lan && physical_lan;
+                let (mode, link_transport) = quinn_link(addr.ip());
                 let rtt_ms = c.rtt().as_millis().min(9999) as u32;
                 LinkTelemetry {
                     link_transport,
                     mode,
                     rtt_ms,
                     remote_addr: addr.to_string(),
-                    physical_lan,
+                    physical_lan: mode == LinkMode::Lan,
                 }
             }
             Self::Iroh(c) => inspect_iroh_connection(c),
@@ -840,8 +881,6 @@ type DiagWaiterMap =
 pub struct PeerSession {
     pub(crate) link_changed: Arc<tokio::sync::Notify>,
     pub(crate) connect_started: Instant,
-    #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
-    system_tail: bool,
     pub(crate) switching_capture: std::sync::atomic::AtomicBool,
     backend: SessionBackend,
     webrtc_bridge: Arc<std::sync::RwLock<Option<WebRtcBridgeHandle>>>,
@@ -876,17 +915,7 @@ impl PeerSession {
                 }
             }
         }
-        let link = self.backend.link_telemetry();
-        #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
-        if self.system_tail {
-            return LinkTelemetry {
-                mode: LinkMode::WanRelay, // Conservative media budget while the VPN owns path selection.
-                link_transport: LinkTransport::TailscaleSystem,
-                physical_lan: false,
-                ..link
-            };
-        }
-        link
+        self.backend.link_telemetry()
     }
 
     pub fn detailed_transport_metrics(&self) -> (LinkTelemetry, String, bool, u32, u64, u64) {
@@ -2400,8 +2429,7 @@ async fn complete_client_handshake(
     }
 
     let verified_host_pk = verify_channel_auth_proof(&ack.public_key, &ack.device_id, guard.backend());
-    // Browsers run their own WebRTC offer; a native client starts one when the session is
-    // stuck on the relay. A diagnostic probe never upgrades.
+    // Browsers run their own WebRTC offer. Diagnostic probes never upgrade.
     let offer_native_p2p = !diagnostic_only && !client_os.eq_ignore_ascii_case("web");
     let (session, channels) = spawn_session_loops(
         guard.take(),
@@ -3077,10 +3105,6 @@ fn spawn_session_loops(
     let session = Arc::new(PeerSession {
         link_changed: Arc::new(tokio::sync::Notify::new()),
         connect_started,
-        #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
-        system_tail: matches!(&backend, SessionBackend::Quinn(conn)
-            if crate::tailscale::mobile::enabled()
-                && crate::tailscale::mobile::tunnel_source(conn.remote_address().ip()).is_some()),
         switching_capture: std::sync::atomic::AtomicBool::new(false),
         backend,
         webrtc_bridge,
@@ -3126,17 +3150,7 @@ struct NativeOfferParts {
     ingress_filter: Arc<std::sync::Mutex<ControlIngressFilter>>,
 }
 
-/// iroh gets a short head start to finish its initial hole punch on normal NATs before
-/// the multi-socket WebRTC upgrade starts. On a normal NAT iroh is direct within a second
-/// or two, so the offer is skipped. Its QUIC path is still preferred (keeps iroh's
-/// congestion control and relay-rate logic), and traffic hands back automatically if iroh
-/// later establishes a direct path.
-const NATIVE_P2P_FIRST_DELAY: Duration = if cfg!(test) {
-    Duration::from_millis(200)
-} else {
-    Duration::from_millis(1800)
-};
-/// Loopback sessions never look relayed. A test host with this name suffix makes its
+/// Loopback sessions count as LAN. A test host with this name suffix makes its
 /// client offer anyway, without touching other tests running in parallel.
 #[cfg(test)]
 const FORCE_NATIVE_OFFER_SUFFIX: &str = "-ForceNativeP2P";
@@ -3146,14 +3160,19 @@ const NATIVE_P2P_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 const NATIVE_P2P_RETRY_INTERVAL: Duration = Duration::from_secs(30);
 const NATIVE_P2P_MAX_ATTEMPTS: u32 = 4;
 
-/// Client side: while the session runs over the relay, try a WebRTC upgrade with many
-/// sockets per side. The host answers with its own spread of sockets and ICE probes
-/// every pair. If ICE fails the session simply stays on iroh, and once iroh finds a
-/// direct path itself the traffic goes back to it.
+/// Prefer native RTP on WAN even if the underlying QUIC connection becomes direct.
 async fn native_p2p_upgrade_loop(session: std::sync::Weak<PeerSession>, parts: NativeOfferParts) {
-    let Some(started) = session.upgrade().map(|s| s.connect_started) else { return };
-    tokio::time::sleep(NATIVE_P2P_FIRST_DELAY.saturating_sub(started.elapsed())).await;
-    let mut direct_last_check = false;
+    let Some(sess) = session.upgrade() else { return };
+    let started = sess.connect_started;
+    let delay = if cfg!(test) {
+        200
+    } else if sess.backend.link_telemetry().mode == LinkMode::WanRelay {
+        1800 // Give iroh's initial hole punch a head start.
+    } else {
+        500
+    };
+    drop(sess);
+    tokio::time::sleep(Duration::from_millis(delay).saturating_sub(started.elapsed())).await;
     let mut ready_since = None;
     let mut attempts = 0u32;
     let mut next_offer_at = Instant::now();
@@ -3162,41 +3181,29 @@ async fn native_p2p_upgrade_loop(session: std::sync::Weak<PeerSession>, parts: N
         if sess.backend.is_closed() || parts.app_ctrl_tx.is_closed() {
             return;
         }
-        let bridge_alive = parts
-            .bridge
-            .read()
-            .ok()
-            .and_then(|g| g.as_ref().map(|h| h.is_alive()))
-            .unwrap_or(false);
-        if parts.bridge.read().ok().is_some_and(|g| g.as_ref().is_some_and(|h| h.is_media_ready())) {
+        let (bridge_alive, ready, disconnected) = {
+            let Ok(mut bridge) = parts.bridge.write() else { return };
+            let disconnected = bridge.take_if(|h| !h.is_alive()).is_some();
+            (bridge.is_some(), bridge.as_ref().is_some_and(|h| h.is_media_ready()), disconnected)
+        };
+        if ready {
             if ready_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(10) {
                 attempts = 0;
             }
         } else {
             ready_since = None;
         }
-        let relayed = sess.backend.link_telemetry().mode == LinkMode::WanRelay;
+        let offer = !bridge_alive && !sess.backend.link_telemetry().physical_lan;
         #[cfg(test)]
-        let relayed = relayed || sess.peer_name.ends_with(FORCE_NATIVE_OFFER_SUFFIX);
+        let offer = offer || (!bridge_alive && sess.peer_name.ends_with(FORCE_NATIVE_OFFER_SUFFIX));
         let changed = Arc::clone(&sess.link_changed);
         drop(sess);
 
-        // Two consecutive direct samples prevent tearing down a fresh bridge
-        // on a transient QNT migration.
-        let hand_back = bridge_alive && !relayed && direct_last_check;
-        direct_last_check = bridge_alive && !relayed;
-        if hand_back {
-            // iroh found its own direct path: move traffic back to it and let the host
-            // drop its side of the bridge too.
-            info!("iroh path is direct; handing traffic back from WebRTC");
-            if let Ok(mut g) = parts.bridge.write() {
-                if let Some(old) = g.take() {
-                    old.shutdown();
-                }
-            }
+        if disconnected {
+            // The host may still consider its side live. Signal once, before any retry.
             let fallback = pb::ControlEnvelope {
                 seq: 0,
-            client_sent_us: None,
+                client_sent_us: None,
                 payload: Some(pb::control_envelope::Payload::WebrtcSignal(pb::WebRtcSignal {
                     kind: pb::web_rtc_signal::Kind::FallbackRelay as i32,
                     ..Default::default()
@@ -3205,11 +3212,8 @@ async fn native_p2p_upgrade_loop(session: std::sync::Weak<PeerSession>, parts: N
             if let Ok(framed) = encode_control(&fallback) {
                 let _ = parts.signal_tx.send(framed).await;
             }
-        } else if relayed
-            && !bridge_alive
-            && attempts < NATIVE_P2P_MAX_ATTEMPTS
-            && Instant::now() >= next_offer_at
-        {
+        }
+        if offer && attempts < NATIVE_P2P_MAX_ATTEMPTS && Instant::now() >= next_offer_at {
             attempts += 1;
             next_offer_at = Instant::now() + NATIVE_P2P_RETRY_INTERVAL;
             let (answer_tx, answer_rx) = tokio::sync::oneshot::channel();
@@ -3219,7 +3223,7 @@ async fn native_p2p_upgrade_loop(session: std::sync::Weak<PeerSession>, parts: N
                 audio: parts.audio_tx.clone(),
                 latency: Some(Arc::clone(&parts.latency)),
             };
-            info!(attempts, "session is on the relay; offering native WebRTC P2P");
+            info!(attempts, "offering native WebRTC P2P on WAN");
             match publish_native_webrtc_offer(
                 parts.signal_tx.clone(),
                 parts.app_ctrl_tx.clone(),
@@ -3747,19 +3751,16 @@ async fn read_video_stream_loop(
         };
         let mut payload = vec![0u8; payload_len];
         let path_mode = feedback.backend.video_path().mode();
-        match (&mut *stream, path_mode) {
-            (BackendRecvStream::Iroh(s), Some(mode)) => {
-                let clock = || feedback.clock.elapsed().as_micros() as u64;
-                let Ok((start, end, bytes)) = delivery::read_payload(s, &mut payload, clock).await else {
-                    break;
-                };
-                feedback.record(mode, window_id, timestamp_us, start, end, bytes, flags & crate::protocol::VIDEO_FLAG_KEYFRAME != 0);
-            }
-            _ => {
-                if stream.read_exact(&mut payload).await.is_err() {
-                    break;
-                }
-            }
+        if let Some(mode) = path_mode {
+            let clock = || feedback.clock.elapsed().as_micros() as u64;
+            let result = match stream {
+                BackendRecvStream::Iroh(s) => delivery::read_payload(s, &mut payload, clock).await,
+                BackendRecvStream::Quinn(s) => delivery::read_payload(s, &mut payload, clock).await,
+            };
+            let Ok((start, end, bytes)) = result else { break };
+            feedback.record(mode, window_id, timestamp_us, start, end, bytes, flags & crate::protocol::VIDEO_FLAG_KEYFRAME != 0);
+        } else if stream.read_exact(&mut payload).await.is_err() {
+            break;
         }
         feedback.latency.record_client_video_frame(
             window_id,
@@ -3896,6 +3897,106 @@ mod tests {
         let host_id = DeviceIdentity::ephemeral("Host-Mac").unwrap();
         let endpoint = bind_host_endpoint(&host_id, "127.0.0.1:0".parse().unwrap()).unwrap();
         exercise_quic(host_id, endpoint).await;
+    }
+
+    #[test]
+    fn only_verified_lan_skips_quic_video_feedback() {
+        for quinn in [false, true] {
+            for addr in ["127.0.0.1", "::1"] {
+                assert_eq!(video_mode(addr.parse().unwrap(), quinn), LinkMode::Lan);
+            }
+            for addr in ["198.18.0.1", "198.19.255.254", "203.0.113.1", "2001:db8::1"] {
+                assert_eq!(video_mode(addr.parse().unwrap(), quinn), LinkMode::WanDirect);
+            }
+        }
+    }
+
+    async fn quinn_pair(name: &str) -> (Arc<PeerSession>, IncomingChannels, Arc<PeerSession>, IncomingChannels) {
+        let host_id = DeviceIdentity::ephemeral(name).unwrap();
+        let client_id = DeviceIdentity::ephemeral("QuinnClient").unwrap();
+        let endpoint = bind_host_endpoint(&host_id, "127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = endpoint.local_addr().unwrap();
+        let (host, client) = tokio::join!(
+            accept_client_session(&endpoint, &host_id, Some("135790")),
+            connect_to_host(&client_id, addr, "135790"),
+        );
+        let (host, host_ch, _) = host.unwrap();
+        let (client, client_ch, _) = client.unwrap();
+        (host, host_ch, client, client_ch)
+    }
+
+    fn quinn_keyframe(timestamp_us: u64) -> VideoFrame {
+        VideoFrame {
+            codec: VideoCodec::H264,
+            flags: VIDEO_FLAG_KEYFRAME,
+            window_id: 7,
+            timestamp_us,
+            width: 640,
+            height: 360,
+            payload: Bytes::from_static(&[0, 0, 0, 1, 0x65, 0xAB]),
+        }
+    }
+
+    #[tokio::test]
+    async fn quinn_native_offer_and_fallback_resume_quic_video() {
+        let name = format!("QuinnHost{FORCE_NATIVE_OFFER_SUFFIX}");
+        let (host, _host_ch, client, mut incoming) = quinn_pair(&name).await;
+        tokio::time::timeout(Duration::from_secs(5), client.link_changed.notified())
+            .await.expect("Quinn upgrade did not notify the link monitor");
+        assert!(client.is_webrtc_p2p_active());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !host.is_webrtc_p2p_active() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(host.webrtc_bridge.read().unwrap().as_ref().unwrap().is_rtp_video_enabled());
+            host.send_video_frame(&quinn_keyframe(1)).await.unwrap();
+            assert_eq!(incoming.video_rx.recv().await.unwrap().timestamp_us, 1);
+        }).await.expect("Quinn native RTP did not deliver video");
+
+        client.webrtc_bridge.read().unwrap().as_ref().unwrap().shutdown();
+        tokio::time::timeout(NATIVE_P2P_CHECK_INTERVAL + Duration::from_secs(2), async {
+            while host.webrtc_bridge.read().unwrap().is_some() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(client.link_telemetry().link_transport, LinkTransport::Quic);
+            host.send_video_frame(&quinn_keyframe(2)).await.unwrap();
+            assert_eq!(incoming.video_rx.recv().await.unwrap(), quinn_keyframe(2));
+        }).await.expect("FallbackRelay did not restore Quinn");
+        client.close();
+        host.close();
+    }
+
+    #[tokio::test]
+    async fn quinn_lan_logs_video_smoothness_without_a_transport_budget() {
+        #[derive(Clone, Default)]
+        struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Log {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+        }
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt().with_writer(move || writer.clone()).finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let (host, _host_ch, client, mut incoming) = quinn_pair("LanHost").await;
+        assert!(client.link_telemetry().physical_lan);
+        assert!(matches!(client.backend.video_path(), VideoPath::Unmanaged));
+        for pts in [1, 2] {
+            if pts == 2 {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            }
+            host.send_video_frame(&quinn_keyframe(pts)).await.unwrap();
+            let frame = tokio::time::timeout(Duration::from_secs(2), incoming.video_rx.recv()).await.unwrap();
+            assert_eq!(frame.unwrap(), quinn_keyframe(pts));
+        }
+        assert!(client.webrtc_bridge.read().unwrap().is_none());
+        assert!(String::from_utf8_lossy(&log.0.lock().unwrap())
+            .contains("video smoothness window=7 frames=2"));
+        client.close();
+        host.close();
     }
 
     #[cfg(feature = "embedded-tsnet")]

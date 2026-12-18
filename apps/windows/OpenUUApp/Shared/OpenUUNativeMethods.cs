@@ -397,6 +397,9 @@ internal static unsafe class OpenUUNativeMethods
     internal static extern int openuu_send_host_unlock_req(IntPtr rt);
 
     [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int openuu_send_mouse_interaction_mode(IntPtr rt, uint mode);
+
+    [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int openuu_host_active_peer_trusted(IntPtr rt);
 
     [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]

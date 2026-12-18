@@ -556,6 +556,10 @@ pub enum ControlEvent {
         status_hint: String,
     },
     HostUnlockReq {},
+    MouseInteractionMode {
+        #[serde(default)]
+        mouse_mode: u32,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -707,6 +711,8 @@ pub struct LinuxPrefs {
     #[serde(default)]
     pub quality_mode: u32,
     #[serde(default)]
+    pub single_window_mouse_mode: u32,
+    #[serde(default)]
     pub update_channel: String,
 }
 
@@ -735,6 +741,7 @@ impl Default for LinuxPrefs {
             auto_unlock_method: AutoUnlockMethod::Logind,
             relock_after_auto_unlock: true,
             quality_mode: 0,
+            single_window_mouse_mode: 0,
             update_channel: "stable".to_string(),
         }
     }

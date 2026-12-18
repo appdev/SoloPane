@@ -66,6 +66,9 @@ message ControlEnvelope {
     // 11. Host lock state & on-host auto-unlock (desktop hosts, no credentials on wire)
     HostLockState host_lock_state = 70;
     HostUnlockRequest host_unlock_req = 71;
+
+    // 12. Single-window mouse interaction mode (Full live hover/drag vs. Silent click-only)
+    MouseInteractionModeRequest mouse_interaction_mode = 72;
   }
 }
 
@@ -396,3 +399,13 @@ message HostLockState {
 
 // Trigger-only request; never carries any password or credential on the wire.
 message HostUnlockRequest {}
+
+// Single-window mouse interaction mode preference (Client -> Host).
+// Older peers ignore this message cleanly and fall back to Host local settings.
+message MouseInteractionModeRequest {
+  enum Mode {
+    FULL = 0;   // Live hover, cursor shape sync, and smooth drag (aligned with full-desktop mode)
+    SILENT = 1; // Non-intrusive click-only takeover; restores Host physical cursor after input
+  }
+  Mode mode = 1;
+}
