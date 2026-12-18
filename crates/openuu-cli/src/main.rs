@@ -534,8 +534,10 @@ async fn async_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
                 if let Some(pb::control_envelope::Payload::Ping(p)) = env.payload {
                     let pong = pb::ControlEnvelope {
                         seq: env.seq + 1,
+                        client_sent_us: None,
                         payload: Some(pb::control_envelope::Payload::Pong(pb::Pong {
                             timestamp_us: p.timestamp_us,
+                            responder_timestamp_us: now_epoch_ms() * 1_000,
                         })),
                     };
                     session.send_control(&pong).await?;
@@ -615,8 +617,10 @@ async fn async_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
                     let _ = std::io::stdout().flush();
                     let pong = pb::ControlEnvelope {
                         seq: env.seq + 1,
+                        client_sent_us: None,
                         payload: Some(pb::control_envelope::Payload::Pong(pb::Pong {
                             timestamp_us: p.timestamp_us,
+                            responder_timestamp_us: now_epoch_ms() * 1_000,
                         })),
                     };
                     session.send_control(&pong).await?;
@@ -696,6 +700,7 @@ async fn async_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
             for sec in 1..=watch_secs {
                 let ping = pb::ControlEnvelope {
                     seq: 1 + sec,
+                    client_sent_us: None,
                     payload: Some(pb::control_envelope::Payload::Ping(pb::Ping {
                         timestamp_us: sec * 1_000_000,
                     })),
@@ -791,6 +796,7 @@ async fn async_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
             session
                 .send_control(&pb::ControlEnvelope {
                     seq: 2,
+                    client_sent_us: None,
                     payload: Some(pb::control_envelope::Payload::ListAppsReq(
                         pb::ListAppsRequest {
                             include_installed: false,
@@ -853,6 +859,7 @@ async fn async_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
                                         );
                                         session.send_control(&pb::ControlEnvelope {
                                             seq: 3,
+                                            client_sent_us: None,
                                             payload: Some(pb::control_envelope::Payload::StartSession(
                                                 pb::StartSessionRequest {
                                                     bundle_id: candidates[0].clone(),
@@ -865,6 +872,7 @@ async fn async_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
                                         tokio::time::sleep(Duration::from_millis(350)).await;
                                         session.send_control(&pb::ControlEnvelope {
                                             seq: 4,
+                                            client_sent_us: None,
                                             payload: Some(pb::control_envelope::Payload::StartSession(
                                                 pb::StartSessionRequest {
                                                     bundle_id: candidates[1].clone(),
@@ -877,6 +885,7 @@ async fn async_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
                                     } else {
                                         session.send_control(&pb::ControlEnvelope {
                                             seq: 3,
+                                            client_sent_us: None,
                                             payload: Some(pb::control_envelope::Payload::StartSession(
                                                 pb::StartSessionRequest {
                                                     bundle_id: FULL_DESKTOP_BUNDLE_ID.to_string(),
@@ -1016,12 +1025,13 @@ async fn async_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
                     }),
                 ),
             ] {
-                session.send_control(&pb::ControlEnvelope { seq, payload: Some(payload) }).await?;
+                session.send_control(&pb::ControlEnvelope { seq, client_sent_us: None, payload: Some(payload) }).await?;
             }
             if multi_window {
                 session
                     .send_control(&pb::ControlEnvelope {
                         seq: 15,
+                        client_sent_us: None,
                         payload: Some(pb::control_envelope::Payload::ResizeWindow(
                             pb::ResizeWindowRequest {
                                 window_id: target_win_id,
@@ -1053,6 +1063,7 @@ async fn async_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
 
             let ping = pb::ControlEnvelope {
                 seq: 2,
+                client_sent_us: None,
                 payload: Some(pb::control_envelope::Payload::Ping(pb::Ping {
                     timestamp_us: 42,
                 })),

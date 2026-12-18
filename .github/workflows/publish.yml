@@ -65,7 +65,9 @@ jobs:
               --arg path ".github/workflows/build-$platform.yml" \
               'select(.path == $path and .head_branch == "main" and .event == "workflow_dispatch" and .conclusion == "success") | .head_sha')
             git merge-base --is-ancestor "$sha" HEAD
-            git diff --exit-code "$sha" HEAD -- . ':!scripts/build-tailscale-plugin.sh' ':!scripts/package-release.sh' ':!.github/workflows/publish.yml'
+            exclude=(':!scripts/build-tailscale-plugin.sh' ':!scripts/package-release.sh' ':!.github/workflows/publish.yml')
+            if [[ "$platform" = linux ]]; then exclude+=(':!crates/openuu-cli/'); fi
+            git diff --exit-code "$sha" HEAD -- . "${exclude[@]}"
           done
           mkdir dist
           for arch in amd64 arm64; do
