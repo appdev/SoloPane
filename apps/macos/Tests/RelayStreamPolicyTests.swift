@@ -234,6 +234,30 @@ enum RelayStreamPolicyTests {
         engine.clientQuality = ClientStreamQualityConfig(mode: .locked, maxLongEdge: 1920, maxFPS: 4)
         precondition(engine.effectiveEncodeDimensions(for: desktop) == (1920, 1080))
         precondition(engine.effectiveTargetFPS(baseFPS: 45, encodedPixels: 1920 * 1080) == 4)
+
+        // Under WAN Direct CC budgets, Locked caps pixels with hysteresis so 4K Retina IDRs
+        // shrink under tight BWE and don't oscillate across adjacent BWE tiers.
+        engine.networkTier = .wanDirect
+        engine.clientQuality = ClientStreamQualityConfig(mode: .locked)
+        let retina4k = CGSize(width: 1908, height: 982) // 2x Retina -> 3816x1964
+        engine.relayBudget = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 1_000, cc: true)
+        precondition(engine.effectiveEncodeDimensions(for: retina4k) == (1920, 988))
+        // Oscillating 1000 <-> 2000 kbps stays pinned at 1920 (requires >= 3000 kbps to step up).
+        engine.relayBudget = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 2_000, cc: true)
+        precondition(engine.effectiveEncodeDimensions(for: retina4k) == (1920, 988))
+        engine.relayBudget = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 3_000, cc: true)
+        precondition(engine.effectiveEncodeDimensions(for: retina4k) == (2560, 1318))
+        // Oscillating 3000 <-> 5000 kbps stays pinned at 2560 (requires >= 6000 kbps to step up to 4K).
+        engine.relayBudget = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 5_000, cc: true)
+        precondition(engine.effectiveEncodeDimensions(for: retina4k) == (2560, 1318))
+        engine.relayBudget = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 6_000, cc: true)
+        precondition(engine.effectiveEncodeDimensions(for: retina4k) == (3816, 1964))
+        // Dropping back to 1500 kbps steps down immediately.
+        engine.relayBudget = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 1_500, cc: true)
+        precondition(engine.effectiveEncodeDimensions(for: retina4k) == (1920, 988))
+        engine.networkTier = .wanRelay
+        engine.relayBudget = RelayStreamBudget(maxLongEdge: 480, maxFPS: 25, maxBitrateKbps: 5_000)
+
         engine.clientQuality = ClientStreamQualityConfig(mode: .high)
         precondition(engine.effectiveEncodeDimensions(for: desktop) == (480, 270))
     }
@@ -264,6 +288,15 @@ enum RelayStreamPolicyTests {
         recovery.submitted(at: 3)
         precondition(recovery.wait(at: 3.189, rttMs: 410) > 0.40)
         precondition(recovery.wait(at: 3.62, rttMs: 410) == 0)
+
+        // Bandwidth-based IDR spacing: 117,452 bytes at 1 Mbps -> ~0.94s wire flight, ~1.88s min interval.
+        recovery.encodedIDR(bytes: 117_452, at: 10.0)
+        precondition(recovery.inFlightRemaining(at: 10.5, budgetBps: 1_000_000) > 0.40)
+        precondition(recovery.inFlightRemaining(at: 10.95, budgetBps: 1_000_000) == 0)
+        precondition(recovery.wait(at: 10.6, rttMs: 50, budgetBps: 1_000_000) > 1.25)
+        precondition(recovery.wait(at: 11.9, rttMs: 50, budgetBps: 1_000_000) == 0)
+        // High budget (6 Mbps) falls back to RTT-based base interval (~0.40s).
+        precondition(recovery.wait(at: 10.45, rttMs: 50, budgetBps: 6_000_000) == 0)
 
         var policy = RelayResizePolicy()
         let low = RelayStreamBudget(maxLongEdge: 480, maxFPS: 6, maxBitrateKbps: 100)!
@@ -524,6 +557,32 @@ enum RelayStreamPolicyTests {
                     precondition(get(kVTCompressionPropertyKey_ExpectedFrameRate, from: hd) as? Int == 20)
                     precondition(get(kVTCompressionPropertyKey_AverageBitRate, from: hd) as? Int == 2_700_000)
                     precondition(get(kVTCompressionPropertyKey_DataRateLimits, from: hd) as? [Double] == [81_000, 0.2, 337_500, 1])
+                    // CC direct drops the 200 ms short window and uses a 1.5x 1 s burst peak.
+                    engine.relayBudget = RelayStreamBudget(maxLongEdge: 1920, maxFPS: 30, maxBitrateKbps: 6000, cc: true)
+                    engine.clientQuality = ClientStreamQualityConfig(mode: .high)
+                    engine.applyDynamicBitrateProperties(session: hd, width: 1920, height: 1080, fps: 30)
+                    let ccTarget = engine.computeTargetBitrate(width: 1920, height: 1080, fps: 30)
+                    precondition(ccTarget == 3_888_000, "1080p@30fps CC content cap should be 3.888 Mbps, got \(ccTarget)")
+                    let ccPeak = Int(Double(ccTarget) / 8.0 * 1.5)
+                    precondition(get(kVTCompressionPropertyKey_AverageBitRate, from: hd) as? Int == ccTarget)
+                    precondition(get(kVTCompressionPropertyKey_DataRateLimits, from: hd) as? [Int] == [ccPeak, 1])
+                    // WAN background windows restore a capped <=48 KB 200 ms burst limit so unfocused
+                    // 5 fps windows cannot emit oversized IDRs that starve the focused window.
+                    engine.applyDesktopActivity(.background)
+                    engine.applyDynamicBitrateProperties(session: hd, width: 1920, height: 1080, fps: 5)
+                    let bgTarget = engine.computeTargetBitrate(width: 1920, height: 1080, fps: 5)
+                    let bgPeak = Int(Double(bgTarget) / 8.0 * 1.15)
+                    let bgShort = min(bgPeak, 48_000, max(4_096, Int(Double(bgPeak) * 0.24)))
+                    precondition(bgShort <= 48_000)
+                    precondition(get(kVTCompressionPropertyKey_AverageBitRate, from: hd) as? Int == bgTarget)
+                    precondition(get(kVTCompressionPropertyKey_DataRateLimits, from: hd) as? [Double] == [Double(bgShort), 0.2, Double(bgPeak), 1])
+                    // High-budget 4K WAN background window clamps the 200 ms IDR burst strictly at 48 KB.
+                    engine.relayBudget = RelayStreamBudget(maxLongEdge: 3840, maxFPS: 60, maxBitrateKbps: 10_000, cc: true)
+                    engine.applyDynamicBitrateProperties(session: hd, width: 3436, height: 1902, fps: 5)
+                    let bg4kTarget = engine.computeTargetBitrate(width: 3436, height: 1902, fps: 5)
+                    let bg4kPeak = Int(Double(bg4kTarget) / 8.0 * 1.15)
+                    precondition(get(kVTCompressionPropertyKey_DataRateLimits, from: hd) as? [Double] == [48_000, 0.2, Double(bg4kPeak), 1])
+                    engine.applyDesktopActivity(.active)
                     engine.networkTier = .wanRelay
                 }
             }
@@ -612,14 +671,25 @@ enum RelayStreamPolicyTests {
                 precondition(ccBps <= kbps * 1000, "mode=\(mode) kbps=\(kbps): cc=true must cap bitrate, got \(ccBps)")
             }
         }
-        // High mode under cc=true uses ~1.0 bit/pixel target rather than filling a 10 Mbps budget.
+        // High and Auto modes under cc=true follow the BWE budget directly, capped only by
+        // the content-based ceiling (pixels * 3.0 * fpsFactor, max 25 Mbps).
         ccEngine.clientQuality = ClientStreamQualityConfig(mode: .high)
         ccEngine.relayBudget = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 10_000, cc: true)
         let highCCBps = ccEngine.computeTargetBitrate(width: 2560, height: 1440, fps: 45)
-        precondition((2_800_000...3_200_000).contains(highCCBps), "expected compact ~3.0 Mbps cc target for 1440p, got \(highCCBps)")
+        precondition(highCCBps == 8_985_600, "expected 1440p@45fps cc target 8.9856 Mbps (content cap), got \(highCCBps)")
+        ccEngine.relayBudget = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 6_000, cc: true)
+        precondition(ccEngine.computeTargetBitrate(width: 2560, height: 1440, fps: 45) == 6_000_000)
+        ccEngine.clientQuality = ClientStreamQualityConfig(mode: .auto)
+        precondition(ccEngine.computeTargetBitrate(width: 2560, height: 1440, fps: 45) == 6_000_000)
+        // Small windows keep a sensible content cap rather than inflating to 10 Mbps.
+        ccEngine.relayBudget = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 10_000, cc: true)
+        precondition(ccEngine.computeTargetBitrate(width: 800, height: 600, fps: 30) == 1_000_000)
+        // Explicit lower presets keep their preset ceilings even when CC budget is higher.
+        ccEngine.clientQuality = ClientStreamQualityConfig(mode: .balanced)
+        precondition(ccEngine.computeTargetBitrate(width: 2560, height: 1440, fps: 45) <= 3_600_000)
 
         // Locked mode under cc=true encodes native Retina pixels up to 3840, keeps >= 20 fps floor,
-        // enables idle refinement, and uses compact motion bitrate.
+        // enables idle refinement, and spends the full BWE/client budget rather than 1.0 bit/pixel.
         ccEngine.clientQuality = ClientStreamQualityConfig(mode: .locked, maxLongEdge: 3840, maxFPS: 60, maxBitrateKbps: 8500)
         ccEngine.relayBudget = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 10_000, cc: true)
         precondition(ccEngine.effectiveEncodeDimensions(for: CGSize(width: 1399, height: 747)) == (2798, 1494))
@@ -628,14 +698,14 @@ enum RelayStreamPolicyTests {
         let locked1440FPS = ccEngine.effectiveTargetFPS(baseFPS: 60, encodedPixels: 2560 * 1440)
         precondition(locked1440FPS == 28, "expected locked cc detailFPS 28 at 8.5 Mbps / 1440p, got \(locked1440FPS)")
         let locked1440Bps = ccEngine.computeTargetBitrate(width: 2560, height: 1440, fps: locked1440FPS)
-        precondition((2_800_000...3_200_000).contains(locked1440Bps), "expected compact ~3.0 Mbps locked cc target, got \(locked1440Bps)")
+        precondition(locked1440Bps == 8_500_000, "expected locked cc target to use full 8.5 Mbps client cap, got \(locked1440Bps)")
         for kbps in [5_000, 3_000, 2_000, 1_000] {
             ccEngine.relayBudget = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: kbps, cc: true)
             let ccFPS = ccEngine.effectiveTargetFPS(baseFPS: 60, encodedPixels: 2560 * 1440)
             precondition(ccFPS == 20, "locked kbps=\(kbps): cc=true must enforce 20 fps floor, got \(ccFPS)")
             precondition(ccEngine.idleRefinementDelay(frameInterval: 1.0 / Double(ccFPS)) == 0.180)
             let ccBps = ccEngine.computeTargetBitrate(width: 2560, height: 1440, fps: ccFPS)
-            precondition(ccBps <= kbps * 1000, "locked kbps=\(kbps): cc=true must cap bitrate, got \(ccBps)")
+            precondition(ccBps == kbps * 1000, "locked kbps=\(kbps): cc=true must spend full budget, got \(ccBps)")
         }
 
         ccEngine.clientQuality = ClientStreamQualityConfig(mode: .high)

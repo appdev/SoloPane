@@ -353,19 +353,74 @@ impl DepacketizingBuffer {
             (!self.queue[stop].tail).then_some((stop + 1, received))
         });
         if let Some((end, received)) = incomplete {
+            let first_media = self
+                .queue
+                .range(0..end)
+                .position(|entry| !entry.data.is_empty() || entry.head || entry.tail)
+                .unwrap_or(0);
             let seq = self.queue[end - 1].meta.seq_no;
-            // A gap-free prefix can still be serializing across a slow link. Only
-            // count idle time there. A known gap always ages from the first packet.
-            let received = if end == self.queue.len()
-                && self.queue[0].head
-                && self.is_following_last(0)
-                && *seq - *self.queue[0].meta.seq_no == (end - 1) as u64
-            {
-                self.queue[end - 1].meta.received
+            let follows_or_expired = matches!(self.last_processed, Some(LastProcessed::Expired(_)))
+                || self.is_following_last(first_media);
+            let (gap, received) = if !self.queue[first_media].head || !follows_or_expired {
+                // Missing packet(s) before this frame's first buffered media packet:
+                // age from the earliest packet exposing that leading gap.
+                let gap = self
+                    .last_processed
+                    .filter(|last| !matches!(last, LastProcessed::Expired(_)))
+                    .map(|last| (*last.seq_no()).saturating_add(1).into())
+                    .filter(|start| *start < self.queue[first_media].meta.seq_no)
+                    .map_or(seq..seq, |start| start..self.queue[first_media].meta.seq_no);
+                (gap, received)
+            } else if let Some(gap_idx) = (first_media + 1..end).find(|&i| {
+                !self.queue[i - 1]
+                    .meta
+                    .seq_no
+                    .is_next(self.queue[i].meta.seq_no)
+            }) {
+                // Internal gap inside an otherwise gap-free prefix (e.g. a lost or
+                // reordered packet mid-way through a slow-serializing IDR). Anchor the
+                // recovery window to when the first packet *after* that gap arrived so
+                // NACK/RTX gets a full recovery window instead of expiring immediately.
+                let gap_start: SeqNo = (*self.queue[gap_idx - 1].meta.seq_no)
+                    .saturating_add(1)
+                    .into();
+                let gap_end = self.queue[gap_idx].meta.seq_no;
+                let detected_at = self
+                    .queue
+                    .range(gap_idx..end)
+                    .map(|entry| entry.meta.received)
+                    .min()
+                    .unwrap_or(received);
+                (gap_start..gap_end, detected_at)
+            } else if end < self.queue.len() {
+                // Gap-free prefix whose tail is missing because a later frame already
+                // started arriving at `end..`. Anchor to when the later frame arrived.
+                let detected_at = self
+                    .queue
+                    .range(end..self.queue.len())
+                    .map(|entry| entry.meta.received)
+                    .min()
+                    .unwrap_or(received);
+                let next_seq = self.queue[end].meta.seq_no;
+                let gap_start: SeqNo = (*seq).saturating_add(1).into();
+                let gap = if gap_start < next_seq {
+                    gap_start..next_seq
+                } else {
+                    seq..seq
+                };
+                (gap, detected_at)
             } else {
-                received
+                // Gap-free prefix at the tail of the queue: still serializing across a
+                // slow link. Count idle time since the most recently received packet.
+                let latest = self
+                    .queue
+                    .range(first_media..end)
+                    .map(|entry| entry.meta.received)
+                    .max()
+                    .unwrap_or(received);
+                (seq..seq, latest)
             };
-            self.recovery_deadline = deadline(seq..seq, received);
+            self.recovery_deadline = deadline(gap, received);
             if now
                 .zip(self.recovery_deadline)
                 .is_some_and(|(t, due)| t >= due)
@@ -1518,7 +1573,8 @@ mod test {
         let deadline = |_: Range<SeqNo>, at: Instant| at.checked_add(Duration::from_millis(60));
         buf.push(test_meta(base, 1, 1, 0), [1]);
         buf.push(test_meta(base, 3, 1, 5), [9]);
-        let due = base + Duration::from_millis(60);
+        // Gap 2..3 becomes detectable when seq 3 arrives at t=5ms -> due at t=65ms.
+        let due = base + Duration::from_millis(65);
         assert!(!buf.update_video_recovery(None, deadline));
         assert_eq!(buf.poll_timeout(None), Some(due));
         assert!(!buf.update_video_recovery(Some(due - Duration::from_nanos(1)), deadline));
@@ -1528,6 +1584,141 @@ mod test {
         let later = base + Duration::from_millis(300);
         assert!(!buf.update_video_recovery(Some(later), deadline));
         assert!(!buf.pop(later, None).unwrap().unwrap().contiguous);
+    }
+
+    #[test]
+    fn recovery_idr_after_expiry_and_gap_survives_slow_serialization() {
+        let base = Instant::now();
+        let mut buf = DepacketizingBuffer::new(CodecDepacketizer::Boxed(Box::new(TestDepack)), 8);
+        let deadline = |_: Range<SeqNo>, at: Instant| at.checked_add(Duration::from_millis(60));
+
+        // Frame 1 loses its tail (seq 11) and expires at t=60ms -> LastProcessed::Expired(10).
+        buf.push(test_meta(base, 10, 1, 0), [1]);
+        assert!(!buf.update_video_recovery(Some(base), deadline));
+        assert!(buf.update_video_recovery(Some(base + Duration::from_millis(60)), deadline));
+
+        // Recovery IDR starts at seq 12 (skipping lost seq 11) and serializes over 80ms (> 60ms).
+        buf.push(test_meta(base, 12, 2, 100), [1]);
+        assert!(!buf.update_video_recovery(Some(base + Duration::from_millis(100)), deadline));
+        buf.push(test_meta(base, 13, 2, 130), [5]);
+        assert!(!buf.update_video_recovery(Some(base + Duration::from_millis(130)), deadline));
+        buf.push(test_meta(base, 14, 2, 160), [5]);
+        // At t=165ms (65ms after first IDR packet, only 5ms idle), must NOT expire.
+        assert!(!buf.update_video_recovery(Some(base + Duration::from_millis(165)), deadline));
+        buf.push(test_meta(base, 15, 2, 180), [9]);
+        let done = base + Duration::from_millis(180);
+        assert!(!buf.update_video_recovery(Some(done), deadline));
+        let frame = buf.pop(done, None).unwrap().unwrap();
+        assert!(!frame.contiguous);
+        assert_eq!(frame.data, vec![1, 5, 5, 9]);
+    }
+
+    #[test]
+    fn leading_padding_before_gap_free_frame_does_not_expire_while_arriving() {
+        let base = Instant::now();
+        let mut buf = DepacketizingBuffer::new(CodecDepacketizer::Boxed(Box::new(TestDepack)), 8);
+        let deadline = |_: Range<SeqNo>, at: Instant| at.checked_add(Duration::from_millis(60));
+
+        buf.push(test_meta(base, 1, 1, 0), [1, 9]);
+        assert!(buf.pop(base, None).unwrap().unwrap().contiguous);
+
+        // Leading padding packet at seq 2 followed by a slow gap-free frame at seq 3..=5.
+        buf.push_padding(test_meta(base, 2, 1, 10));
+        buf.push(test_meta(base, 3, 2, 20), [1]);
+        buf.push(test_meta(base, 4, 2, 55), [5]);
+        // At t=85ms (65ms after seq 3, only 30ms idle after seq 4), must NOT expire.
+        assert!(!buf.update_video_recovery(Some(base + Duration::from_millis(85)), deadline));
+        buf.push(test_meta(base, 5, 2, 90), [9]);
+        let done = base + Duration::from_millis(90);
+        assert!(!buf.update_video_recovery(Some(done), deadline));
+        let frame = buf.pop(done, None).unwrap().unwrap();
+        assert!(frame.contiguous);
+        assert_eq!(frame.data, vec![1, 5, 9]);
+    }
+
+    #[test]
+    fn slow_idr_with_mid_frame_gap_gets_full_nack_window_and_recovers() {
+        let base = Instant::now();
+        let mut buf = DepacketizingBuffer::new(CodecDepacketizer::Boxed(Box::new(TestDepack)), 8);
+        let deadline = |_: Range<SeqNo>, at: Instant| at.checked_add(Duration::from_millis(60));
+
+        // Packets 1..=3 arrive over 90ms (> 60ms recovery cap).
+        buf.push(test_meta(base, 1, 1, 0), [1]);
+        buf.push(test_meta(base, 2, 1, 45), [5]);
+        buf.push(test_meta(base, 3, 1, 90), [5]);
+        assert!(!buf.update_video_recovery(Some(base + Duration::from_millis(90)), deadline));
+
+        // Packet 4 is lost; packet 5 arrives at t=120ms, exposing gap 4..5.
+        // Deadline must anchor to t=120ms (due=180ms), NOT t=0ms (due=60ms).
+        let mut seen_gap = None;
+        buf.push(test_meta(base, 5, 1, 120), [5]);
+        assert!(!buf.update_video_recovery(Some(base + Duration::from_millis(120)), |gap, at| {
+            seen_gap = Some((gap, at));
+            at.checked_add(Duration::from_millis(60))
+        }));
+        assert_eq!(
+            seen_gap,
+            Some((4.into()..5.into(), base + Duration::from_millis(120)))
+        );
+
+        // Even as packet 6 arrives at t=140ms, deadline stays anchored at t=120ms (due=180ms).
+        buf.push(test_meta(base, 6, 1, 140), [5]);
+        assert!(!buf.update_video_recovery(Some(base + Duration::from_millis(150)), deadline));
+        assert_eq!(buf.poll_timeout(None), Some(base + Duration::from_millis(180)));
+
+        // RTX recovers packet 4 at t=155ms, and tail packet 7 arrives at t=195ms -> completes!
+        buf.push(test_meta(base, 4, 1, 155), [4]);
+        assert!(!buf.update_video_recovery(Some(base + Duration::from_millis(185)), deadline));
+        buf.push(test_meta(base, 7, 1, 195), [9]);
+        let done = base + Duration::from_millis(195);
+        assert!(!buf.update_video_recovery(Some(done), deadline));
+        let frame = buf.pop(done, None).unwrap().unwrap();
+        assert!(frame.contiguous);
+        assert_eq!(frame.data, vec![1, 5, 5, 4, 5, 5, 9]);
+    }
+
+    #[test]
+    fn slow_idr_with_unrecovered_mid_frame_gap_expires_after_window() {
+        let base = Instant::now();
+        let mut buf = DepacketizingBuffer::new(CodecDepacketizer::Boxed(Box::new(TestDepack)), 8);
+        let deadline = |_: Range<SeqNo>, at: Instant| at.checked_add(Duration::from_millis(60));
+
+        buf.push(test_meta(base, 1, 1, 0), [1]);
+        buf.push(test_meta(base, 2, 1, 50), [5]);
+        buf.push(test_meta(base, 3, 1, 100), [5]);
+        // Seq 4 permanently lost; seq 5 arrives at t=130ms, seq 6 at t=160ms, seq 7 at t=185ms.
+        buf.push(test_meta(base, 5, 1, 130), [5]);
+        buf.push(test_meta(base, 6, 1, 160), [5]);
+        assert!(!buf.update_video_recovery(Some(base + Duration::from_millis(189)), deadline));
+        buf.push(test_meta(base, 7, 1, 185), [9]);
+        // Must still expire at t=190ms (130ms + 60ms), never sliding forever.
+        assert!(buf.update_video_recovery(Some(base + Duration::from_millis(190)), deadline));
+    }
+
+    #[test]
+    fn slow_idr_with_missing_tail_and_incomplete_next_frame_gets_full_nack_window() {
+        let base = Instant::now();
+        let mut buf = DepacketizingBuffer::new(CodecDepacketizer::Boxed(Box::new(TestDepack)), 8);
+        let deadline = |_: Range<SeqNo>, at: Instant| at.checked_add(Duration::from_millis(60));
+
+        // Frame 1 (IDR) arrives gap-free over 100ms, then loses its tail (seq 4).
+        buf.push(test_meta(base, 1, 1, 0), [1]);
+        buf.push(test_meta(base, 2, 1, 50), [5]);
+        buf.push(test_meta(base, 3, 1, 100), [5]);
+        assert!(!buf.update_video_recovery(Some(base + Duration::from_millis(100)), deadline));
+
+        // Frame 2 starts arriving (incomplete: head only) at t=120ms, exposing missing tail seq 4.
+        buf.push(test_meta(base, 5, 2, 120), [1]);
+        assert!(!buf.update_video_recovery(Some(base + Duration::from_millis(120)), deadline));
+        assert_eq!(buf.poll_timeout(None), Some(base + Duration::from_millis(180)));
+
+        // RTX recovers tail seq 4 at t=150ms -> Frame 1 completes cleanly!
+        buf.push(test_meta(base, 4, 1, 150), [9]);
+        let done = base + Duration::from_millis(150);
+        assert!(!buf.update_video_recovery(Some(done), deadline));
+        let frame = buf.pop(done, None).unwrap().unwrap();
+        assert!(frame.contiguous);
+        assert_eq!(frame.data, vec![1, 5, 5, 9]);
     }
 
     /// Repeated output/deadline polls share a scan; consuming frames retains the suffix.

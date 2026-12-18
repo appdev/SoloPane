@@ -29,6 +29,10 @@ pub const FRAME_META_LEN: usize = 18;
 pub const RTP_VIDEO_SLOTS: usize = 4;
 /// Idle timeout before a video slot is reclaimed for another window.
 pub const SLOT_IDLE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Maximum backoff interval between consecutive unfulfilled PLIs on the same stream.
+const MAX_KEYFRAME_REQUEST_INTERVAL: Duration = Duration::from_secs(2);
+/// Continuous clean decoding required after an IDR before PLI backoff resets to 600 ms.
+const PLI_BACKOFF_RESET_HOLD: Duration = Duration::from_secs(2);
 
 /// Per-frame metadata carried in the `urn:openuu:frame-meta` RTP header extension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -331,6 +335,57 @@ impl SlotTable {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+struct PliThrottle {
+    last_at: Option<Instant>,
+    consecutive: u32,
+    healthy_since: Option<Instant>,
+}
+
+impl PliThrottle {
+    fn cooldown(&self) -> Duration {
+        let shift = self.consecutive.saturating_sub(1).min(2);
+        MIN_KEYFRAME_REQUEST_INTERVAL
+            .saturating_mul(1u32 << shift)
+            .min(MAX_KEYFRAME_REQUEST_INTERVAL)
+    }
+
+    fn ready(&self, now: Instant) -> bool {
+        self.last_at
+            .is_none_or(|t| now.saturating_duration_since(t) >= self.cooldown())
+    }
+
+    fn record(&mut self, now: Instant) {
+        self.last_at = Some(now);
+        self.consecutive = self.consecutive.saturating_add(1);
+        self.healthy_since = None;
+    }
+
+    fn on_loss(&mut self, now: Instant) {
+        if let Some(since) = self.healthy_since {
+            if now.saturating_duration_since(since) >= PLI_BACKOFF_RESET_HOLD {
+                self.consecutive = 0;
+            }
+        }
+        self.healthy_since = None;
+    }
+
+    fn on_clean_frame(&mut self, is_keyframe: bool, now: Instant) {
+        match self.healthy_since {
+            None => {
+                if is_keyframe {
+                    self.healthy_since = Some(now);
+                }
+            }
+            Some(since) => {
+                if now.saturating_duration_since(since) >= PLI_BACKOFF_RESET_HOLD {
+                    self.consecutive = 0;
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct RecvWindowState {
     awaiting_idr: bool,
@@ -338,19 +393,20 @@ struct RecvWindowState {
     last_timestamp_us: u64,
     last_idr_timestamp_us: u64,
     last_idr_from_rtp: bool,
-    last_ask_at: Option<Instant>,
+    pli: PliThrottle,
 }
 
 /// Client-side per-window decode gate shared by the RTP and DataChannel video paths.
 ///
 /// Once a window's reference chain breaks (RTP gap, stale/interleaved frame), every P-frame is
-/// withheld from the decoder until an IDR arrives, and a keyframe is re-requested at most every
-/// `MIN_KEYFRAME_REQUEST_INTERVAL` on *every* arriving frame. A lost or host-throttled request
-/// therefore cannot leave the window frozen.
+/// withheld from the decoder until an IDR arrives, and a keyframe is re-requested with backoff
+/// (`MIN_KEYFRAME_REQUEST_INTERVAL` -> 2x -> `MAX_KEYFRAME_REQUEST_INTERVAL`, throttled per both
+/// window and RTP `mid`). A lost or host-throttled request therefore cannot leave the window
+/// frozen, while persistent congestion cannot trigger a PLI/IDR storm.
 #[derive(Debug, Default)]
 pub struct RtpVideoReceiver {
     windows: HashMap<u32, RecvWindowState>,
-    last_pli_by_mid: HashMap<Mid, Instant>,
+    last_pli_by_mid: HashMap<Mid, PliThrottle>,
     last_window: HashMap<Mid, u32>,
     ingress: HashMap<Mid, Option<(u64, u64, u64)>>,
 }
@@ -364,6 +420,7 @@ impl RtpVideoReceiver {
         timestamp_us: u64,
         broken: bool,
         from_rtp: bool,
+        mid: Option<Mid>,
         now: Instant,
     ) -> (bool, bool) {
         if self.windows.len() >= 256 && !self.windows.contains_key(&window_id) {
@@ -425,12 +482,32 @@ impl RtpVideoReceiver {
             }
             true
         };
-        let ask = state.awaiting_idr
-            && state
-                .last_ask_at
-                .is_none_or(|t| now.saturating_duration_since(t) >= MIN_KEYFRAME_REQUEST_INTERVAL);
+        if deliver {
+            state.pli.on_clean_frame(is_keyframe, now);
+            if let Some(m) = mid {
+                if let Some(p) = self.last_pli_by_mid.get_mut(&m) {
+                    p.on_clean_frame(is_keyframe, now);
+                }
+            }
+        } else if state.awaiting_idr {
+            state.pli.on_loss(now);
+            if let Some(m) = mid {
+                if let Some(p) = self.last_pli_by_mid.get_mut(&m) {
+                    p.on_loss(now);
+                }
+            }
+        }
+        let mid_ready = mid.is_none_or(|m| {
+            self.last_pli_by_mid
+                .get(&m)
+                .is_none_or(|p| p.ready(now))
+        });
+        let ask = state.awaiting_idr && state.pli.ready(now) && mid_ready;
         if ask {
-            state.last_ask_at = Some(now);
+            state.pli.record(now);
+            if let Some(m) = mid {
+                self.last_pli_by_mid.entry(m).or_default().record(now);
+            }
         }
         (deliver, ask)
     }
@@ -458,6 +535,7 @@ impl RtpVideoReceiver {
             meta.timestamp_us,
             !contiguous,
             true,
+            Some(mid),
             now,
         );
         let frame = deliver.then(|| VideoFrame {
@@ -497,22 +575,21 @@ impl RtpVideoReceiver {
         );
     }
 
-    pub(super) fn dropped(&mut self, id: u32, now: Instant) -> bool {
-        self.gate(id, false, 0, true, false, now).1
+    pub(super) fn dropped(&mut self, id: u32, mid: Option<Mid>, now: Instant) -> bool {
+        self.gate(id, false, 0, true, mid.is_some(), mid, now).1
     }
 
     /// An RTP frame without a decodable `FrameMeta` cannot be attributed to a window. It is
     /// dropped; returns whether to PLI the media section (throttled per `mid`).
     pub fn on_media_without_meta(&mut self, mid: Mid, now: Instant) -> bool {
         if let Some(&id) = self.last_window.get(&mid) {
-            return self.dropped(id, now);
+            return self.dropped(id, Some(mid), now);
         }
-        let allowed = self
-            .last_pli_by_mid
-            .get(&mid)
-            .is_none_or(|t| now.saturating_duration_since(*t) >= MIN_KEYFRAME_REQUEST_INTERVAL);
+        let throttle = self.last_pli_by_mid.entry(mid).or_default();
+        throttle.on_loss(now);
+        let allowed = throttle.ready(now);
         if allowed {
-            self.last_pli_by_mid.insert(mid, now);
+            throttle.record(now);
         }
         allowed
     }
@@ -526,7 +603,7 @@ impl RtpVideoReceiver {
         timestamp_us: u64,
         now: Instant,
     ) -> (bool, bool) {
-        self.gate(window_id, is_keyframe, timestamp_us, false, false, now)
+        self.gate(window_id, is_keyframe, timestamp_us, false, false, None, now)
     }
 
     #[cfg(test)]
@@ -594,28 +671,118 @@ mod gate_tests {
     }
 
     #[test]
-    fn awaiting_idr_retries_pli_every_600ms_on_contiguous_frames() {
+    fn awaiting_idr_retries_pli_with_backoff_and_resets_on_idr() {
         let mut rx = RtpVideoReceiver::default();
         let mid = Mid::from("v0");
         let t0 = Instant::now();
         let (f, pli) = rx.on_media_data(mid, VideoCodec::H264, false, meta(0, 1), vec![], t0);
         assert!(f.is_none() && pli);
         // The PLI was lost (or throttled by the host). Later frames are contiguous P-frames:
-        // they stay withheld and a PLI is re-sent every 600 ms until an IDR arrives.
-        let mut plis = 0;
-        for i in 1..=60u64 {
-            let at = t0 + Duration::from_millis(i * 33);
+        // they stay withheld and PLIs back off 600 ms -> 1200 ms -> 2000 ms (cap).
+        let mut pli_times_ms = Vec::new();
+        for i in 1..=130u64 {
+            let ms = i * 33;
+            let at = t0 + Duration::from_millis(ms);
             let (f, pli) =
                 rx.on_media_data(mid, VideoCodec::H264, true, meta(0, 1 + i), vec![], at);
             assert!(f.is_none(), "P-frame decoded while awaiting IDR");
-            plis += pli as u32;
+            if pli {
+                pli_times_ms.push(ms);
+            }
         }
-        assert_eq!(plis, 3, "retries at ~600/1200/1800 ms within 1.98 s");
-        let at = t0 + Duration::from_millis(2_100);
+        // Retries land at >=600ms (627), +1200ms (1848), +2000ms (3861).
+        assert_eq!(pli_times_ms.len(), 3, "expected 3 backed-off retries, got {pli_times_ms:?}");
+        assert!(pli_times_ms[0] >= 600 && pli_times_ms[0] < 650);
+        assert!(pli_times_ms[1] - pli_times_ms[0] >= 1200);
+        assert!(pli_times_ms[2] - pli_times_ms[1] >= 2000);
+
+        let idr_at = t0 + Duration::from_millis(4_500);
         let (f, _) =
-            rx.on_media_data(mid, VideoCodec::H264, true, meta(VIDEO_FLAG_KEYFRAME, 100), vec![], at);
+            rx.on_media_data(mid, VideoCodec::H264, true, meta(VIDEO_FLAG_KEYFRAME, 200), vec![], idr_at);
         assert!(f.is_some());
         assert!(!rx.is_awaiting_idr(9));
+
+        // Breaking within 2 s of an IDR must NOT reset backoff (stays at 2000 ms, not 600 ms).
+        let early_loss = idr_at + Duration::from_millis(700);
+        let (_, pli) = rx.on_media_data(mid, VideoCodec::H264, false, meta(0, 201), vec![], early_loss);
+        assert!(!pli, "loss <2s after IDR must honor existing 2000 ms backoff from last PLI");
+
+        // Recover with a second IDR and stay healthy for >= 2 s before backoff resets to 600 ms.
+        let idr2_at = idr_at + Duration::from_millis(1_500);
+        let (f, _) =
+            rx.on_media_data(mid, VideoCodec::H264, true, meta(VIDEO_FLAG_KEYFRAME, 210), vec![], idr2_at);
+        assert!(f.is_some());
+        for i in 1..=70u64 {
+            let at = idr2_at + Duration::from_millis(i * 33);
+            let (f, pli) = rx.on_media_data(mid, VideoCodec::H264, true, meta(0, 210 + i), vec![], at);
+            assert!(f.is_some() && !pli);
+        }
+        let fresh_loss = idr2_at + Duration::from_millis(2_500);
+        let (_, pli) = rx.on_media_data(mid, VideoCodec::H264, false, meta(0, 300), vec![], fresh_loss);
+        assert!(pli, "fresh loss after >=2s healthy run must immediately send PLI");
+        let (_, pli) = rx.on_media_data(
+            mid,
+            VideoCodec::H264,
+            true,
+            meta(0, 301),
+            vec![],
+            fresh_loss + Duration::from_millis(600),
+        );
+        assert!(pli, "backoff must reset to 600 ms after >=2s healthy post-IDR decode");
+    }
+
+    #[test]
+    fn repeated_idr_then_quick_break_escalates_pli_backoff_instead_of_looping_at_600ms() {
+        let mut rx = RtpVideoReceiver::default();
+        let mid = Mid::from("v3");
+        let t0 = Instant::now();
+
+        // Cycle 1: loss at t=0 -> PLI #1, IDR arrives at t=100ms, next frame breaks at t=600ms -> PLI #2.
+        assert!(rx.on_media_data(mid, VideoCodec::H264, false, meta(0, 1), vec![], t0).1);
+        assert!(rx.on_media_data(mid, VideoCodec::H264, true, meta(VIDEO_FLAG_KEYFRAME, 2), vec![], t0 + Duration::from_millis(100)).0.is_some());
+        assert!(rx.on_media_data(mid, VideoCodec::H264, false, meta(0, 3), vec![], t0 + Duration::from_millis(600)).1);
+
+        // Cycle 2: IDR arrives at t=700ms, breaks again at t=1200ms (only 600ms since PLI #2).
+        // Backoff is now 1200ms -> must NOT fire at t=1200ms, only at t=1800ms.
+        assert!(rx.on_media_data(mid, VideoCodec::H264, true, meta(VIDEO_FLAG_KEYFRAME, 4), vec![], t0 + Duration::from_millis(700)).0.is_some());
+        assert!(!rx.on_media_data(mid, VideoCodec::H264, false, meta(0, 5), vec![], t0 + Duration::from_millis(1200)).1);
+        assert!(rx.on_media_data(mid, VideoCodec::H264, true, meta(0, 6), vec![], t0 + Duration::from_millis(1800)).1);
+
+        // Cycle 3: IDR arrives at t=1900ms, breaks again at t=3000ms (1200ms since PLI #3).
+        // Backoff is now 2000ms -> must NOT fire at t=3000ms, only at t=3800ms.
+        assert!(rx.on_media_data(mid, VideoCodec::H264, true, meta(VIDEO_FLAG_KEYFRAME, 7), vec![], t0 + Duration::from_millis(1900)).0.is_some());
+        assert!(!rx.on_media_data(mid, VideoCodec::H264, false, meta(0, 8), vec![], t0 + Duration::from_millis(3000)).1);
+        assert!(rx.on_media_data(mid, VideoCodec::H264, true, meta(0, 9), vec![], t0 + Duration::from_millis(3800)).1);
+    }
+
+    #[test]
+    fn mid_pli_throttle_prevents_duplicate_pli_across_expired_and_media_data() {
+        let mut rx = RtpVideoReceiver::default();
+        let mid = Mid::from("v2");
+        let t0 = Instant::now();
+        // First expiry happens before any frame with FrameMeta populated last_window[mid].
+        assert!(rx.on_media_without_meta(mid, t0));
+        // 50 ms later a non-contiguous P-frame arrives on the same mid: must NOT double-PLI.
+        let (f, pli) = rx.on_media_data(
+            mid,
+            VideoCodec::H264,
+            false,
+            meta(0, 10),
+            vec![],
+            t0 + Duration::from_millis(50),
+        );
+        assert!(f.is_none());
+        assert!(!pli, "same mid must stay throttled across expired -> media_data");
+        // At 600 ms the retry PLI is allowed.
+        let (f, pli) = rx.on_media_data(
+            mid,
+            VideoCodec::H264,
+            true,
+            meta(0, 11),
+            vec![],
+            t0 + Duration::from_millis(600),
+        );
+        assert!(f.is_none() && pli);
     }
 
     #[test]

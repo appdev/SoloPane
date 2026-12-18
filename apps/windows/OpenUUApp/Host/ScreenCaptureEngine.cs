@@ -405,9 +405,13 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
         }
 
         if (q.Mode == StreamQualityModes.Locked)
+        {
             targetMaxPx = q.MaxLongEdge > 0
                 ? Math.Clamp(q.MaxLongEdge, 64, StreamQualityModes.LockedLongEdge)
                 : StreamQualityModes.LockedLongEdge;
+            if (tier == StreamNetworkTier.WanDirect && budget is { Cc: true } && budget.MaxBitrateKbps <= 1_500)
+                targetMaxPx = MathF.Min(targetMaxPx, 1920f);
+        }
         else if (budget != null)
             targetMaxPx = MathF.Min(targetMaxPx, budget.MaxLongEdge);
         float maxPhysEdge = Math.Max(encW, encH);
@@ -656,7 +660,22 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                 reportedW = dims.ReportedW;
                 reportedH = dims.ReportedH;
                 int bitrate = ComputeBitrate(dims.EncW, dims.EncH, effFps, tier, rtt, cong, q, originalRamp);
-                if (budget != null) bitrate = Math.Min(bitrate, budget.MaxBitrateKbps * 1000);
+                if (tier == StreamNetworkTier.WanDirect && budget is { Cc: true }
+                    && q.Mode is 0 or 1 or StreamQualityModes.Locked)
+                {
+                    // On cc=true RTP direct links, follow the BWE budget directly (capped only by a
+                    // content-based upper bound up to 25 Mbps and any explicit client cap).
+                    long ccPixels = (long)dims.EncW * dims.EncH;
+                    double ccFpsFactor = 0.25 + 0.75 * (Math.Clamp(effFps, 20, 60) / 60.0);
+                    long contentCap = Math.Min(25_000_000L, Math.Max(1_000_000L, (long)(ccPixels * 3.0 * ccFpsFactor)));
+                    bitrate = (int)Math.Min((long)budget.MaxBitrateKbps * 1000L, contentCap);
+                    if (q.MaxBitrateKbps > 0)
+                        bitrate = Math.Min(bitrate, Math.Max(100_000, q.MaxBitrateKbps * 1000));
+                }
+                else if (budget != null)
+                {
+                    bitrate = Math.Min(bitrate, budget.MaxBitrateKbps * 1000);
+                }
                 bool locked = q.Mode == StreamQualityModes.Locked;
                 long pixels = (long)dims.EncW * dims.EncH;
                 if (locked && tier != StreamNetworkTier.Lan && budget is not { Cc: true })

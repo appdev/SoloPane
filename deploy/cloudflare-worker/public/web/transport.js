@@ -5,7 +5,7 @@
 //    using free public STUN (LAN IPv4 / Global IPv6 / Cone NAT -> 0 relay bandwidth!).
 // 4. Seamlessly stays on / falls back to existing `iroh-relay` when double Symmetric NAT4 blocks UDP.
 
-import { browserStun, candidateType } from "./stun.js?v=0.13.0-latency2";
+import { browserStun, candidateType } from "./stun.js?v=0.13.0-b5a";
 
 export const DEFAULT_COORD_URL = "https://openuu.1kb.ren";
 export const DEFAULT_RELAY_URL = "https://openuu-relay.1kb.ren";
@@ -16,6 +16,11 @@ const DC_KIND_VIDEO = 0x01;
 const DC_KIND_AUDIO = 0x02;
 const DC_CHUNK_HEADER_LEN = 9;
 const DC_MAX_CHUNK_PAYLOAD = 15_000;
+const DC_MAX_CHUNKS = Math.ceil((16 * 1024 * 1024 + 23) / DC_MAX_CHUNK_PAYLOAD);
+const VIDEO_FLAG_KEYFRAME = 0x01;
+const AUDIO_FLAG_CONFIG = 0x02;
+const VIDEO_EXPIRY_MS = 200;
+const KEYFRAME_INTERVAL_MS = 600;
 
 const SIGNAL_OFFER = 0;
 const SIGNAL_ANSWER = 1;
@@ -30,9 +35,9 @@ let wasmModulePromise = null;
 export async function ensureWasmLoaded() {
   if (!wasmModulePromise) {
     wasmModulePromise = (async () => {
-      const mod = await import("./pkg/openuu_web.js?v=0.13.0-latency2");
+      const mod = await import("./pkg/openuu_web.js?v=0.13.0-b5a");
       await mod.default({
-        module_or_path: new URL("./pkg/openuu_web_bg.wasm?v=0.13.0-latency2", import.meta.url),
+        module_or_path: new URL("./pkg/openuu_web_bg.wasm?v=0.13.0-b5a", import.meta.url),
       });
       return mod;
     })();
@@ -113,6 +118,19 @@ class ChunkReassembler {
     this.pending = new Map();
   }
 
+  remove(entry) {
+    clearTimeout(entry.timer);
+    this.pending.delete(entry.key);
+  }
+
+  clear() {
+    for (const entry of this.pending.values()) this.remove(entry);
+  }
+
+  expire(entry) {
+    this.remove(entry);
+  }
+
   push(chunk) {
     if (!chunk || chunk.length < DC_CHUNK_HEADER_LEN) return null;
     const dv = new DataView(chunk.buffer, chunk.byteOffset, chunk.byteLength);
@@ -120,37 +138,41 @@ class ChunkReassembler {
     const msgId = dv.getUint32(1, false);
     const idx = dv.getUint16(5, false);
     const total = dv.getUint16(7, false);
-    if (total === 0 || idx >= total) return null;
+    if (total === 0 || idx >= total || total > DC_MAX_CHUNKS) return null;
     const body = chunk.subarray(DC_CHUNK_HEADER_LEN);
+    if (body.length > DC_MAX_CHUNK_PAYLOAD) return null;
     if (total === 1) {
-      return { kind, payload: body };
-    }
-
-    if (this.pending.size > 64) {
-      const now = performance.now();
-      for (const [k, v] of this.pending.entries()) {
-        if (now - v.createdAt > 8000) this.pending.delete(k);
-      }
+      return { kind, msgId, payload: body };
     }
 
     const key = `${kind}:${msgId}`;
     let entry = this.pending.get(key);
     if (!entry) {
+      if (this.pending.size >= 64) this.expire(this.pending.values().next().value);
       entry = {
+        key,
+        msgId,
         kind,
         total,
         received: 0,
         parts: new Array(total),
         totalBytes: 0,
-        createdAt: performance.now(),
+        windowId: null,
       };
+      // A partial frame must expire even if the desktop goes idle.
+      if (kind !== DC_KIND_CONTROL) {
+        entry.timer = setTimeout(() => this.expire(entry), kind === DC_KIND_VIDEO ? VIDEO_EXPIRY_MS : 8000);
+      }
       this.pending.set(key, entry);
     }
-    if (entry.total !== total) {
-      this.pending.delete(key);
+    if (entry.total !== total || entry.retired) {
+      this.expire(entry);
       return null;
     }
     if (!entry.parts[idx]) {
+      if (kind === DC_KIND_VIDEO && idx === 0 && body.length >= 7) {
+        entry.windowId = dv.getUint32(DC_CHUNK_HEADER_LEN + 3, false);
+      }
       const copy = new Uint8Array(body.length);
       copy.set(body);
       entry.parts[idx] = copy;
@@ -158,16 +180,136 @@ class ChunkReassembler {
       entry.totalBytes += copy.length;
     }
     if (entry.received === entry.total) {
-      this.pending.delete(key);
+      this.remove(entry);
       const assembled = new Uint8Array(entry.totalBytes);
       let off = 0;
       for (const p of entry.parts) {
         assembled.set(p, off);
         off += p.length;
       }
-      return { kind: entry.kind, payload: assembled };
+      return { kind, msgId, payload: assembled };
     }
     return null;
+  }
+}
+
+function emptyStats() {
+  return { frames: 0, dropped: 0, expired: 0, stalls100: 0, stalls250: 0 };
+}
+
+// Message IDs span all video windows. Timestamps and decoder reference chains do not.
+export class UnorderedMediaReceiver extends ChunkReassembler {
+  constructor(requestKeyframe) {
+    super();
+    this.requestKeyframe = requestKeyframe;
+    this.windows = new Map();
+    this.clear();
+  }
+
+  clear() {
+    super.clear();
+    this.windows.clear();
+    this.lastVideoMsgId = null;
+    this.lastAudioTimestampUs = 0;
+  }
+
+  state(id) {
+    if (!this.windows.has(id)) {
+      if (this.windows.size >= 256) this.windows.delete(this.windows.keys().next().value);
+      this.windows.set(id, {
+        lastTimestampUs: 0, awaitingIdr: true, lastKeyframeReqAt: -Infinity,
+        lastArrival: null, stats: emptyStats(),
+      });
+    }
+    return this.windows.get(id);
+  }
+
+  recover(id, now) {
+    const s = this.state(id);
+    s.awaitingIdr = true;
+    if (now - s.lastKeyframeReqAt >= KEYFRAME_INTERVAL_MS) {
+      s.lastKeyframeReqAt = now;
+      this.requestKeyframe(id);
+    }
+  }
+
+  lost(windowId, now, count, recoveringId) {
+    const ids = windowId === null ? this.windows.keys() : [windowId];
+    for (const id of ids) {
+      this.state(id).stats.expired += count;
+      if (id !== recoveringId) this.recover(id, now);
+    }
+  }
+
+  advance(msgId, now, recoveringId) {
+    const previous = this.lastVideoMsgId;
+    // Compare in the forward half of the u32 sequence space, including wrap to zero.
+    const distance = previous === null ? 0x80000000 : (msgId - previous) >>> 0;
+    if (previous !== null && (distance === 0 || distance >= 0x80000000)) return false;
+    this.lastVideoMsgId = msgId;
+    if (distance === 1) return true;
+
+    // Never decode across a hole. Charge known partial frames only to their owner.
+    let missing = previous === null ? 0 : distance - 1;
+    for (const entry of this.pending.values()) {
+      const behind = (msgId - entry.msgId) >>> 0;
+      if (entry.kind === DC_KIND_VIDEO && behind > 0 && behind < distance) {
+        this.remove(entry);
+        if (!entry.retired) this.lost(entry.windowId, now, 1, recoveringId);
+        if (missing) missing--;
+      }
+    }
+    if (missing > 0) this.lost(null, now, missing, recoveringId);
+    return true;
+  }
+
+  expire(entry) {
+    this.remove(entry);
+    const now = performance.now();
+    if (entry.kind === DC_KIND_VIDEO && this.advance(entry.msgId, now) && !entry.retired) {
+      this.lost(entry.windowId, now, 1);
+    }
+  }
+
+  acceptVideo(msgId, { window_id: id, timestamp_us: ts, flags }, now = performance.now()) {
+    const s = this.state(id);
+    const idr = (flags & VIDEO_FLAG_KEYFRAME) !== 0;
+    const stale = idr ? ts < s.lastTimestampUs : ts <= s.lastTimestampUs;
+    const forward = this.advance(msgId, now, idr && !stale ? id : null);
+    if (stale || (!idr && (!forward || s.awaitingIdr))) {
+      s.stats.dropped++;
+      if (!idr) this.recover(id, now);
+      return false;
+    }
+    s.awaitingIdr = false;
+    s.lastTimestampUs = ts;
+    if (s.lastArrival !== null) {
+      const gap = now - s.lastArrival;
+      if (gap > 100) s.stats.stalls100++;
+      if (gap > 250) s.stats.stalls250++;
+    }
+    s.lastArrival = now;
+    s.stats.frames++;
+    return true;
+  }
+
+  acceptAudio({ flags, timestamp_us: ts }) {
+    if (flags & AUDIO_FLAG_CONFIG) return true;
+    if (ts < this.lastAudioTimestampUs) return false;
+    this.lastAudioTimestampUs = ts;
+    return true;
+  }
+
+  report() {
+    for (const [id, s] of this.windows) {
+      const { frames, dropped, expired, stalls100, stalls250 } = s.stats;
+      if (!frames && !dropped && !expired) continue;
+      console.debug(
+        `video smoothness window=${id} frames=${frames} dropped=${dropped} expired=${expired}` +
+        ` stalls_100ms=${stalls100} stalls_250ms=${stalls250}`
+      );
+      s.stats = emptyStats();
+    }
   }
 }
 
@@ -197,7 +339,10 @@ export class OpenUUHybridClient {
     this.helloAck = null;
     this.ctrlMsgId = 1;
     this.ctrlReassembler = new ChunkReassembler();
-    this.mediaReassembler = new ChunkReassembler();
+    this.mediaReassembler = new UnorderedMediaReceiver((window_id) => {
+      this.sendControl({ type: "request_keyframe", window_id });
+    });
+    this.smoothnessTimer = null;
     this.fallbackTimer = null;
     this.pingTimer = null;
     this.closed = false;
@@ -370,7 +515,10 @@ export class OpenUUHybridClient {
 
     const dcCtrl = pc.createDataChannel("openuu-ctrl", { ordered: true });
     dcCtrl.binaryType = "arraybuffer";
-    const dcMedia = pc.createDataChannel("openuu-media", { ordered: true });
+    const dcMedia = pc.createDataChannel("openuu-media", {
+      ordered: false,
+      maxPacketLifeTime: 120,
+    });
     dcMedia.binaryType = "arraybuffer";
     this.dcCtrl = dcCtrl;
     this.dcMedia = dcMedia;
@@ -383,6 +531,7 @@ export class OpenUUHybridClient {
         dcMedia.readyState === "open"
       ) {
         this.p2pActive = true;
+        this.smoothnessTimer = setInterval(() => this.mediaReassembler.report(), 10_000);
         this.webrtcDiag.reason = "";
         if (this.fallbackTimer) {
           clearTimeout(this.fallbackTimer);
@@ -418,6 +567,11 @@ export class OpenUUHybridClient {
       try {
         if (assembled.kind === DC_KIND_VIDEO) {
           const h = this.wasm.parse_video_frame_header(assembled.payload);
+          if (h.header_len + h.payload_len !== assembled.payload.length) {
+            this.mediaReassembler.recover(h.window_id, performance.now());
+            return;
+          }
+          if (!this.mediaReassembler.acceptVideo(assembled.msgId, h)) return;
           const body = assembled.payload.subarray(h.header_len, h.header_len + h.payload_len);
           this.callbacks.onVideoFrame?.(
             h.codec,
@@ -430,6 +584,8 @@ export class OpenUUHybridClient {
           );
         } else if (assembled.kind === DC_KIND_AUDIO) {
           const h = this.wasm.parse_audio_frame_header(assembled.payload);
+          if (h.header_len + h.payload_len !== assembled.payload.length) return;
+          if (!this.mediaReassembler.acceptAudio(h)) return;
           const body = assembled.payload.subarray(h.header_len, h.header_len + h.payload_len);
           this.callbacks.onAudioFrame?.(
             h.codec,
@@ -558,6 +714,8 @@ export class OpenUUHybridClient {
     // Only instruct Host to destroy its WebRTC bridge on genuine failure/close; on soft timeout
     // keep the bridge alive so delayed LAN/WAN ICE completion can still auto-upgrade to P2P.
     if (hardTeardown) {
+      if (this.dcMedia) this.dcMedia.onmessage = null;
+      this.clearMedia();
       // Some browsers have no Network Information API. Retry the full pool
       // on the next connection if the cached ICE path stopped working.
       if (reason === "ice_failed" || reason === "ice_disconnected") browserStun.invalidate();
@@ -731,9 +889,25 @@ export class OpenUUHybridClient {
     return blobId;
   }
 
+  forgetVideoWindow(id) {
+    this.mediaReassembler.windows.delete(id);
+    // Keep the ID accounted for until expiry, without asking a closed window for an IDR.
+    for (const entry of this.mediaReassembler.pending.values()) {
+      if (entry.windowId === id) entry.retired = true;
+    }
+  }
+
+  clearMedia() {
+    clearInterval(this.smoothnessTimer);
+    this.smoothnessTimer = null;
+    this.mediaReassembler.clear();
+    this.ctrlReassembler.clear();
+  }
+
   close(notify = false) {
     if (this.closed) return;
     this.closed = true;
+    this.clearMedia();
     if (this.fallbackTimer) {
       clearTimeout(this.fallbackTimer);
       this.fallbackTimer = null;

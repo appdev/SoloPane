@@ -1169,3 +1169,62 @@ fn sim_audio_only_sctp_bufferbloat_does_not_collapse_rtp_budget() {
     assert!(bwe_budget.max_bitrate_kbps > 0);
     assert_eq!(combined.max_bitrate_kbps, bwe_budget.max_bitrate_kbps);
 }
+
+/// Regression: A large 4K Retina IDR (~100 KB) serializing across a constrained 1.5 Mbps link
+/// takes ~530 ms (> 60 ms recovery cap). Losing a single packet ~200 ms into the IDR must get a
+/// full NACK/RTX window anchored to gap detection rather than expiring immediately and triggering
+/// a PLI/IDR storm.
+#[test]
+fn sim_slow_large_idr_survives_mid_frame_loss_without_pli_storm() {
+    let mut sim = SimPair::new(1_500_000, 512_000, Duration::from_millis(10), true);
+    let mut ts_us = 1_750_000_000_000u64;
+
+    // Warm up with a small IDR + P-frames so BWE/RTT settle cleanly.
+    for i in 0..10u64 {
+        sim.send_video(make_annexb_frame(
+            VideoCodec::H264,
+            i == 0,
+            1,
+            ts_us,
+            if i == 0 { 16_000 } else { 4_000 },
+        ));
+        sim.advance(Duration::from_millis(33));
+        ts_us += 33_333;
+    }
+    let received_before = sim.received_rtp_frames.len();
+    assert!(received_before >= 9, "warm-up frames must arrive cleanly");
+
+    // Drop exactly one large RTP media packet (~35th packet, >200 ms into the 100 KB IDR).
+    let mut seen_large_rtp = 0u32;
+    sim.h2c.drop_next_matching = Some(Box::new(move |pkt: &[u8]| {
+        if pkt.len() > 900 && pkt[0] >= 128 && pkt[0] < 192 {
+            seen_large_rtp += 1;
+            seen_large_rtp == 35
+        } else {
+            false
+        }
+    }));
+
+    // Send a 100 KB IDR followed by normal P-frames.
+    sim.send_video(make_annexb_frame(VideoCodec::H264, true, 1, ts_us, 100_000));
+    ts_us += 50_000;
+    for _ in 0..20 {
+        sim.advance(Duration::from_millis(50));
+        sim.send_video(make_annexb_frame(VideoCodec::H264, false, 1, ts_us, 4_000));
+        ts_us += 50_000;
+    }
+    sim.advance(Duration::from_millis(400));
+
+    assert_eq!(sim.h2c.dropped_loss, 1, "test must drop exactly one mid-IDR packet");
+    assert!(
+        sim.pli_sent.is_empty(),
+        "mid-IDR packet recovered via NACK/RTX must not trigger PLI storm, got {:?}",
+        sim.pli_sent
+    );
+    assert!(
+        sim.received_rtp_frames[received_before..]
+            .iter()
+            .any(|(_, f)| f.is_keyframe() && f.payload.len() >= 100_000),
+        "100 KB IDR must complete and be delivered intact"
+    );
+}

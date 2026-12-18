@@ -6,7 +6,7 @@
 // - Always-on-top Document Picture-in-Picture (Chrome/Edge 116+)
 // - Native CJK IME input, cross-OS shortcut translation, clipboard sync, drag-drop file transfer
 
-import { detectLang, setLang, t } from "./i18n.js?v=0.13.0-latency2";
+import { detectLang, setLang, t } from "./i18n.js?v=0.13.0-b5a";
 import {
   CODE_TO_MAC_KEYCODE,
   buildModifierMask,
@@ -14,24 +14,24 @@ import {
   isSelectNavigationKey,
   createImeInputController,
   createRemoteKeyboardController,
-} from "./keymap.js?v=0.13.0-latency2";
+} from "./keymap.js?v=0.13.0-b5a";
 import {
   probeHevcWebCodecsSupport,
   WindowVideoDecoder,
   RemoteAudioPlayer,
-} from "./media.js?v=0.13.0-latency2";
+} from "./media.js?v=0.13.0-b5a";
 import {
   coalesceMoves, displaySize,
   ENHANCE_STORAGE_KEY,
   normalizeEnhanceLevel,
   paintVideoSource,
-} from "./enhance.js?v=0.13.0-latency2";
+} from "./enhance.js?v=0.13.0-b5a";
 import {
   OpenUUHybridClient,
   DEFAULT_COORD_URL,
   DEFAULT_RELAY_URL,
   DEFAULT_RELAY_AUTH_TOKEN,
-} from "./transport.js?v=0.13.0-latency2";
+} from "./transport.js?v=0.13.0-b5a";
 
 // Tag the master workbench window so child pop-outs spawned by other pop-outs can resolve it directly.
 window.__openuuMaster = true;
@@ -2012,6 +2012,7 @@ function selectActiveWindow(windowId) {
 }
 
 function removeWindowLocally(windowId, notifyHost = false) {
+  state.client?.forgetVideoWindow(windowId);
   const closedInfo = state.windows.get(windowId);
   state.openMainWindows.delete(windowId);
   state.seenInTopology.delete(windowId);
@@ -2186,6 +2187,7 @@ function handleControlEvent(evt) {
         if (!seen.has(wid)) {
           if (isFloatingOverlay(info)) {
             state.windows.delete(wid);
+            state.client?.forgetVideoWindow(wid);
             const dec = state.decoders.get(wid);
             if (dec) {
               dec.close();

@@ -184,17 +184,44 @@ struct IdleRefinementState: Sendable {
     }
 }
 
-/// Bound recovery by a round trip plus decoder time. The transport already
-/// throttles loss reports. Coalesce duplicate surface requests in this interval.
+/// Bound recovery by a round trip plus decoder time, and pace consecutive IDRs by
+/// the last IDR's wire serialization time under the active WAN budget (`bytes * 8 / budget * 2`).
 struct WANKeyframePolicy {
     private var lastForced: TimeInterval?
+    private var lastEncodedAt: TimeInterval?
+    private var lastIDRBytes: Int = 0
 
     mutating func submitted(at now: TimeInterval) { lastForced = now }
 
-    func wait(at now: TimeInterval, rttMs: UInt32) -> TimeInterval {
-        guard let lastForced else { return 0 }
-        let interval = min(0.9, max(0.4, 0.2 + Double(rttMs) / 1000))
-        return max(0, lastForced + interval - now)
+    mutating func encodedIDR(bytes: Int, at now: TimeInterval) {
+        lastIDRBytes = max(0, bytes)
+        lastEncodedAt = now
+    }
+
+    private var lastAnchor: TimeInterval? {
+        switch (lastForced, lastEncodedAt) {
+        case let (a?, b?): max(a, b)
+        case let (a?, nil): a
+        case let (nil, b?): b
+        case (nil, nil): nil
+        }
+    }
+
+    /// Remaining estimated wire serialization time for the last IDR (`bytes * 8 / budgetBps`).
+    func inFlightRemaining(at now: TimeInterval, budgetBps: Int) -> TimeInterval {
+        guard lastIDRBytes > 0, budgetBps > 0, let anchor = lastAnchor else { return 0 }
+        let wireTx = min(2.5, Double(lastIDRBytes * 8) / Double(max(100_000, budgetBps)))
+        return max(0, anchor + wireTx - now)
+    }
+
+    func wait(at now: TimeInterval, rttMs: UInt32, budgetBps: Int = 0) -> TimeInterval {
+        guard let anchor = lastAnchor else { return 0 }
+        let baseInterval = min(0.9, max(0.4, 0.2 + Double(rttMs) / 1000))
+        let bwInterval: TimeInterval = (lastIDRBytes > 0 && budgetBps > 0)
+            ? min(5.0, Double(lastIDRBytes * 8 * 2) / Double(max(100_000, budgetBps)))
+            : 0
+        let interval = max(baseInterval, bwInterval)
+        return max(0, anchor + interval - now)
     }
 }
 
@@ -338,14 +365,37 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     var linkRTTMs: UInt32 = 0
     var clientQuality: ClientStreamQualityConfig = .default
     var relayBudget: RelayStreamBudget? {
-        didSet { if relayBudget?.cc != true { ccBelowFloorSince = nil } }
+        didSet {
+            if relayBudget?.cc != true {
+                ccBelowFloorSince = nil
+                lockedCCEdgeCap = nil
+            } else if let budget = relayBudget {
+                lockedCCEdgeCap = Self.resolveLockedCCEdgeCap(
+                    kbps: budget.maxBitrateKbps,
+                    previous: lockedCCEdgeCap
+                )
+            }
+        }
     }
+    /// Hysteresis-guarded long-edge ceiling for `.locked` on WAN Direct CC links.
+    private var lockedCCEdgeCap: Int?
     /// When a `cc` budget first fell below `ccResolutionDegradeFloorKbps` (1.5 Mbps). Written
     /// only by `refreshCCFloorState()`; dimension getters read it without side effects.
     private var ccBelowFloorSince: TimeInterval?
     private var pendingCCFloorCheck: DispatchWorkItem?
     // Direct paths can have a temporary startup or congestion budget.
     private var activeTransportBudget: RelayStreamBudget? { networkTier == .lan ? nil : relayBudget }
+
+    /// Hysteresis-guarded long-edge ceiling for `.locked` quality on `wanDirect` CC links:
+    /// step down immediately at `<= 1500` (1920) / `<= 4000` (2560), and require a wider margin
+    /// (`>= 3000` / `>= 6000`) to step back up so BWE oscillation cannot trigger resize IDRs.
+    static func resolveLockedCCEdgeCap(kbps: Int, previous: Int?) -> Int {
+        if kbps <= 1_500 { return 1920 }
+        if previous == 1920 && kbps < 3_000 { return 1920 }
+        if kbps <= 4_000 { return 2560 }
+        if previous == 2560 && kbps < 6_000 { return 2560 }
+        return 3840
+    }
 
     /// A `cc == true` budget adjusts bitrate only and never reduces FPS. Resolution may step
     /// down only after severe congestion (< 1.5 Mbps) persists for 3 s. Non-cc budgets always apply.
@@ -538,10 +588,15 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             case .high:
                 targetMaxPx = max(targetMaxPx, networkTier == .lan ? 3200.0 : 2560.0)
             case .locked:
-                // Fix the scale for this source across path, RTT and budget changes.
-                // Allow up to 4K native pixels (3840) so Retina windows encode 1:1 without
-                // fractional downscale + upscale blur. The client can still impose a smaller decoder limit.
-                targetMaxPx = 3840
+                // Allow up to 4K native pixels (3840) on LAN and high-bandwidth direct links,
+                // but cap long edge with hysteresis under tight WAN CC budgets so a 4K Retina
+                // IDR (~117 KB) cannot saturate a 1–3 Mbps uplink or oscillate encoder sizes.
+                if networkTier == .wanDirect, let budget = activeTransportBudget, budget.cc {
+                    let cap = lockedCCEdgeCap ?? Self.resolveLockedCCEdgeCap(kbps: budget.maxBitrateKbps, previous: nil)
+                    targetMaxPx = CGFloat(cap)
+                } else {
+                    targetMaxPx = 3840.0
+                }
             case .balanced:
                 targetMaxPx = min(targetMaxPx, 1920.0)
             case .smooth:
@@ -1284,7 +1339,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         refreshCCFloorState()
         var (encW, encH) = effectiveEncodeDimensions(for: lastTrackedSize)
         let previousEdge = max(expectedCaptureWidth, expectedCaptureHeight)
-        if networkTier == .wanDirect, clientQuality.mode != .locked, !allowDirectUpgrade, !isFloatingPopover,
+        if networkTier == .wanDirect, !allowDirectUpgrade, !isFloatingPopover,
            compressionSession != nil, previousEdge > 0, max(encW, encH) > previousEdge,
            prefersHEVC == activeEncoderRequestedHEVC {
             if pendingDirectResize == nil {
@@ -1297,8 +1352,10 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 }
                 pendingDirectResize = upgrade
                 // Rust has already verified forward progress. Batch adjacent
-                // recovery tiers but allow a readable desktop within a second.
-                let delay = directDetail ? 900 : 2250
+                // recovery tiers; wait longer before stepping locked CC back up to 4K
+                // so transient BWE spikes don't trigger resize IDRs.
+                let isLockedCC = clientQuality.mode == .locked && activeTransportBudget?.cc == true
+                let delay = (directDetail && !isLockedCC) ? 900 : 2250
                 captureQueue.asyncAfter(deadline: .now() + .milliseconds(delay), execute: upgrade)
             }
             (encW, encH) = (expectedCaptureWidth, expectedCaptureHeight)
@@ -1359,17 +1416,22 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
 
     func applyDynamicBitrateProperties(session: VTCompressionSession, width: Int32, height: Int32, fps: Int) {
         let targetBitrate = computeTargetBitrate(width: width, height: height, fps: fps)
-        let burstMultiplier: Double = if networkTier == .wanRelay {
+        let isCCDirect = networkTier == .wanDirect && activeTransportBudget?.cc == true
+        let isBackgroundWAN = desktopActivityState == .background && networkTier != .lan
+        let burstMultiplier: Double = if isBackgroundWAN || networkTier == .wanRelay {
             1.15
-        } else if networkTier == .wanDirect && activeTransportBudget?.cc == true {
-            1.3
+        } else if isCCDirect {
+            1.5
         } else {
             1.6
         }
         // Restore the small keyframe allowance on the Original ramp. Keep
-        // explicit viewer limits and every congestion budget as hard peaks.
+        // explicit viewer limits and non-CC budgets as hard 1x peaks; CC direct
+        // links rely on the 2.5x/128KB RTP pacer and allow a 1.5x 1s burst peak.
         let peakCap: Int? = if usesOriginalRelayRamp {
             clientQuality.maxBitrateKbps > 0 ? clientQuality.maxBitrateKbps * 125 : nil
+        } else if isCCDirect {
+            activeTransportBudget.map { Int(Double($0.maxBitrateKbps) * 125.0 * burstMultiplier) }
         } else {
             originalRelayBitrate.map { $0 / 8 } ?? activeTransportBudget.map { $0.maxBitrateKbps * 125 }
         }
@@ -1377,11 +1439,26 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             max(activeTransportBudget == nil ? 50_000 : 12_500, Int(Double(targetBitrate) / 8.0 * burstMultiplier)),
             peakCap ?? Int.max
         )
-        // Pair a short 200 ms burst cap with the 1 s window on direct/LAN paths so sudden scene cuts
-        // don't emit oversized single frames. Keep 1 s only on WAN Relay so low-bitrate relay IDRs
-        // retain their keyframe allowance and are not crushed.
+        // Pair a short 200 ms burst cap with the 1 s window on non-CC direct/LAN paths so sudden scene cuts
+        // don't emit oversized single frames. Also cap WAN background windows at <= 48 KB per 200 ms window
+        // (one frame at 5 fps) so unfocused windows cannot emit 120–170 KB IDRs that starve the focused
+        // window and collapse BWE. Keep 1 s only on active WAN Relay (keyframe allowance) and active CC direct
+        // (where RTP pacer 2.5x / 128KB burst absorbs motion spikes without crushing scrolling detail).
         let dataRateLimits: CFArray
-        if networkTier == .wanRelay {
+        if isBackgroundWAN {
+            let maxBackgroundIDRBytes = 48_000
+            let shortWindowBytes = min(
+                peakBytesPerSec,
+                maxBackgroundIDRBytes,
+                max(4_096, Int(Double(peakBytesPerSec) * 0.24))
+            )
+            dataRateLimits = [
+                shortWindowBytes as CFNumber,
+                0.2 as CFNumber,
+                peakBytesPerSec as CFNumber,
+                1.0 as CFNumber,
+            ] as CFArray
+        } else if networkTier == .wanRelay || isCCDirect {
             dataRateLimits = [peakBytesPerSec as CFNumber, 1.0 as CFNumber] as CFArray
         } else {
             let shortWindowBytes = min(peakBytesPerSec, max(4_096, Int(Double(peakBytesPerSec) * 0.24)))
@@ -1437,22 +1514,23 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             }
         }
 
-        switch clientQuality.mode {
-        case .auto:
-            if networkTier == .wanRelay {
-                if activeTransportBudget == nil { bps = min(bps, relayProfile.maxAutoBitrate) }
-            } else if (networkTier == .wanDirect && directProfile == .reducedBitrate)
-                         || (networkTier == .lan && linkRTTMs >= 160) {
-                bps = min(bps, 1_800_000)
-            }
-        case .high, .locked:
-            if networkTier == .wanDirect && activeTransportBudget?.cc == true {
-                // On cc=true direct links, treat the transport budget as a ceiling rather than a target.
-                // A ~1.0 bit/pixel motion target keeps per-frame sizes compact and pacing smooth, while
-                // post-motion idle refinement converges static text to crisp native quality.
-                let ccTarget = max(1_000_000, Int(Double(pixels) * 1.0 * fpsFactor))
-                bps = min(10_000_000, ccTarget)
-            } else {
+        if networkTier == .wanDirect, let budget = activeTransportBudget, budget.cc,
+           clientQuality.mode == .auto || clientQuality.mode == .high || clientQuality.mode == .locked {
+            // On cc=true RTP direct links, RtpRate already reserves 15% headroom and enforces
+            // quality ceilings. Follow the BWE budget directly (capped only by a content-based
+            // upper bound up to 25 Mbps) so motion/scrolling stays crisp when bandwidth allows.
+            let contentCap = min(25_000_000, max(1_000_000, Int(Double(pixels) * 3.0 * fpsFactor)))
+            bps = min(budget.maxBitrateKbps * 1_000, contentCap)
+        } else {
+            switch clientQuality.mode {
+            case .auto:
+                if networkTier == .wanRelay {
+                    if activeTransportBudget == nil { bps = min(bps, relayProfile.maxAutoBitrate) }
+                } else if (networkTier == .wanDirect && directProfile == .reducedBitrate)
+                             || (networkTier == .lan && linkRTTMs >= 160) {
+                    bps = min(bps, 1_800_000)
+                }
+            case .high, .locked:
                 let hiTarget = Int(Double(pixels) * (networkTier == .lan ? 4.2 : 2.3) * fpsFactor)
                 let hiCap = switch networkTier {
                 case .lan: 16_000_000
@@ -1460,16 +1538,16 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 case .wanRelay: usesOriginalRelayRamp ? 4_900_000 : 9_500_000
                 }
                 bps = min(hiCap, max(bps, hiTarget))
+            case .balanced:
+                let bal = max(1_200_000, Int(Double(pixels) * 1.85 * fpsFactor))
+                bps = min(bps, min(3_600_000, bal))
+            case .smooth:
+                let sm = max(750_000, Int(Double(pixels) * 1.25 * fpsFactor))
+                bps = min(bps, min(1_750_000, sm))
+            case .low:
+                let lo = max(450_000, Int(Double(pixels) * 0.90 * fpsFactor))
+                bps = min(bps, min(920_000, lo))
             }
-        case .balanced:
-            let bal = max(1_200_000, Int(Double(pixels) * 1.85 * fpsFactor))
-            bps = min(bps, min(3_600_000, bal))
-        case .smooth:
-            let sm = max(750_000, Int(Double(pixels) * 1.25 * fpsFactor))
-            bps = min(bps, min(1_750_000, sm))
-        case .low:
-            let lo = max(450_000, Int(Double(pixels) * 0.90 * fpsFactor))
-            bps = min(bps, min(920_000, lo))
         }
 
         if congestionLevel == 1 {
@@ -1647,7 +1725,14 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         // crossed a cellular path. Preserve one retry for an idle screen.
         // New encoders and broken direct reference chains go first.
         if coalesceKeyframes && !urgent && !(networkTier == .wanDirect && forceNextKeyframe) {
-            let wait = keyframePolicy.wait(at: ProcessInfo.processInfo.systemUptime, rttMs: linkRTTMs)
+            let now = ProcessInfo.processInfo.systemUptime
+            let budgetBps = activeTransportBudget.map { $0.maxBitrateKbps * 1_000 } ?? 0
+            // Ignore PLI/keyframe requests arriving while the previous IDR is still serializing
+            // on the wire so one loss burst cannot queue a chain of back-to-back IDRs.
+            if keyframePolicy.inFlightRemaining(at: now, budgetBps: budgetBps) > 0 {
+                return
+            }
+            let wait = keyframePolicy.wait(at: now, rttMs: linkRTTMs, budgetBps: budgetBps)
             if wait > 0 {
                 guard pendingKeyframe == nil else { return }
                 let item = DispatchWorkItem { [weak self] in
@@ -2318,6 +2403,11 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         }
         let flags: UInt8 = isKeyframe ? 0x01 : 0x00
         let wireCodec: UInt8 = isHEVC ? 2 : 1
+        if isKeyframe, coalesceKeyframes {
+            keyframePolicy.encodedIDR(bytes: annexB.count, at: ProcessInfo.processInfo.systemUptime)
+            pendingKeyframe?.cancel()
+            pendingKeyframe = nil
+        }
         if networkTier != .lan, !isFloatingPopover, let formatDesc {
             let path = networkTier == .wanRelay ? "relay" : "wan_direct"
             let now = ProcessInfo.processInfo.systemUptime

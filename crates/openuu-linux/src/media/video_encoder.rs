@@ -143,7 +143,16 @@ pub fn compute_stream_params(
     if locked || (is_popover && tier == StreamNetworkTier::WanRelay && q.max_long_edge > 0) {
         let edge = enc_w.max(enc_h);
         let limit = if locked {
-            if q.max_long_edge == 0 { 2560 } else { q.max_long_edge.clamp(64, 2560) }
+            let base = if q.max_long_edge == 0 { 2560 } else { q.max_long_edge.clamp(64, 2560) };
+            if tier == StreamNetworkTier::WanDirect
+                && q.cc
+                && q.max_bitrate_kbps > 0
+                && q.max_bitrate_kbps <= 1_500
+            {
+                base.min(1920)
+            } else {
+                base
+            }
         } else {
             q.max_long_edge.max(640)
         };
@@ -233,7 +242,17 @@ pub fn compute_stream_params(
         kbps = (kbps * 75 / 100).max(900);
     }
     kbps = kbps.max(600);
-    if q.max_bitrate_kbps > 0 {
+    if tier == StreamNetworkTier::WanDirect
+        && q.cc
+        && q.max_bitrate_kbps > 0
+        && matches!(q.mode, 0 | 1 | LOCKED_ORIGINAL)
+    {
+        // On cc=true RTP direct links, follow the BWE budget directly (capped only by a
+        // content-based upper bound up to 25 Mbps; q.max_bitrate_kbps already reflects any
+        // lower client ceiling via RelayBudget::limit).
+        let content_cap_kbps = ((pixels as f64 * 3.0 * fps_factor) / 1000.0).clamp(1_000.0, 25_000.0) as u32;
+        kbps = q.max_bitrate_kbps.min(content_cap_kbps);
+    } else if q.max_bitrate_kbps > 0 {
         // Apply the ceiling last so a 500 kbit/s relay tier survives the normal floor.
         let floor = if locked {
             1
@@ -850,6 +869,24 @@ fn fast_sample_hash(buf: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cc_direct_follows_bwe_budget_up_to_content_cap() {
+        for mode in [0, 1, LOCKED_ORIGINAL] {
+            let mut q = ClientStreamQualityConfig::preset(mode);
+            q.max_bitrate_kbps = 8_000;
+            q.cc = true;
+            let p = compute_stream_params(
+                2560.0, 1628.0, 2560, 1628, 30, false, false, StreamNetworkTier::WanDirect, 25, 0, q,
+            );
+            assert_eq!(p.bitrate_kbps, 7_814); // 2560 * 1628 * 3.0 * 0.625 / 1000
+            q.max_bitrate_kbps = 6_000;
+            let p6 = compute_stream_params(
+                2560.0, 1628.0, 2560, 1628, 30, false, false, StreamNetworkTier::WanDirect, 25, 0, q,
+            );
+            assert_eq!(p6.bitrate_kbps, 6_000);
+        }
+    }
 
     #[test]
     fn locked_original_keeps_dimensions_as_budget_and_path_change() {
