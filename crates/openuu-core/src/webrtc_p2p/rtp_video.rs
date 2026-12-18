@@ -369,7 +369,12 @@ impl RtpVideoReceiver {
         if self.windows.len() >= 256 && !self.windows.contains_key(&window_id) {
             if let Some(old) = self.windows.iter().min_by_key(|(_, s)| s.last_seen_at).map(|(&id, _)| id) {
                 self.windows.remove(&old);
-                self.last_window.retain(|_, w| *w != old);
+                self.last_window.retain(|mid, w| {
+                    if *w == old {
+                        self.ingress.insert(*mid, None);
+                    }
+                    *w != old
+                });
             }
         }
         let state = self.windows.entry(window_id).or_default();
@@ -441,7 +446,9 @@ impl RtpVideoReceiver {
         data: impl Into<Bytes>,
         now: Instant,
     ) -> (Option<VideoFrame>, bool) {
-        if self.last_window.insert(mid, meta.window_id).is_some_and(|old| old != meta.window_id) {
+        if self.last_window.insert(mid, meta.window_id)
+            .is_some_and(|old| old != meta.window_id)
+        {
             // The next one-second sample can span both owners of this slot.
             self.ingress.insert(mid, None);
         }
@@ -470,10 +477,15 @@ impl RtpVideoReceiver {
         stats: &str0m::stats::MediaIngressStats,
         latency: &crate::transport::latency::LatencyTracker,
     ) {
-        let Some(&id) = self.last_window.get(&stats.mid) else { return };
+        let Some(&id) = self.last_window.get(&stats.mid) else {
+            return;
+        };
         let totals = (stats.nacks, stats.rtx_packets, stats.packets);
-        let Some((nacks, rtx, packets)) = self.ingress.insert(stats.mid, Some(totals))
-            .unwrap_or(Some((0, 0, 0))) else { return };
+        let (nacks, rtx, packets) = match self.ingress.insert(stats.mid, Some(totals)) {
+            None => (0, 0, 0),
+            Some(None) => return, // mixed sample after MID reuse
+            Some(Some(previous)) => previous,
+        };
         // A restarted stream can reset its counters while keeping the same MID.
         let delta = |new: u64, old| new.checked_sub(old).unwrap_or(new);
         latency.record_rtp_ingress(
@@ -536,6 +548,49 @@ mod gate_tests {
             width: 1280,
             height: 720,
         }
+    }
+
+    #[test]
+    fn ingress_rebases_on_mid_reuse_and_counter_reset() {
+        let mut rx = RtpVideoReceiver::default();
+        let tracker = crate::transport::latency::LatencyTracker::new();
+        let now = Instant::now();
+        let mid = Mid::from("v0");
+        let mut stats = str0m::stats::MediaIngressStats {
+            mid,
+            rid: None,
+            bytes: 0,
+            packets: 100,
+            rtx_packets: 4,
+            firs: 0,
+            plis: 0,
+            nacks: 5,
+            jitter: 0,
+            rtt: None,
+            loss: Some(0.5),
+            timestamp: now,
+            remote: None,
+        };
+        for id in [1, 2] {
+            let m = FrameMeta { window_id: id, ..meta(VIDEO_FLAG_KEYFRAME, 100) };
+            rx.on_media_data(mid, VideoCodec::H264, true, m, vec![1], now);
+            tracker.record_client_smoothness_at(id, true, now);
+            rx.on_ingress_stats(&stats, &tracker);
+            stats.nacks += 10;
+            stats.rtx_packets += 9;
+            stats.packets += 100;
+        }
+        stats.loss = Some(0.0);
+        rx.on_ingress_stats(&stats, &tracker);
+        stats.nacks = 2;
+        stats.rtx_packets = 1;
+        stats.packets = 5;
+        rx.on_ingress_stats(&stats, &tracker);
+        let end = now + Duration::from_secs(10);
+        let a = tracker.record_client_smoothness_at(1, false, end).unwrap();
+        let b = tracker.record_client_smoothness_at(2, false, end).unwrap();
+        assert_eq!((a.nacks, a.rtx, a.loss_pct), (5, 4, 50.0));
+        assert_eq!((b.nacks, b.rtx, b.loss_pct), (12, 10, 0.0));
     }
 
     #[test]

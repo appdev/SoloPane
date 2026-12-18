@@ -150,7 +150,7 @@ impl<'a> DirectApi<'a> {
     ///    [`SctpInitData::local_init_chunk()`].
     /// 2. The remote INIT chunk set via [`SctpInitData::set_remote_init_chunk()`].
     ///
-    /// This method returns an error unless both the local and remote INIT     
+    /// This method returns an error unless both the local and remote INIT
     /// chunks are present.
     ///
     /// This method is the SNAP-specific alternative to [`Self::start_sctp()`].
@@ -161,7 +161,7 @@ impl<'a> DirectApi<'a> {
     ///
     /// let mut init_data = SctpInitData::new();
     /// let local_init = init_data.local_init_chunk().unwrap();
-    /// // ... exchange local_init via signaling, receive remote_init ...      
+    /// // ... exchange local_init via signaling, receive remote_init ...
     /// init_data.set_remote_init_chunk(remote_init);
     /// rtc.direct_api().start_sctp_with_snap(false, init_data)?;
     /// ```

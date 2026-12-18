@@ -295,7 +295,8 @@ pub struct WebRtcBridgeHandle {
     ctrl_cmd_tx: mpsc::Sender<BridgeCommand>,
     media_cmd_tx: mpsc::Sender<BridgeCommand>,
     blob_tx: mpsc::Sender<Bytes>,
-    host_ctrl_out_tx: mpsc::Sender<pb::ControlEnvelope>,
+    // Only the running loop owns the app channel. Cached handles can outlive it.
+    host_ctrl_out_tx: mpsc::WeakSender<pb::ControlEnvelope>,
     media_ready: Arc<AtomicBool>,
     ctrl_ready: Arc<AtomicBool>,
     rtp_video_enabled: Arc<AtomicBool>,
@@ -548,8 +549,9 @@ impl WebRtcBridgeHandle {
                 encoded_frame[6],
             ]);
             if !is_idr && shed_delta(&self.dropped_pframe_windows, win_id) {
+                let Some(tx) = self.host_ctrl_out_tx.upgrade() else { return false };
                 trigger_host_keyframe_recovery(
-                    &self.host_ctrl_out_tx,
+                    &tx,
                     &self.last_kf_request,
                     self.media_buffered_bytes.load(Ordering::Relaxed),
                     self.media_drop_threshold.load(Ordering::Relaxed),
@@ -589,8 +591,9 @@ impl WebRtcBridgeHandle {
                             now,
                         );
                     }
+                    let Some(tx) = self.host_ctrl_out_tx.upgrade() else { return false };
                     trigger_host_keyframe_recovery(
-                        &self.host_ctrl_out_tx,
+                        &tx,
                         &self.last_kf_request,
                         buffered,
                         threshold,
@@ -619,12 +622,8 @@ impl WebRtcBridgeHandle {
         let win_id = frame.window_id;
         let is_idr = frame.is_keyframe();
         if !is_idr && shed_delta(&self.dropped_pframe_windows, win_id) {
-            forward_host_keyframe_request(
-                &self.host_ctrl_out_tx,
-                &self.last_kf_request,
-                win_id,
-                now,
-            );
+            let Some(tx) = self.host_ctrl_out_tx.upgrade() else { return false };
+            forward_host_keyframe_request(&tx, &self.last_kf_request, win_id, now);
             return true;
         }
         match self.media_cmd_tx.try_send(BridgeCommand::SendRtpVideo { frame, raw, queued_at: now }) {
@@ -641,12 +640,8 @@ impl WebRtcBridgeHandle {
                 if newly_entered {
                     log_drop_state(&self.last_drop_log, win_id, true, 0, 0, 0, now);
                 }
-                forward_host_keyframe_request(
-                    &self.host_ctrl_out_tx,
-                    &self.last_kf_request,
-                    win_id,
-                    now,
-                );
+                let Some(tx) = self.host_ctrl_out_tx.upgrade() else { return false };
+                forward_host_keyframe_request(&tx, &self.last_kf_request, win_id, now);
                 true
             }
         }
@@ -1072,7 +1067,7 @@ struct BridgeState {
 }
 
 fn new_bridge(
-    app_ctrl_tx: mpsc::Sender<pb::ControlEnvelope>,
+    app_ctrl_tx: &mpsc::Sender<pb::ControlEnvelope>,
 ) -> (
     WebRtcBridgeHandle,
     BridgeState,
@@ -1105,7 +1100,7 @@ fn new_bridge(
         ctrl_cmd_tx,
         media_cmd_tx,
         blob_tx,
-        host_ctrl_out_tx: app_ctrl_tx,
+        host_ctrl_out_tx: app_ctrl_tx.downgrade(),
         media_ready: Arc::clone(&state.media_ready),
         ctrl_ready: Arc::clone(&state.ctrl_ready),
         rtp_video_enabled: Arc::clone(&state.rtp_video_enabled),
@@ -1190,7 +1185,7 @@ pub(crate) async fn publish_native_webrtc_offer(
         .await
         .map_err(|_| OpenUUError::Wan("WebRTC signaling closed before SDP offer".into()))?;
 
-    let (handle, state, ctrl_cmd_rx, media_cmd_rx, blob_rx) = new_bridge(app_ctrl_tx.clone());
+    let (handle, state, ctrl_cmd_rx, media_cmd_rx, blob_rx) = new_bridge(&app_ctrl_tx);
     // Install before the peer can trickle. No suspension between publication and send.
     install(&handle)?;
     permit.send(framed);
@@ -1419,6 +1414,19 @@ fn send_rtp_video(
     }
 }
 
+// A stalled stream may have no subsequent MediaData to drive the decode gate.
+fn recover_expired_video(
+    rtc: &mut Rtc,
+    gate: &mut rtp_video::RtpVideoReceiver,
+    mid: str0m::media::Mid,
+    now: Instant,
+) -> bool {
+    gate.on_media_without_meta(mid, now)
+        && rtc.writer(mid).is_some_and(|mut writer| {
+            writer.request_keyframe(None, KeyframeRequestKind::Pli).is_ok()
+        })
+}
+
 /// Client: run one assembled RTP frame through the decode gate. Sends a PLI on the frame's
 /// media section whenever the gate asks for recovery. Returns `(frame_to_decode, sent_pli)`.
 fn receive_rtp_video(
@@ -1600,7 +1608,7 @@ pub async fn accept_browser_webrtc_offer(
         .await
         .map_err(|_| OpenUUError::Wan("WebRTC signaling closed before SDP answer".into()))?;
 
-    let (handle, state, ctrl_cmd_rx, media_cmd_rx, blob_rx) = new_bridge(host_ctrl_out_tx.clone());
+    let (handle, state, ctrl_cmd_rx, media_cmd_rx, blob_rx) = new_bridge(&host_ctrl_out_tx);
     let punch = start_punch(&sockets, wan_native);
     let cancel_handle = handle.clone();
     tokio::spawn(run_webrtc_loop(
@@ -1706,6 +1714,10 @@ async fn run_webrtc_loop(
     let mut sock_map = HashMap::new();
     let fallback_v4 = sockets.iter().find(|s| s.local_addr.is_ipv4() && !s.local_addr.ip().is_loopback());
     let fallback_v6 = sockets.iter().find(|s| s.local_addr.is_ipv6());
+    let fallback_socket = |dest: SocketAddr| {
+        let fallback = if dest.is_ipv4() { fallback_v4 } else { fallback_v6 };
+        fallback.or_else(|| sockets.first()).map(|s| &s.socket)
+    };
     let start_reader = |b: &BoundCandidateSocket, tasks: &mut tokio::task::JoinSet<()>| {
         let sock = Arc::clone(&b.socket);
         let dest = b.local_addr;
@@ -1788,9 +1800,8 @@ async fn run_webrtc_loop(
                             address_known = true;
                         }
                     }
-                    let fallback = if tx.destination.is_ipv4() { fallback_v4 } else { fallback_v6 };
                     let sock = sock_map.get(&tx.source)
-                        .or_else(|| fallback.or_else(|| sockets.first()).map(|s| &s.socket));
+                        .or_else(|| fallback_socket(tx.destination));
                     if let Some(sock) = sock {
                         if let Err(e) = sock.try_send_to(&tx.contents, tx.destination) {
                             udp_errors += 1;
@@ -2609,7 +2620,6 @@ async fn run_webrtc_loop(
                 while let Some(cmd) = next_cmd.take() {
                 match cmd {
                     BridgeCommand::Shutdown => {
-                        rtc.disconnect();
                         break 'outer;
                     }
                     BridgeCommand::RemoteIceCandidate(cand_str) => {
@@ -2913,11 +2923,26 @@ async fn run_webrtc_loop(
         }
     }
 
+    // shutdown() can clear alive before its command is read. str0m disconnect()
+    // discards pending output, whereas close() queues DTLS close_notify and BYE.
+    if !alive.load(Ordering::Acquire) && rtc.is_alive() && rtc.close().is_ok() {
+        for _ in 0..16 {
+            match rtc.poll_output() {
+                Ok(Output::Transmit(tx)) => {
+                    if let Some(sock) = sock_map.get(&tx.source).or_else(|| fallback_socket(tx.destination)) {
+                        let _ = sock.try_send_to(&tx.contents, tx.destination);
+                    }
+                }
+                Ok(Output::Event(_)) => continue,
+                Ok(Output::Timeout(_)) | Err(_) => break,
+            }
+        }
+    }
     alive.store(false, Ordering::Release);
     media_ready.store(false, Ordering::Release);
     ctrl_ready.store(false, Ordering::Release);
     cancel_handle.notify_link();
-    if announced_ready {
+    if announced_ready && !iroh_ctrl_in_tx.is_closed() {
         // A frame queued on a failed SCTP association may never arrive. Resume
         // the relay with a fresh reference for each open window.
         if media_sink.is_some() {
@@ -3378,7 +3403,7 @@ mod tests {
             ctrl_cmd_tx: cmd_tx.clone(),
             media_cmd_tx: cmd_tx,
             blob_tx,
-            host_ctrl_out_tx: host_ctrl_tx,
+            host_ctrl_out_tx: host_ctrl_tx.downgrade(),
             media_ready: Arc::new(AtomicBool::new(true)),
             ctrl_ready: Arc::new(AtomicBool::new(true)),
             rtp_video_enabled: Arc::new(AtomicBool::new(false)),
@@ -3862,7 +3887,7 @@ mod tests {
             ctrl_cmd_tx: cmd_tx.clone(),
             media_cmd_tx: cmd_tx,
             blob_tx,
-            host_ctrl_out_tx: host_ctrl_tx,
+            host_ctrl_out_tx: host_ctrl_tx.downgrade(),
             media_ready: Arc::clone(&media_ready),
             ctrl_ready: Arc::new(AtomicBool::new(true)),
             rtp_video_enabled: Arc::new(AtomicBool::new(false)),
@@ -4085,7 +4110,7 @@ mod tests {
             ctrl_cmd_tx: cmd_tx.clone(),
             media_cmd_tx: cmd_tx,
             blob_tx,
-            host_ctrl_out_tx,
+            host_ctrl_out_tx: host_ctrl_out_tx.downgrade(),
             media_ready: Arc::new(AtomicBool::new(true)),
             ctrl_ready: Arc::new(AtomicBool::new(true)),
             rtp_video_enabled: Arc::new(AtomicBool::new(true)),

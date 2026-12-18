@@ -216,6 +216,8 @@ struct SimPair {
     c2h: SimLink,
     slots: SlotTable,
     rtp_rx: RtpVideoReceiver,
+    latency: crate::transport::latency::LatencyTracker,
+    ingress: Vec<str0m::stats::MediaIngressStats>,
     rtp_rate: RtpRate,
     dc_rate: WebRtcRate,
     rtp_enabled: bool,
@@ -277,6 +279,8 @@ impl SimPair {
             c2h: SimLink::new(t0, bandwidth_bps, queue_bytes, one_way_delay),
             slots: SlotTable::default(),
             rtp_rx: RtpVideoReceiver::default(),
+            latency: crate::transport::latency::LatencyTracker::new(),
+            ingress: Vec::new(),
             rtp_rate: RtpRate::new(30_000),
             dc_rate: WebRtcRate::new(t0),
             rtp_enabled,
@@ -428,8 +432,9 @@ impl SimPair {
             match self.host.poll_output().unwrap() {
                 Output::Timeout(t) => return t,
                 Output::Transmit(tx) => {
-                    // Only time RTP media, excluding control, probes and padding.
-                    if tx.contents.len() >= 12 && tx.contents[0] & 0xe0 == 0x80
+                    // Only time non-padding RTP packets, excluding control traffic.
+                    if tx.contents.len() >= 12
+                        && tx.contents[0] & 0xe0 == 0x80
                         && !(192..=223).contains(&tx.contents[1])
                     {
                         self.h2c_tx_timestamps.push(self.now);
@@ -552,6 +557,17 @@ impl SimPair {
                             }
                         }
                     }
+                    Event::MediaIngressStats(stats) => {
+                        self.rtp_rx.on_ingress_stats(&stats, &self.latency);
+                        self.ingress.push(stats);
+                    }
+                    Event::VideoFrameExpired(mid) => {
+                        if super::recover_expired_video(&mut self.client, &mut self.rtp_rx, mid, self.now) {
+                            if let Some(win) = self.slots.window_for_mid(mid) {
+                                *self.pli_sent.entry(win).or_insert(0) += 1;
+                            }
+                        }
+                    }
                     Event::MediaData(md) => {
                         let win_id = md
                             .ext_vals
@@ -565,6 +581,7 @@ impl SimPair {
                             *self.pli_sent.entry(win_id).or_insert(0) += 1;
                         }
                         if let Some(f) = frame_opt {
+                            self.latency.record_client_smoothness_at(f.window_id, f.is_keyframe(), self.now);
                             self.received_rtp_frames.push((self.now, f));
                         }
                     }
@@ -662,6 +679,76 @@ fn sim_random_1pct_loss_recovers_via_nack() {
     );
 }
 
+#[test]
+fn sim_low_fps_missing_packet_requests_pli_before_next_frame() {
+    let mut sim = SimPair::new(50_000_000, 1_000_000, Duration::from_millis(10), true);
+    let mut ts = 1_750_000_000_000u64;
+    for i in 0..25 {
+        sim.send_video(make_annexb_frame(VideoCodec::H264, i == 0, 1, ts, 8_000));
+        sim.advance(Duration::from_millis(200));
+        ts += 200_000;
+    }
+    let mut count = 0;
+    sim.h2c.drop_next_matching = Some(Box::new(move |p| {
+        if p.len() > 500 && p[0] & 0xc0 == 0x80 {
+            count += 1;
+            return count == 3;
+        }
+        false
+    }));
+    sim.send_video(make_annexb_frame(VideoCodec::H264, false, 1, ts, 8_000));
+    sim.advance(Duration::from_millis(5));
+    sim.h2c.loss_rate = 1.0; // deny repair while the sender is idle
+    sim.advance(Duration::from_millis(63));
+    assert!(sim.pli_sent.is_empty());
+    sim.advance(Duration::from_millis(6)); // 10 ms propagation + ~60 ms reassembly
+    assert_eq!(sim.pli_sent.get(&1), Some(&1), "RTT={:?}", sim.ingress.last().and_then(|s| s.rtt));
+    sim.advance(Duration::from_millis(14));
+    assert_eq!(sim.host_kf_requests.get(&1), Some(&1));
+}
+
+#[test]
+fn sim_loss_stats_reach_window_smoothness() {
+    let mut sim = SimPair::new(30_000_000, 1_000_000, Duration::from_millis(10), true);
+    // First exercise successful repairs, then lose a burst larger than the RTX history.
+    for i in 0..210 {
+        sim.h2c.loss_rate = match i {
+            10..=89 => 0.01,
+            90..=116 => 1.0,
+            _ => 0.0,
+        };
+        let idr = i == 0 || sim.host_kf_requests.remove(&1).is_some();
+        sim.send_video(make_annexb_frame(VideoCodec::H264, idr, 1, 1_750_000_000_000 + i * 33_333, 12_000));
+        sim.advance(Duration::from_millis(33));
+    }
+    let last = sim.ingress.last().unwrap();
+    assert!(last.nacks > 0 && last.rtx_packets > 0);
+    assert!(sim.ingress.iter().any(|s| s.loss.unwrap_or_default() > 0.0));
+    #[derive(Default, Clone)]
+    struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt().with_writer(move || writer.clone()).finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let summary = sim.latency
+        .record_client_smoothness_at(1, false, sim.now + Duration::from_secs(10))
+        .unwrap();
+    assert_eq!((summary.nacks, summary.rtx), (last.nacks, last.rtx_packets));
+    assert!(summary.loss_pct > 0.0);
+    let line = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert!(line.contains("video smoothness window=1 frames="));
+    assert!(line.contains(&format!(
+        "nacks={} rtx={} loss_pct={:.2}", last.nacks, last.rtx_packets, summary.loss_pct
+    )));
+}
+
 /// Scenario 4: Burst loss (50ms burst) isolates PLI to the affected window only.
 #[test]
 fn sim_burst_loss_isolates_pli_to_affected_window() {
@@ -730,6 +817,7 @@ fn sim_large_165kb_idr_delivers_intact_at_8mbps() {
     sim.h2c_tx_timestamps.clear();
 
     let frame = make_annexb_frame(VideoCodec::H264, true, 1, idr_ts, 165_000);
+    let expected = frame.payload.clone();
     sim.send_video(frame);
     sim.advance(Duration::from_millis(400));
     let idr_received = sim
@@ -737,7 +825,7 @@ fn sim_large_165kb_idr_delivers_intact_at_8mbps() {
         .iter()
         .find(|(_, f)| f.timestamp_us == idr_ts)
         .expect("165KB IDR must reassemble intact (reordering_size=8)");
-    assert!(idr_received.1.payload.len() >= 164_000);
+    assert!(idr_received.1.payload == expected, "165KB IDR payload changed");
     assert!(sim.pli_sent.is_empty());
 
     // Measure single-frame wire send span from first to last packet emitted before arrival.

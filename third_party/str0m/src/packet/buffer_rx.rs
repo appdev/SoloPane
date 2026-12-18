@@ -342,7 +342,12 @@ impl DepacketizingBuffer {
         deadline: impl FnOnce(Range<SeqNo>, Instant) -> Option<Instant>,
     ) -> bool {
         self.wait_for_recovery = true;
-        self.update_segments();
+        // A missing tail becomes detectable only when the next frame arrives.
+        // Give its NACK a full recovery window from that candidate.
+        if let Some((gap, at)) = self.recovery_candidate() {
+            self.recovery_deadline = deadline(gap, at);
+            return false;
+        }
         let incomplete = self.first_incomplete_frame().or_else(|| {
             let (_, stop, received) = self.first_segment()?;
             (!self.queue[stop].tail).then_some((stop + 1, received))
@@ -361,13 +366,16 @@ impl DepacketizingBuffer {
                 received
             };
             self.recovery_deadline = deadline(seq..seq, received);
-            if now.zip(self.recovery_deadline).is_some_and(|(t, due)| t >= due) {
+            if now
+                .zip(self.recovery_deadline)
+                .is_some_and(|(t, due)| t >= due)
+            {
                 self.discard_incomplete(end);
                 self.recovery_deadline = None;
                 return true;
             }
         } else {
-            self.recovery_deadline = self.recovery_candidate().and_then(|(gap, at)| deadline(gap, at));
+            self.recovery_deadline = None;
         }
         false
     }

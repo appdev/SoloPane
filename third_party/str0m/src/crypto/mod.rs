@@ -51,7 +51,7 @@ pub fn from_feature_flags() -> CryptoProvider {
     return str0m_wincrypto::default_provider();
 
     panic!(
-        "No crypto provider available. Enable one of: aws-lc-rs, 
+        "No crypto provider available. Enable one of: aws-lc-rs,
              rust-crypto, openssl, openssl-dimpl, wincrypto (Windows only)
              or use str0m-apple-crypto crate"
     );

@@ -2486,7 +2486,7 @@ fn spawn_session_loops(
     // Dedicated signaling relay forwarder -> routes `WebRtcSignal` strictly over the QUIC/Iroh control stream
     let (signal_in_tx, mut signal_in_rx) = mpsc::channel::<Bytes>(64);
     let ctrl_in_tx_for_sig = ctrl_in_tx.clone();
-    tokio::spawn(async move {
+    let signaling = tokio::spawn(async move {
         while let Some(framed) = signal_in_rx.recv().await {
             if ctrl_in_tx_for_sig.send((framed, true, None)).await.is_err() {
                 break;
@@ -2499,6 +2499,7 @@ fn spawn_session_loops(
     let bridge_for_ctrl_tx = Arc::clone(&webrtc_bridge);
     let backend_for_ctrl_tx = backend.clone();
     tokio::spawn(async move {
+        let mut control_tx = Some(control_tx);
         while let Some((framed, force_quic, input)) = ctrl_in_rx.recv().await {
             if !force_quic && framed.len() > 4 {
                 let bridge = bridge_for_ctrl_tx.read().ok().and_then(|g| g.clone());
@@ -2509,8 +2510,18 @@ fn spawn_session_loops(
                     continue;
                 }
             }
-            if control_tx.write_all(&framed).await.is_err() {
+            if let Some(tx) = control_tx.as_mut() {
+                if tx.write_all(&framed).await.is_ok() {
+                    continue;
+                }
+                control_tx = None;
                 backend_for_ctrl_tx.close(0, b"control stream write failed");
+            } else if !force_quic {
+                // Both transports rejected this ordinary control message.
+                break;
+            }
+            // Signaling cannot be sent over the bridge it negotiates.
+            if !bridge_for_ctrl_tx.read().is_ok_and(|g| g.as_ref().is_some_and(WebRtcBridgeHandle::is_control_ready)) {
                 break;
             }
         }
@@ -3019,10 +3030,12 @@ fn spawn_session_loops(
                 }
             }
         }
-        // Tear down WebRTC bridge and underlying QUIC/Iroh session immediately when control stream closes
-        // so `accept_uni()` exits, drops `ctrl_out_tx_blob`, and unblocks disconnect notifications.
+        // Stop QUIC-only work and release its channel senders even if WebRTC stays up.
+        signaling.abort();
         if let Ok(mut g) = bridge_for_ctrl_rx.write() {
-            if let Some(h) = g.take() {
+            if g.as_ref().is_some_and(WebRtcBridgeHandle::is_control_ready) {
+                info!("QUIC control stream ended with active WebRTC DataChannel, keeping session alive over WebRTC");
+            } else if let Some(h) = g.take() {
                 h.shutdown();
             }
         }
@@ -3122,7 +3135,15 @@ fn spawn_session_loops(
         cursor_sender: std::sync::Mutex::new(cursor_cache::CursorSlotSender::default()),
     });
     if let Some(parts) = native_offer_parts {
-        tokio::spawn(native_p2p_upgrade_loop(Arc::downgrade(&session), parts));
+        let weak = Arc::downgrade(&session);
+        let signal_tx = parts.signal_tx.clone();
+        tokio::spawn(async move {
+            // Drop the offer loop's app senders promptly, even during its retry sleep.
+            tokio::select! {
+                _ = signal_tx.closed() => {}
+                _ = native_p2p_upgrade_loop(weak, parts) => {}
+            }
+        });
     }
 
     (
