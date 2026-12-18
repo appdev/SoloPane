@@ -231,7 +231,7 @@ public static class Win32Interop
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     internal static extern bool QueryFullProcessImageName(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref int lpdwSize);
 
-    [DllImport("kernel32.dll")]
+    [DllImport("kernel32.dll", SetLastError = true)]
     internal static extern bool CloseHandle(IntPtr hObject);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -334,9 +334,6 @@ public static class Win32Interop
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern IntPtr CommandLineToArgvW(string lpCmdLine, out int pNumArgs);
-
-    [DllImport("kernel32.dll")]
-    private static extern IntPtr LocalFree(IntPtr hMem);
 
     [DllImport("ntdll.dll")]
     private static extern int NtQueryInformationProcess(
@@ -654,7 +651,7 @@ public static class Win32Interop
         public string DeviceKey;
     }
 
-    internal sealed class HostMonitorInfo
+    public sealed class HostMonitorInfo
     {
         public int Index { get; init; }
         public uint SelectorWindowId { get; init; }
@@ -1168,9 +1165,6 @@ public static class Win32Interop
         uint dwLogonProvider,
         out IntPtr phToken
     );
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool CloseHandle(IntPtr hObject);
 
     /// <summary>
     /// Verifies a Windows account password locally via LogonUserW without storing or logging it.
