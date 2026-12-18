@@ -2170,7 +2170,7 @@ static int32_t encode_mf_sample_impl(
         }
     }
 
-    HRESULT hrIn = enc->mft->ProcessInput(enc->inputStreamId, inSample.Get(), 0);
+    HRESULT hrIn = enc->mft->ProcessInput(enc->inputStreamId, inSample, 0);
     if (FAILED(hrIn) && hrIn != MF_E_NOTACCEPTING) {
         if (requestedKeyframe) enc->forceNextKeyframe = true;
         return -5;
@@ -2290,7 +2290,7 @@ static int32_t encode_mf_sample_impl(
 
     if (hrIn == MF_E_NOTACCEPTING) {
         // Retry input now that an output sample was drained
-        hrIn = enc->mft->ProcessInput(enc->inputStreamId, inSample.Get(), 0);
+        hrIn = enc->mft->ProcessInput(enc->inputStreamId, inSample, 0);
     }
 
     if (rawAnnexB.empty()) {
