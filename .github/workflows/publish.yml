@@ -85,5 +85,5 @@ jobs:
           release="$api/$(jq -r .id draft.json)"
           gh api "$release" | digests > uploaded.txt
           { cat SHA256SUMS.txt; sha256sum SHA256SUMS.txt; } | sort -k2 | diff -u - uploaded.txt
-          gh api --method PATCH "$release" -F body=@notes.md \
-            -F draft=false -f make_latest=true --jq .html_url
+          gh api --method PATCH "$release" -F body=@notes.md -f tag_name="$tag" \
+            -f target_commitish="$GITHUB_SHA" -F draft=false -f make_latest=true --jq .html_url
