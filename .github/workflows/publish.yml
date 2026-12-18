@@ -7,8 +7,17 @@ on:
         description: SHA-256 of the reviewed draft's SHA256SUMS.txt
         required: true
         type: string
+      linux_run:
+        description: Successful Linux build run ID
+        required: true
+        type: string
+      windows_run:
+        description: Successful Windows build run ID
+        required: true
+        type: string
 
 permissions:
+  actions: read
   contents: write
 
 jobs:
@@ -18,30 +27,63 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Verify release draft and publish the checked commit
         env:
           GH_TOKEN: ${{ github.token }}
           CHECKSUMS: ${{ inputs.checksums }}
+          LINUX_RUN: ${{ inputs.linux_run }}
+          WINDOWS_RUN: ${{ inputs.windows_run }}
         run: |
           set -euo pipefail
+          export LC_ALL=C
           tag="v$(cat VERSION)"
           [[ "$CHECKSUMS" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$LINUX_RUN" =~ ^[0-9]+$ && "$WINDOWS_RUN" =~ ^[0-9]+$ ]]
           api="repos/$GITHUB_REPOSITORY/releases"
           gh api "$api" | jq -e --arg tag "$tag" --arg sha "$GITHUB_SHA" \
             '.[] | select(.draft and .tag_name == $tag and .target_commitish == $sha)' > draft.json
-          asset=$(jq -er '.assets[] | select(.name == "SHA256SUMS.txt") | .id' draft.json)
-          gh api "$api/assets/$asset" -H 'Accept: application/octet-stream' > SHA256SUMS.txt
+          digests() {
+            jq -r '.assets[] | [(.digest | ltrimstr("sha256:")), .name] | join("  ")' | sort -k2
+          }
+          digests < draft.json > SHA256SUMS.txt
           echo "$CHECKSUMS  SHA256SUMS.txt" | sha256sum --check
-          jq -r '.assets[] | select(.name != "SHA256SUMS.txt") | [(.digest | ltrimstr("sha256:")), .name] | join("  ")' draft.json | sort > uploaded.txt
-          diff -u <(sort SHA256SUMS.txt) uploaded.txt
           for arch in arm64 x86_64; do
-            cut -c67- uploaded.txt | grep -Fx "SoloPane-$tag-macOS-$arch.dmg"
+            cut -c67- SHA256SUMS.txt | grep -Fx "SoloPane-$tag-macOS-$arch.dmg"
           done
           awk -v tag="[$tag]" '/^## / {if (found) exit; found=($2==tag); next} found' CHANGELOG.md > notes.md
           grep -qx '### English' notes.md
           grep -qx '### 简体中文' notes.md
           git ls-remote --tags origin "refs/tags/$tag" > existing-tag
           test ! -s existing-tag
-          gh api --method PATCH "$api/$(jq -r .id draft.json)" -F body=@notes.md \
+
+          for platform in linux windows; do
+            run=$LINUX_RUN
+            if [[ "$platform" = windows ]]; then run=$WINDOWS_RUN; fi
+            sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" | jq -er \
+              --arg path ".github/workflows/build-$platform.yml" \
+              'select(.path == $path and .head_branch == "main" and .event == "workflow_dispatch" and .conclusion == "success") | .head_sha')
+            git merge-base --is-ancestor "$sha" HEAD
+            git diff --exit-code "$sha" HEAD -- . ':!scripts/build-tailscale-plugin.sh' ':!scripts/package-release.sh' ':!.github/workflows/publish.yml'
+          done
+          mkdir dist
+          for arch in amd64 arm64; do
+            gh run download "$LINUX_RUN" -n "openuu-linux-$arch" -D linux
+            (cd linux && sha256sum -c "SHA256SUMS-linux-$arch.txt")
+            test "$(dpkg-deb -f "linux/SoloPane-Linux-$arch.deb" Version)" = "${tag#v}"
+          done
+          gh run download "$WINDOWS_RUN" -n openuu-windows-x64 -D windows
+          (cd windows && sha256sum -c SHA256SUMS-windows.txt)
+          unzip -tq windows/OpenUU-Windows-x64.zip
+          for file in linux/SoloPane-Linux-{amd64.deb,arm64.deb,x86_64.tar.gz,arm64.tar.gz} \
+                      windows/OpenUU-Windows-x64{.zip,-Setup.exe} windows/OpenUU-Tailscale-win-x64{.exe,-notices.txt}; do
+            mv "$file" "dist/SoloPane-$tag-${file#*-}"
+          done
+          (cd dist && sha256sum SoloPane-*) >> SHA256SUMS.txt
+          gh release upload "$tag" dist/* SHA256SUMS.txt
+          release="$api/$(jq -r .id draft.json)"
+          gh api "$release" | digests > uploaded.txt
+          { cat SHA256SUMS.txt; sha256sum SHA256SUMS.txt; } | sort -k2 | diff -u - uploaded.txt
+          gh api --method PATCH "$release" -F body=@notes.md \
             -F draft=false -f make_latest=true --jq .html_url
