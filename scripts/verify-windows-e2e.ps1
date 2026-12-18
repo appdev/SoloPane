@@ -15,8 +15,8 @@ if (-not $isCurrentShellAdmin) {
 
 if (-not $AppExe) {
     $candidates = @(
-        (Join-Path $RootDir "build\OpenUU-Windows-v0.13.0-stage\OpenUU.exe"),
-        (Join-Path $RootDir "build\OpenUU-Windows-v0.13.0\OpenUU.exe"),
+        (Join-Path $RootDir "build\OpenUU-Windows-v0.14.0-stage\OpenUU.exe"),
+        (Join-Path $RootDir "build\OpenUU-Windows-v0.14.0\OpenUU.exe"),
         (Join-Path $RootDir "build\OpenUU-Windows\OpenUU.exe")
     ) | Where-Object { Test-Path $_ } | Sort-Object { (Get-Item $_).LastWriteTime } -Descending
     $AppExe = $candidates | Select-Object -First 1

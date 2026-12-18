@@ -242,7 +242,7 @@ internal sealed class TailscaleProvider : IDisposable
         var tag = AppVersion.Display;
         var asset = $"SoloPane-{tag}-Tailscale-win-x64.exe";
         foreach (var prefix in new[] { "https://openuu.1kb.ren/v1/r2/", "https://openuu.1kb.ren/v1/download/",
-                     "https://github.com/onekb/OpenUU/releases/download/" }) {
+                     "https://github.com/appdev/SoloPane/releases/download/" }) {
             try {
                 var bytes = await Http.GetByteArrayAsync($"{prefix}{tag}/{asset}", _lifetime.Token);
                 if (TailStatus.Verified(bytes, Digest)) return bytes;

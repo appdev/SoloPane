@@ -3605,7 +3605,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "openuu-core"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -3643,7 +3643,7 @@ dependencies = [
 
 [[package]]
 name = "openuu-linux"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "ashpd",
  "async-channel",

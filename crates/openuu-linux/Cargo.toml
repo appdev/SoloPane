@@ -5,7 +5,7 @@ str0m = { path = "../../third_party/str0m" }
 
 [package]
 name = "openuu-linux"
-version = "0.13.0"
+version = "0.14.0"
 edition = "2021"
 license = "MIT"
 description = "Native Linux (X11 & Wayland) Controller and Host application for OpenUU"

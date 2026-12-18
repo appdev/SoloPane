@@ -4,6 +4,26 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
+## [v0.14.0] - 2026-12-18
+
+### English
+
+- OpenUU is now **SoloPane**. The redesigned desktop workspace puts devices and remote sessions first. On macOS, switch between open remote apps and the full desktop from the workspace.
+- In single-window mode, choose full mouse interaction for hovering and dragging or silent clicks that restore the host cursor. Remote clipboard paste on macOS now retries window activation.
+- Desktop sessions prefer WebRTC video over WAN and can keep running when the QUIC control stream closes. Video recovery now spaces keyframe requests according to bandwidth and packet loss.
+- The web client reassembles out-of-order media chunks and requests a fresh keyframe when a partial video frame expires.
+
+**Downloads:** macOS (Apple Silicon and Intel), Windows x64, Linux (x86_64 and arm64) and the web client. The **Windows installer and portable build are unsigned**. The macOS apps use a self-signed certificate and are not notarized by Apple. Check the downloaded files against `SHA256SUMS.txt`.
+
+### 简体中文
+
+- OpenUU 更名为 **SoloPane（串门）**。桌面工作区重新布局，方便查看设备和远程会话。macOS 端可以直接在工作区切换已打开的远程应用和完整桌面。
+- 单窗口模式支持两种鼠标操作，可选择支持悬停和拖动的完整模式，或点击后恢复被控端光标位置的静默模式。macOS 远程粘贴时会尝试重新激活目标窗口。
+- 跨网桌面会话优先使用 WebRTC 传输视频，QUIC 控制流断开后仍可通过已就绪的 WebRTC 通道继续操作。视频恢复时会根据带宽和丢包情况调整关键帧请求间隔。
+- 网页端支持重组乱序到达的媒体分片，视频帧超时仍不完整时会请求新的关键帧。
+
+**下载说明**　本次提供 macOS（Apple Silicon 和 Intel）、Windows x64、Linux（x86_64 和 arm64）及网页端。**Windows 安装包和便携版均未签名**。macOS 应用使用自签名证书，未经 Apple 公证。下载后可使用 `SHA256SUMS.txt` 校验文件。
+
 ## [v0.13.0] - 2026-12-16
 
 ### English

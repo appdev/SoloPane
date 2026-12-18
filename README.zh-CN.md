@@ -14,13 +14,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/onekb/OpenUU/releases/latest"><img src="https://img.shields.io/github/v/release/onekb/OpenUU?style=flat-square&color=18181b&label=Release" alt="Latest Release" /></a>
+  <a href="https://github.com/appdev/SoloPane/releases/latest"><img src="https://img.shields.io/github/v/release/appdev/SoloPane?style=flat-square&color=18181b&label=Release" alt="Latest Release" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-3f3f46?style=flat-square" alt="MIT License" /></a>
   <a href="https://github.com/onekb/OpenUU/stargazers"><img src="https://img.shields.io/github/stars/onekb/OpenUU?style=flat-square&color=18181b" alt="GitHub Stars" /></a>
 </p>
 
 <p align="center">
-  <b><a href="https://github.com/onekb/OpenUU/releases/latest">下载客户端</a></b> ·
+  <b><a href="https://github.com/appdev/SoloPane/releases/latest">下载客户端</a></b> ·
   <b><a href="https://openuu.1kb.ren/web/">在浏览器中打开 →</a></b> ·
   <a href="#窗口独立远程">窗口独立远程</a> ·
   <a href="#手机端snug-风格触控工作台">手机端</a> ·
@@ -141,7 +141,7 @@ macOS、Windows 与 Linux 桌面端同时包含控制端与被控端，内置 10
 
 ## 支持平台与下载
 
-各平台预编译包发布在 [**GitHub Releases**](https://github.com/onekb/OpenUU/releases/latest)，每个版本附带 `SHA256SUMS.txt`。浏览器网页版无需下载。
+各平台预编译包发布在 [**GitHub Releases**](https://github.com/appdev/SoloPane/releases/latest)，每个版本附带 `SHA256SUMS.txt`。浏览器网页版无需下载。
 
 | 平台 | 角色 | 安装包 / 入口 | 系统要求 |
 | :--- | :--- | :--- | :--- |
@@ -278,7 +278,7 @@ APK 通过 GitHub Releases 分发而不是应用商店，系统询问时请允�
 - **安卓被控端能单独传某个应用吗？**
   可以，在被控端的多窗口模式下，每个应用都作为独立窗口传输。基础模式传输整块屏幕。
 - **我用 Linux、Intel Mac 或 ChromeOS，能用什么？**
-  Linux 和 Intel Mac 都已在 [GitHub Releases](https://github.com/onekb/OpenUU/releases/latest) 提供原生控制端与被控端：Linux 提供 `amd64` / `arm64` 的 `.deb` 安装包和 `.tar.gz` 便携版（支持 X11 与 GNOME Wayland），Intel Mac 使用 `SoloPane-*-macOS-x86_64.dmg`。ChromeOS，或任何不想安装软件的电脑，可以用[网页版](https://openuu.1kb.ren/web/)作为控制端。
+  Linux 和 Intel Mac 都已在 [GitHub Releases](https://github.com/appdev/SoloPane/releases/latest) 提供原生控制端与被控端：Linux 提供 `amd64` / `arm64` 的 `.deb` 安装包和 `.tar.gz` 便携版（支持 X11 与 GNOME Wayland），Intel Mac 使用 `SoloPane-*-macOS-x86_64.dmg`。ChromeOS，或任何不想安装软件的电脑，可以用[网页版](https://openuu.1kb.ren/web/)作为控制端。
 - **开了 Clash / Surge 的 TUN 模式后，局域网连接走了中继。**
   把控制端和被控端都升级到 **v0.8.0 及以上**，新版本直接读取物理网卡，不再依赖 TUN 的默认路由。macOS 上还要在 **本地网络** 权限中允许 串门。
 - **怎么试用测试版，或者切回稳定版？**

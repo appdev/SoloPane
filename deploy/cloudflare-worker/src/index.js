@@ -737,10 +737,10 @@ async function handleDownloadProxy(request, subpath) {
     return jsonResponse({ error: "invalid_release_asset_path" }, 400);
   }
   const { tag, name } = parsed;
-  const ghUrl = `https://github.com/onekb/OpenUU/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(name)}`;
+  const ghUrl = `https://github.com/appdev/SoloPane/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(name)}`;
 
   const reqHeaders = new Headers({
-    "User-Agent": "OpenUU-Coord-Worker/0.13.0",
+    "User-Agent": "OpenUU-Coord-Worker/0.14.0",
   });
   for (const h of ["range", "if-none-match", "if-modified-since"]) {
     const val = request.headers.get(h);
@@ -1627,12 +1627,12 @@ async function handleLatestRelease(request, reqUrl, env, ctx) {
     const bucket = forceRefresh ? Date.now() : Math.floor(Date.now() / 60000);
     const ghUrl =
       channel === "beta"
-        ? `https://api.github.com/repos/onekb/OpenUU/releases?per_page=15&_b=${bucket}`
-        : `https://api.github.com/repos/onekb/OpenUU/releases/latest?_b=${bucket}`;
+        ? `https://api.github.com/repos/appdev/SoloPane/releases?per_page=15&_b=${bucket}`
+        : `https://api.github.com/repos/appdev/SoloPane/releases/latest?_b=${bucket}`;
     const upstream = await fetch(ghUrl, {
       headers: {
         Accept: "application/vnd.github+json",
-        "User-Agent": "OpenUU-Coord-Worker/0.13.0",
+        "User-Agent": "OpenUU-Coord-Worker/0.14.0",
       },
       cf: {
         cacheEverything: !forceRefresh,
@@ -1721,7 +1721,7 @@ async function handleLatestRelease(request, reqUrl, env, ctx) {
         tag_name: tagName,
         name: String(rel.name || ""),
         body: String(rel.body || ""),
-        html_url: String(rel.html_url || "https://github.com/onekb/OpenUU/releases/latest"),
+        html_url: String(rel.html_url || "https://github.com/appdev/SoloPane/releases/latest"),
         published_at: String(rel.published_at || ""),
         draft: Boolean(rel.draft),
         prerelease: Boolean(rel.prerelease),

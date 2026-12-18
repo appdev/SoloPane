@@ -1,0 +1,47 @@
+name: Publish SoloPane release
+
+on:
+  workflow_dispatch:
+    inputs:
+      checksums:
+        description: SHA-256 of the reviewed draft's SHA256SUMS.txt
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify release draft and publish the checked commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECKSUMS: ${{ inputs.checksums }}
+        run: |
+          set -euo pipefail
+          tag="v$(cat VERSION)"
+          [[ "$CHECKSUMS" =~ ^[0-9a-f]{64}$ ]]
+          api="repos/$GITHUB_REPOSITORY/releases"
+          gh api "$api" | jq -e --arg tag "$tag" --arg sha "$GITHUB_SHA" \
+            '.[] | select(.draft and .tag_name == $tag and .target_commitish == $sha)' > draft.json
+          asset=$(jq -er '.assets[] | select(.name == "SHA256SUMS.txt") | .id' draft.json)
+          gh api "$api/assets/$asset" -H 'Accept: application/octet-stream' > SHA256SUMS.txt
+          echo "$CHECKSUMS  SHA256SUMS.txt" | sha256sum --check
+          jq -r '.assets[] | select(.name != "SHA256SUMS.txt") | [(.digest | ltrimstr("sha256:")), .name] | join("  ")' draft.json | sort > uploaded.txt
+          diff -u <(sort SHA256SUMS.txt) uploaded.txt
+          for arch in arm64 x86_64; do
+            cut -c67- uploaded.txt | grep -Fx "SoloPane-$tag-macOS-$arch.dmg"
+          done
+          awk -v tag="[$tag]" '/^## / {if (found) exit; found=($2==tag); next} found' CHANGELOG.md > notes.md
+          grep -qx '### English' notes.md
+          grep -qx '### 简体中文' notes.md
+          git ls-remote --tags origin "refs/tags/$tag" > existing-tag
+          test ! -s existing-tag
+          gh api --method PATCH "$api/$(jq -r .id draft.json)" -F body=@notes.md \
+            -F draft=false -f make_latest=true --jq .html_url

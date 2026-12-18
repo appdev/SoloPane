@@ -1107,7 +1107,7 @@
   async function syncDownloads() {
     const rel =
       (await fetchJson("/v1/latest-release")) ||
-      (await fetchJson("https://api.github.com/repos/onekb/OpenUU/releases/latest", {
+      (await fetchJson("https://api.github.com/repos/appdev/SoloPane/releases/latest", {
         headers: { Accept: "application/vnd.github+json" },
       }));
     if (!rel) return;

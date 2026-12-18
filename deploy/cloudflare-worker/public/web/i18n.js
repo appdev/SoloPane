@@ -3,7 +3,7 @@
 export const DICT = {
   "zh-CN": {
     title: "串门 Web — 浏览器直连远控与独立窗口",
-    expBadge: "v0.13.0",
+    expBadge: "v0.14.0",
     installPwa: "安装为桌面应用（无地址栏独立窗）",
     installedPwa: "桌面应用模式已启用",
     backHome: "返回官网",
@@ -111,7 +111,7 @@ export const DICT = {
   },
   en: {
     title: "SoloPane Web — Browser P2P Remote Desktop & Pop-Out Windows",
-    expBadge: "v0.13.0",
+    expBadge: "v0.14.0",
     installPwa: "Install Desktop App (Clean Pop-Out Windows)",
     installedPwa: "Desktop App Mode Active",
     backHome: "Website",

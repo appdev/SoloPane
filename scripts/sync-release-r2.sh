@@ -11,7 +11,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORKER_DIR="$ROOT_DIR/deploy/cloudflare-worker"
 WRANGLER="$WORKER_DIR/node_modules/.bin/wrangler"
 BUCKET="${OPENUU_R2_BUCKET:-openuu-releases}"
-REPO="${OPENUU_GITHUB_REPO:-onekb/OpenUU}"
+REPO="${OPENUU_GITHUB_REPO:-appdev/SoloPane}"
 
 if [ ! -x "$WRANGLER" ]; then
   echo "ERROR: wrangler not found at $WRANGLER. Run 'cd deploy/cloudflare-worker && npm install' first." >&2

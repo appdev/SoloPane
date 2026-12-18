@@ -14,13 +14,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/onekb/OpenUU/releases/latest"><img src="https://img.shields.io/github/v/release/onekb/OpenUU?style=flat-square&color=18181b&label=Release" alt="Latest Release" /></a>
+  <a href="https://github.com/appdev/SoloPane/releases/latest"><img src="https://img.shields.io/github/v/release/appdev/SoloPane?style=flat-square&color=18181b&label=Release" alt="Latest Release" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-3f3f46?style=flat-square" alt="MIT License" /></a>
   <a href="https://github.com/onekb/OpenUU/stargazers"><img src="https://img.shields.io/github/stars/onekb/OpenUU?style=flat-square&color=18181b" alt="GitHub Stars" /></a>
 </p>
 
 <p align="center">
-  <b><a href="https://github.com/onekb/OpenUU/releases/latest">Download</a></b> ·
+  <b><a href="https://github.com/appdev/SoloPane/releases/latest">Download</a></b> ·
   <b><a href="https://openuu.1kb.ren/web/">Open in Browser →</a></b> ·
   <a href="#single-app-window-mode">Single-App Windows</a> ·
   <a href="#mobile-snug-style-touch-workspace">Mobile</a> ·
@@ -141,7 +141,7 @@ If a connection is slow or stuck on the relay, open **Link Check** in the deskto
 
 ## Platforms and Download
 
-Prebuilt packages are on [**GitHub Releases**](https://github.com/onekb/OpenUU/releases/latest), each with `SHA256SUMS.txt`. The browser client needs no download.
+Prebuilt packages are on [**GitHub Releases**](https://github.com/appdev/SoloPane/releases/latest), each with `SHA256SUMS.txt`. The browser client needs no download.
 
 | Platform | Role | Package / Link | Requirements |
 | :--- | :--- | :--- | :--- |
@@ -278,7 +278,7 @@ The desktop app's **Network & Logs** tab has a built-in AI deployment prompt you
 - **Can I stream single apps from an Android host?**
   Yes, in the host's Multi-Window mode, which streams each app as its own window. Basic mode streams the full screen.
 - **I'm on Linux, an Intel Mac or ChromeOS. What can I use?**
-  Linux and Intel Mac both have native Client & Host releases on [GitHub Releases](https://github.com/onekb/OpenUU/releases/latest): `amd64` / `arm64` `.deb` packages and a portable `.tar.gz` for Linux (X11 and GNOME Wayland), and `SoloPane-*-macOS-x86_64.dmg` for Intel Macs. On ChromeOS, or on any machine where you'd rather install nothing, use the [Web Client](https://openuu.1kb.ren/web/) as a controller.
+  Linux and Intel Mac both have native Client & Host releases on [GitHub Releases](https://github.com/appdev/SoloPane/releases/latest): `amd64` / `arm64` `.deb` packages and a portable `.tar.gz` for Linux (X11 and GNOME Wayland), and `SoloPane-*-macOS-x86_64.dmg` for Intel Macs. On ChromeOS, or on any machine where you'd rather install nothing, use the [Web Client](https://openuu.1kb.ren/web/) as a controller.
 - **My LAN session falls back to the relay when Clash / Surge TUN mode is on.**
   Update both host and client to **v0.8.0+**, which reads physical network interfaces directly instead of relying on the TUN default route. On macOS, also allow SoloPane under **Local Network**.
 - **How do I try Beta builds or go back to Stable?**

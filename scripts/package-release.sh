@@ -6,12 +6,11 @@ VERSION="$(tr -d '[:space:]' < "$ROOT_DIR/VERSION")"
 RELEASE_VERSION="${RELEASE_VERSION:-$VERSION}"
 REL_DIR="$ROOT_DIR/build/release-v${RELEASE_VERSION}"
 
-for required in \
-  "$ROOT_DIR/build/OpenUU.app" \
-  "$ROOT_DIR/build/OpenUU-x86_64.app" \
-  "$ROOT_DIR/build/OpenUU-Android.apk" \
-  "$ROOT_DIR/build/OpenUUMobile-iOS.app"
-do
+required_files=("$ROOT_DIR/build/OpenUU.app" "$ROOT_DIR/build/OpenUU-x86_64.app")
+if [ "${1:-}" != --desktop ]; then
+  required_files+=("$ROOT_DIR/build/OpenUU-Android.apk" "$ROOT_DIR/build/OpenUUMobile-iOS.app")
+fi
+for required in "${required_files[@]}"; do
   if [ ! -e "$required" ]; then
     echo "ERROR: Missing build output: $required" >&2
     echo "Run build-macos.sh, ANDROID_ABIS=arm64-v8a build-android.sh, and build-ios.sh first." >&2
@@ -101,6 +100,7 @@ PYHELPER
   fi
 done
 
+if [ "${1:-}" != --desktop ]; then
 echo "==> 3/5 Copying SoloPane-v${RELEASE_VERSION}-Android-arm64.apk ..."
 cp "$ROOT_DIR/build/OpenUU-Android.apk" "$REL_DIR/SoloPane-v${RELEASE_VERSION}-Android-arm64.apk"
 
@@ -126,6 +126,8 @@ elif [ -f "$ROOT_DIR/build/SoloPane-HarmonyOS-unsigned-arm64.hap" ]; then
 elif [ -f "$ROOT_DIR/build/OpenUU-HarmonyOS-unsigned-arm64.hap" ]; then
   echo "==> Including SoloPane-v${RELEASE_VERSION}-HarmonyOS-unsigned-arm64.hap ..."
   cp "$ROOT_DIR/build/OpenUU-HarmonyOS-unsigned-arm64.hap" "$REL_DIR/SoloPane-v${RELEASE_VERSION}-HarmonyOS-unsigned-arm64.hap"
+fi
+
 fi
 
 # Windows CI emits the optional helper alongside the installer, never inside it.
