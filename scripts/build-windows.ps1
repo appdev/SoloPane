@@ -47,19 +47,6 @@ if ($SyncIcons -or -not (Test-Path $iconPath)) {
 $nativeOutDir = Join-Path $RootDir "build\native-win-x64"
 New-Item -ItemType Directory -Force -Path $nativeOutDir | Out-Null
 
-Write-Host "==> 1/5 Building openuu-core (Rust release cdylib) & openuu-cli..."
-cargo rustc --manifest-path (Join-Path $RootDir "Cargo.toml") -p openuu-core --release --lib --crate-type cdylib
-if ($LASTEXITCODE -ne 0) { throw "cargo rustc openuu-core failed with exit code $LASTEXITCODE" }
-
-cargo build --manifest-path (Join-Path $RootDir "Cargo.toml") -p openuu-cli --release
-if ($LASTEXITCODE -ne 0) { throw "cargo build openuu-cli failed with exit code $LASTEXITCODE" }
-
-$coreDllSrc = Join-Path $RootDir "target\release\openuu_core.dll"
-if (-not (Test-Path $coreDllSrc)) {
-    throw "Expected Rust cdylib not found at $coreDllSrc"
-}
-Copy-Item -Force $coreDllSrc (Join-Path $nativeOutDir "openuu_core.dll")
-
 $csprojPath = Join-Path $RootDir "apps\windows\OpenUUApp\OpenUUApp.csproj"
 [xml]$csprojXml = Get-Content $csprojPath -Encoding UTF8
 $appVersion = ($csprojXml.Project.PropertyGroup.Version | Select-Object -First 1)
@@ -70,7 +57,7 @@ $vMaj = if ($verNums.Count -ge 1) { [int]$verNums[0] } else { 0 }
 $vMin = if ($verNums.Count -ge 2) { [int]$verNums[1] } else { 0 }
 $vPat = if ($verNums.Count -ge 3) { [int]$verNums[2] } else { 0 }
 
-Write-Host "==> 2/5 Building openuu_win_media.dll (Media Foundation & DXGI/DWM helper)..."
+Write-Host "==> 1/5 Building openuu_win_media.dll (Media Foundation & DXGI/DWM helper)..."
 $cppSrc = Join-Path $RootDir "apps\windows\native\openuu_win_media.cpp"
 $mediaDllOut = Join-Path $nativeOutDir "openuu_win_media.dll"
 $mediaRcPath = Join-Path $nativeOutDir "openuu_win_media.rc"
@@ -193,7 +180,7 @@ if (Test-Path $publishDir) {
 }
 
 $scValue = if ($SelfContained) { "true" } else { "false" }
-Write-Host "==> 3/5 Publishing OpenUUApp v$appVersion (.NET 8 WPF win-x64, self-contained=$scValue)..."
+Write-Host "==> 2/5 Publishing OpenUUApp v$appVersion (.NET 8 WPF win-x64, self-contained=$scValue)..."
 & (Join-Path $PSScriptRoot "build-tailscale-plugin.ps1")
 $pluginHash = (Get-FileHash (Join-Path $RootDir "build\plugins\OpenUU-Tailscale-win-x64.exe") -Algorithm SHA256).Hash
 dotnet publish $csprojPath `
@@ -205,6 +192,19 @@ dotnet publish $csprojPath `
     -p:DebugType=embedded `
     -o $publishDir
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
+
+Write-Host "==> 3/5 Building openuu-core (Rust release cdylib) & openuu-cli..."
+cargo rustc --manifest-path (Join-Path $RootDir "Cargo.toml") -p openuu-core --release --lib --crate-type cdylib
+if ($LASTEXITCODE -ne 0) { throw "cargo rustc openuu-core failed with exit code $LASTEXITCODE" }
+
+cargo build --manifest-path (Join-Path $RootDir "Cargo.toml") -p openuu-cli --release
+if ($LASTEXITCODE -ne 0) { throw "cargo build openuu-cli failed with exit code $LASTEXITCODE" }
+
+$coreDllSrc = Join-Path $RootDir "target\release\openuu_core.dll"
+if (-not (Test-Path $coreDllSrc)) {
+    throw "Expected Rust cdylib not found at $coreDllSrc"
+}
+Copy-Item -Force $coreDllSrc (Join-Path $nativeOutDir "openuu_core.dll")
 
 Copy-Item -Force (Join-Path $nativeOutDir "openuu_core.dll") (Join-Path $publishDir "openuu_core.dll")
 Copy-Item -Force (Join-Path $nativeOutDir "openuu_win_media.dll") (Join-Path $publishDir "openuu_win_media.dll")
