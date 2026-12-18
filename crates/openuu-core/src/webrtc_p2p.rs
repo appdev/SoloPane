@@ -295,7 +295,7 @@ pub struct WebRtcBridgeHandle {
     ctrl_cmd_tx: mpsc::Sender<BridgeCommand>,
     media_cmd_tx: mpsc::Sender<BridgeCommand>,
     blob_tx: mpsc::Sender<Bytes>,
-    // Only the running loop owns the app channel. Cached handles can outlive it.
+    // Cached handles must not keep the app channel open after the loop exits.
     host_ctrl_out_tx: mpsc::WeakSender<pb::ControlEnvelope>,
     media_ready: Arc<AtomicBool>,
     ctrl_ready: Arc<AtomicBool>,
@@ -2619,9 +2619,7 @@ async fn run_webrtc_loop(
                 let mut next_cmd = Some(cmd);
                 while let Some(cmd) = next_cmd.take() {
                 match cmd {
-                    BridgeCommand::Shutdown => {
-                        break 'outer;
-                    }
+                    BridgeCommand::Shutdown => break 'outer,
                     BridgeCommand::RemoteIceCandidate(cand_str) => {
                         let cleaned = cand_str.trim().trim_start_matches("a=");
                         if !cleaned.is_empty() {

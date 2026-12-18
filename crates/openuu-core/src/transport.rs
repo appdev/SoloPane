@@ -2449,7 +2449,7 @@ async fn complete_client_handshake(
 fn spawn_session_loops(
     backend: SessionBackend,
     connect_started: Instant,
-    mut control_tx: BackendSendStream,
+    control_tx: BackendSendStream,
     mut control_rx: BackendRecvStream,
     is_web_host_peer: bool,
     offer_native_p2p: bool,
@@ -2521,7 +2521,10 @@ fn spawn_session_loops(
                 break;
             }
             // Signaling cannot be sent over the bridge it negotiates.
-            if !bridge_for_ctrl_tx.read().is_ok_and(|g| g.as_ref().is_some_and(WebRtcBridgeHandle::is_control_ready)) {
+            if !bridge_for_ctrl_tx
+                .read()
+                .is_ok_and(|g| g.as_ref().is_some_and(WebRtcBridgeHandle::is_control_ready))
+            {
                 break;
             }
         }
@@ -3956,6 +3959,157 @@ mod tests {
             height: 360,
             payload: Bytes::from_static(&[0, 0, 0, 1, 0x65, 0xAB]),
         }
+    }
+
+    #[tokio::test]
+    async fn quic_disconnect_without_webrtc_releases_session_channels() {
+        let (host, mut host_ch, client, mut client_ch) = quinn_pair("LanHost").await;
+        client.backend.close(0, b"simulated timeout");
+        tokio::time::timeout(Duration::from_secs(2), async {
+            assert!(host_ch.control_rx.recv().await.is_none());
+            assert!(client_ch.control_rx.recv().await.is_none());
+        }).await.expect("closed QUIC session retained control senders");
+        assert!(!host.is_webrtc_p2p_active() && !client.is_webrtc_p2p_active());
+    }
+
+    #[tokio::test]
+    async fn quic_disconnect_keeps_active_webrtc_session_alive() {
+        let name = format!("NativeHost{FORCE_NATIVE_OFFER_SUFFIX}");
+        let host_id = DeviceIdentity::ephemeral(&name).unwrap();
+        let client_id = DeviceIdentity::ephemeral("NativeClient").unwrap();
+        let host_ep = bind_iroh_endpoint(&host_id, true).await.unwrap();
+        let client_ep = bind_iroh_endpoint(&client_id, true).await.unwrap();
+        let target = OpenUUTicket::from_endpoint(&host_ep, &host_id, 0).to_endpoint_addr(&[]).unwrap();
+        let limiter = PinRateLimiter::default();
+        let (host, client) = tokio::join!(
+            accept_iroh_session(&host_ep, &host_id, Some("135790"), &limiter),
+            connect_via_iroh(&client_ep, &client_id, target, "135790"),
+        );
+        let (host, host_ch, _, _) = host.unwrap();
+        let (client, client_ch, _, _) = client.unwrap();
+        exercise_webrtc_keepalive(host, host_ch, client, client_ch).await;
+        client_ep.close().await;
+        host_ep.close().await;
+    }
+
+    #[tokio::test]
+    async fn quinn_disconnect_keeps_active_webrtc_session_alive() {
+        let name = format!("QuinnHost{FORCE_NATIVE_OFFER_SUFFIX}");
+        let (host, host_ch, client, client_ch) = quinn_pair(&name).await;
+        exercise_webrtc_keepalive(host, host_ch, client, client_ch).await;
+    }
+
+    async fn exercise_webrtc_keepalive(
+        host: Arc<PeerSession>,
+        mut host_ch: IncomingChannels,
+        client: Arc<PeerSession>,
+        mut client_ch: IncomingChannels,
+    ) {
+        use pb::control_envelope::Payload;
+        let peers = [&host, &client];
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for peer in peers {
+                while !peer.is_webrtc_p2p_active()
+                    || !peer.webrtc_bridge.read().unwrap().as_ref().unwrap().is_control_ready()
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+            assert!(host.webrtc_bridge.read().unwrap().as_ref().unwrap().is_rtp_video_enabled());
+        }).await.expect("native WebRTC upgrade");
+
+        tokio::time::timeout(Duration::from_secs(4), async {
+            // Exercise one continuous stream before, during and after QUIC loss.
+            for round in 1..=3 {
+                if round == 2 {
+                    client.backend.close(0, b"simulated iroh idle timeout");
+                } else if round == 3 {
+                    while !host.backend.is_closed() {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    for peer in peers {
+                        assert!(peer.backend.is_closed() && peer.is_webrtc_p2p_active());
+                        assert_eq!(peer.link_telemetry().link_transport, LinkTransport::Webrtc);
+                        assert_eq!(peer.detailed_transport_metrics().0.link_transport, LinkTransport::Webrtc);
+                        assert!(matches!(peer.video_path(), VideoPath::Unmanaged));
+                        let bridge = peer.webrtc_bridge.read().unwrap().clone().unwrap();
+                        assert!(bridge.is_control_ready());
+                        assert_eq!(peer.relay_budget(), bridge.video_budget());
+                        // First write fails, second finds QUIC already gone.
+                        let signal = pb::ControlEnvelope {
+                            payload: Some(Payload::WebrtcSignal(pb::WebRtcSignal {
+                                kind: pb::web_rtc_signal::Kind::FallbackRelay as i32,
+                                ..Default::default()
+                            })),
+                            ..Default::default()
+                        };
+                        peer.send_control(&signal).await.unwrap();
+                        peer.send_control(&signal).await.unwrap();
+                    }
+                }
+                let mut video = quinn_keyframe(round * 33_333);
+                if round > 1 {
+                    video.flags = 0;
+                    video.payload = Bytes::from_static(&[0, 0, 0, 1, 0x41, 0xAB]);
+                }
+                let audio = AudioFrame {
+                    codec: AudioCodec::AacLc,
+                    flags: 0,
+                    channels: 2,
+                    sample_rate: 48_000,
+                    timestamp_us: video.timestamp_us,
+                    payload: Bytes::from_static(&[0x21, 0x10, 4, 0x60]),
+                };
+                host.send_video_frame(&video).await.unwrap();
+                host.send_audio_frame(&audio).await.unwrap();
+                assert_eq!(client_ch.video_rx.recv().await, Some(video));
+                assert_eq!(client_ch.audio_rx.recv().await, Some(audio));
+                for (sender, rx) in [(&client, &mut host_ch.control_rx), (&host, &mut client_ch.control_rx)] {
+                    let env = pb::ControlEnvelope {
+                        payload: Some(Payload::RequestKeyframe(pb::RequestKeyframe { window_id: round as u32 })),
+                        ..Default::default()
+                    };
+                    sender.send_control(&env).await.unwrap();
+                    assert_eq!(rx.recv().await.unwrap().payload, env.payload);
+                }
+            }
+            let input = pb::ControlEnvelope {
+                payload: Some(Payload::TextCommit(pb::TextCommitEvent { window_id: 7, text: "ok".into() })),
+                ..Default::default()
+            };
+            client.send_control(&input).await.unwrap();
+            assert_eq!(host_ch.control_rx.recv().await.unwrap().payload, input.payload);
+
+            let id = uuid::Uuid::new_v4().to_string();
+            let path = std::env::temp_dir().join(&id);
+            tokio::fs::write(&path, b"WebRTC").await.unwrap();
+            client.send_file_blob(7, 0.0, 0.0, id.clone(), "test.bin".into(), path.clone()).await.unwrap();
+            tokio::fs::remove_file(path).await.unwrap();
+            loop {
+                let Some(Payload::FileDrop(file)) = host_ch.control_rx.recv().await.unwrap().payload else {
+                    panic!("expected file notification");
+                };
+                assert_eq!(file.blob_id, id);
+                if file.state == 0 {
+                    let saved = PathBuf::from(file.filename);
+                    assert_eq!(tokio::fs::read(&saved).await.unwrap(), b"WebRTC");
+                    tokio::fs::remove_file(&saved).await.unwrap();
+                    tokio::fs::remove_dir(saved.parent().unwrap()).await.unwrap();
+                    break;
+                }
+            }
+        }).await.expect("media or control interrupted by QUIC loss");
+
+        client.close();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            assert!(host_ch.control_rx.recv().await.is_none());
+            assert!(client_ch.control_rx.recv().await.is_none());
+            assert!(client_ch.video_rx.recv().await.is_none());
+            assert!(client_ch.audio_rx.recv().await.is_none());
+            assert!(!host.is_webrtc_p2p_active());
+        }).await.expect("WebRTC close did not release the session channels");
+        host.close();
     }
 
     #[tokio::test]
