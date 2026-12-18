@@ -2188,7 +2188,7 @@ public partial class ProxyWindow : Window
             L10n.T("proxy.enhance_medium"),
             L10n.T("proxy.enhance_high")
         ];
-        int curEnhance = _renderer.EnhanceLevel;
+        int curEnhance = Renderer.EnhanceLevel;
         for (int lvl = 0; lvl < enhanceLabels.Length; lvl++)
         {
             int captured = lvl;
@@ -2198,7 +2198,7 @@ public partial class ProxyWindow : Window
                 IsCheckable = true,
                 IsChecked = curEnhance == captured
             };
-            eItem.Click += (_, _) => _renderer.SetEnhanceLevel(captured);
+            eItem.Click += (_, _) => Renderer.SetEnhanceLevel(captured);
             menu.Items.Add(eItem);
         }
 

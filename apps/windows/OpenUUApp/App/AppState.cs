@@ -2156,7 +2156,7 @@ public sealed class AppState : ObservableBase, IDisposable
             {
                 try
                 {
-                    ClientNotifications.TrayIcon?.ShowBalloonTip(
+                    ClientNotificationManager.TrayIcon?.ShowBalloonTip(
                         6000,
                         L10n.T("brand.name"),
                         L10n.T("unlock.status_circuit_tripped"),

@@ -26,7 +26,7 @@ public sealed class AutoUnlockSecretStore
     public AutoUnlockSecretStore(string? secretPath = null)
     {
         _secretPath = string.IsNullOrWhiteSpace(secretPath)
-            ? Path.Combine(OpenUUServiceConstants.ProgramDataRoot, "unlock.bin")
+            ? Path.Combine(OpenUUServiceConstants.ProgramDataConfigDir, "unlock.bin")
             : secretPath;
     }
 
