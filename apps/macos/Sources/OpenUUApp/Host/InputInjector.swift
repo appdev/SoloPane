@@ -21,8 +21,7 @@ final class InputInjector: @unchecked Sendable {
     private let privateEventSource = CGEventSource(stateID: .privateState)
     private var activeInjectedModifiers: CGEventFlags = []
     private var shortcutDownAt: [CGKeyCode: TimeInterval] = [:]
-    private var activeModifiersUsedHIDTap: Bool = false
-    private var activeModifiersPID: pid_t = 0
+    private var activeModifierTarget: EventTarget = .session
     private var savedHostCursorPosition: CGPoint?
     private var lastKnownHostCursorPosition: CGPoint?
     private var pendingCursorRestore: DispatchWorkItem?
@@ -346,7 +345,7 @@ final class InputInjector: @unchecked Sendable {
             for isDown in [true, false] {
                 self.postInjectedKeyEvent(
                     keyCode: 9, isDown: isDown, isRepeat: false, flags: .maskCommand,
-                    useHIDTap: true, pid: resolved.pid
+                    target: .session
                 )
             }
             let names = fileURLs.map(\.lastPathComponent).joined(separator: ", ")
@@ -457,7 +456,7 @@ final class InputInjector: @unchecked Sendable {
             captureHostCursorBeforeWarp()
             CGWarpMouseCursorPosition(point)
             CGAssociateMouseAndMouseCursorPosition(1)
-            if let ev = CGEvent(scrollWheelEvent2Source: nil, units: units, wheelCount: 2, wheel1: wheelY, wheel2: wheelX, wheel3: 0) {
+            if let ev = CGEvent(scrollWheelEvent2Source: privateEventSource, units: units, wheelCount: 2, wheel1: wheelY, wheel2: wheelX, wheel3: 0) {
                 if isContinuous {
                     ev.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
                     if scrollPhase != 0 || momentumPhase != 0 {
@@ -468,7 +467,7 @@ final class InputInjector: @unchecked Sendable {
                     ev.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: rawDx)
                 }
                 ev.location = point
-                ev.post(tap: .cghidEventTap)
+                EventTarget.session.post(ev, modifiers: cgFlags(from: msg.modifiers ?? 0))
             }
             if effectiveSilentMode {
                 scheduleHostCursorRestore(delayMs: 20)
@@ -545,27 +544,16 @@ final class InputInjector: @unchecked Sendable {
                     isDown: isDown,
                     isRepeat: isRepeat,
                     flags: flags,
-                    useHIDTap: true,
-                    pid: resolved.pid
+                    target: .session
                 )
                 return
             }
 
-            let isSystemGlobalShortcut =
-                (flags.contains(.maskCommand) && (keyCode == 49 /* Space */ || keyCode == 48 /* Tab */)) ||
-                (flags.contains(.maskControl) && (keyCode == 123 || keyCode == 124 || keyCode == 125 || keyCode == 126)) ||
-                (flags.contains(.maskCommand) && flags.contains(.maskShift) && (keyCode == 20 || keyCode == 21 || keyCode == 23))
-            // Native macOS AppKit menu-bar shortcuts (`⌘C`, `⌘V`, `⌘X`, `⌘A`, `⌘Z`, `⌘F`, etc.) are
-            // ignored when delivered via `postToPid` to an inactive app. Route Command shortcuts through
-            // foreground activation + `.cghidEventTap` just like `⌘W` so copy/paste/undo always fire.
-            let isCommandShortcut = flags.contains(.maskCommand)
-            let isClipboardShortcut = (isCommandShortcut || flags.contains(.maskControl)) && [7, 8, 9].contains(keyCode)
-            let requiresHIDTap =
-                isSystemGlobalShortcut ||
-                isCommandShortcut || isClipboardShortcut ||
-                (keyCode == 53 && (isRemoteMouseButtonDown || targetAppHasOpenFloatingPopover()))
-            let useHIDTap = !effectiveSilentMode || requiresHIDTap
-            if !useHIDTap {
+            let route = Self.keyRoute(
+                keyCode: keyCode, flags: flags, silentPID: effectiveSilentMode ? targetPID : nil,
+                escapeNeedsSession: isRemoteMouseButtonDown || targetAppHasOpenFloatingPopover()
+            )
+            if case .process = route.target {
                 if isDown && !isRepeat {
                     ensureWindowFocusedInsideApp(
                         windowID: effectiveWinID,
@@ -574,10 +562,10 @@ final class InputInjector: @unchecked Sendable {
                         windowLayer: resolved.layer
                     )
                 }
-            } else if isDown && !isRepeat && !isRemoteMouseButtonDown && !isSystemGlobalShortcut {
+            } else if isDown && !isRepeat && !isRemoteMouseButtonDown && !route.system {
                 let changed = bringTargetWindowToFront(windowID: effectiveWinID, rawFrame: resolved.frame, windowLayer: resolved.layer, clickPoint: nil)
                 if changed {
-                    usleep(isClipboardShortcut ? 50_000 : 35_000)
+                    usleep(route.clipboard ? 50_000 : 35_000)
                 }
             }
             if suppressedClipboardKeyUps[keyCode] == effectiveWinID {
@@ -585,7 +573,7 @@ final class InputInjector: @unchecked Sendable {
                 suppressedClipboardKeyUps.removeValue(forKey: keyCode)
                 if !isDown { return }
             }
-            if isDown && isClipboardShortcut {
+            if isDown && route.clipboard {
                 guard confirmClipboardTarget(pid: resolved.pid, windowID: effectiveWinID, isRepeat: isRepeat) else {
                     // A rejected repeat must not swallow the release of an accepted initial press.
                     if !isRepeat { suppressedClipboardKeyUps[keyCode] = effectiveWinID }
@@ -597,8 +585,7 @@ final class InputInjector: @unchecked Sendable {
                 isDown: isDown,
                 isRepeat: isRepeat,
                 flags: flags,
-                useHIDTap: useHIDTap,
-                pid: targetPID
+                target: route.target
             )
 
         case "text_commit":
@@ -611,7 +598,7 @@ final class InputInjector: @unchecked Sendable {
                 rawFrame: resolved.frame,
                 windowLayer: resolved.layer
             )
-            injectUnicodeText(text, windowLayer: resolved.layer)
+            injectUnicodeText(text, target: effectiveSilentMode ? .process(targetPID) : .session, windowLayer: resolved.layer)
 
         case "resize_window":
             guard let w = msg.width, let h = msg.height, w >= 80, h >= 80 else { return }
@@ -700,7 +687,7 @@ final class InputInjector: @unchecked Sendable {
                 }
             }
             if type == 1 && !flags.isEmpty {
-                transitionInjectedModifiers(to: flags, useHIDTap: true, pid: 0)
+                transitionInjectedModifiers(to: flags, target: .session)
             }
             if let ev = CGEvent(mouseEventSource: privateEventSource, mouseType: cgType, mouseCursorPosition: point, mouseButton: cgButton) {
                 ev.setIntegerValueField(.mouseEventClickState, value: clickCount)
@@ -708,8 +695,7 @@ final class InputInjector: @unchecked Sendable {
                     ev.setIntegerValueField(.mouseEventDeltaX, value: dx)
                     ev.setIntegerValueField(.mouseEventDeltaY, value: dy)
                 }
-                Self.applyModifierFlags(flags, to: ev)
-                ev.post(tap: .cghidEventTap)
+                EventTarget.session.post(ev, modifiers: flags)
             }
             if type == 2 && (!flags.isEmpty || !activeInjectedModifiers.isEmpty) {
                 releaseAllInjectedModifiers()
@@ -726,9 +712,9 @@ final class InputInjector: @unchecked Sendable {
             let dx = Int32(msg.delta_x ?? 0)
             let dy = Int32(msg.delta_y ?? 0)
             let units: CGScrollEventUnit = (msg.is_continuous ?? true) ? .pixel : .line
-            if let ev = CGEvent(scrollWheelEvent2Source: nil, units: units, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0) {
+            if let ev = CGEvent(scrollWheelEvent2Source: privateEventSource, units: units, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0) {
                 ev.location = point
-                ev.post(tap: .cghidEventTap)
+                EventTarget.session.post(ev, modifiers: flags)
             }
 
         case "key":
@@ -740,29 +726,13 @@ final class InputInjector: @unchecked Sendable {
                 isDown: isDown,
                 isRepeat: isRepeat,
                 flags: flags,
-                useHIDTap: true,
-                pid: 0
+                target: .session
             )
 
         case "text_commit":
             guard let text = msg.text, !text.isEmpty else { return }
             releaseAllInjectedModifiers()
-            let utf16 = Array(text.utf16)
-            var idx = 0
-            while idx < utf16.count {
-                let end = min(idx + 16, utf16.count)
-                var slice = Array(utf16[idx..<end])
-                if let down = CGEvent(keyboardEventSource: privateEventSource, virtualKey: 0, keyDown: true),
-                   let up = CGEvent(keyboardEventSource: privateEventSource, virtualKey: 0, keyDown: false) {
-                    Self.applyModifierFlags([], to: down)
-                    Self.applyModifierFlags([], to: up)
-                    down.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
-                    up.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
-                    down.post(tap: .cghidEventTap)
-                    up.post(tap: .cghidEventTap)
-                }
-                idx = end
-            }
+            injectUnicodeText(text, target: .session)
 
         default:
             break
@@ -938,6 +908,23 @@ final class InputInjector: @unchecked Sendable {
         return AXWindowLookup.cgBounds(of: windowID) ?? AXWindowLookup.frame(of: axWin) ?? CGRect(origin: origin, size: size)
     }
 
+    static func isSystemOverlay(bundleID: String?, owner: String?, size: CGSize) -> Bool {
+        // Only the large Dock surfaces are click-through. Keep its small interactive windows.
+        let largeDockSurface = size.width >= 500 && size.height >= 400
+        switch bundleID?.lowercased() {
+        case "com.apple.dock": return largeDockSurface
+        case "com.apple.notificationcenterui", "com.apple.controlcenter", "com.apple.windowserver": return true
+        case nil, "":
+            // WindowServer and some system processes have no NSRunningApplication.
+            switch owner {
+            case "Dock", "程序坞": return largeDockSurface
+            case "Notification Center", "Control Center", "Window Server", "WindowServer": return true
+            default: return false
+            }
+        default: return false
+        }
+    }
+
     /// Returns the topmost on-screen normal/popover window at `point` (front-to-back WindowServer Z-order).
     private func topmostWindowAtPoint(_ point: CGPoint) -> (windowID: CGWindowID, pid: pid_t, layer: Int)? {
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
@@ -946,20 +933,6 @@ final class InputInjector: @unchecked Sendable {
         for info in list {
             let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
             guard layer >= 0 && layer <= 105 else { continue }
-            if layer >= 20, let owner = info[kCGWindowOwnerName as String] as? String {
-                // macOS Notification Center / Control Center / Window Server / Dock maintain full-screen
-                // transparent click-through overlay layers (e.g. layer 20/23) that do not actually
-                // occlude clicks; treating them as occluders wastes ~130ms on every single click.
-                if owner == "Notification Center" || owner == "Window Server" || owner == "Control Center" {
-                    continue
-                }
-                if owner == "Dock",
-                   let dict = info[kCGWindowBounds as String] as? NSDictionary,
-                   let b = CGRect(dictionaryRepresentation: dict),
-                   b.width >= 500 && b.height >= 400 {
-                    continue
-                }
-            }
             if let alpha = (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue, alpha <= 0.01 {
                 continue
             }
@@ -970,9 +943,12 @@ final class InputInjector: @unchecked Sendable {
             }
             let wid = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value ?? 0
             let pid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? 0
-            if wid != 0 && pid != 0 {
-                return (wid, pid_t(pid), layer)
-            }
+            guard wid != 0 && pid != 0 else { continue }
+            if layer >= 20, Self.isSystemOverlay(
+                bundleID: NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
+                owner: info[kCGWindowOwnerName as String] as? String, size: bounds.size
+            ) { continue }
+            return (wid, pid, layer)
         }
         return nil
     }
@@ -1069,7 +1045,7 @@ final class InputInjector: @unchecked Sendable {
     }
 
     /// Ensures `windowID` is the focused AX window inside `pid` (without stealing global foreground focus in `silentMode`)
-    /// so `postToPid` keyboard events (`Esc`, `←/→`, `⌘C`, IME text) hit the right child/chat window rather than `windows[0]`.
+    /// so `postToPid` keyboard events (`Esc`, `←/→`, IME text) hit the right child/chat window rather than `windows[0]`.
     private func ensureWindowFocusedInsideApp(windowID: CGWindowID, pid: pid_t, rawFrame: CGRect, windowLayer: Int) {
         guard windowID != 0, windowLayer <= 25 else { return }
         if AXWindowLookup.focusedWindowID(pid: pid) == windowID {
@@ -1126,6 +1102,17 @@ final class InputInjector: @unchecked Sendable {
         return title == "预览" || title == "图片查看" || title == "图片查看器"
     }
 
+    @discardableResult
+    private func sendPreviewEscape(pid: pid_t) -> Bool {
+        guard let down = CGEvent(keyboardEventSource: privateEventSource, virtualKey: 53, keyDown: true),
+              let up = CGEvent(keyboardEventSource: privateEventSource, virtualKey: 53, keyDown: false) else { return false }
+        let target: EventTarget = NSRunningApplication(processIdentifier: pid)?.isActive == true ? .session : .process(pid)
+        target.post(down)
+        usleep(12_000)
+        target.post(up)
+        return true
+    }
+
     /// Deterministically closes ONLY `windowID` without ever sending an unfocused `⌘W` that could close a sibling main window.
     private func closeSpecificRemoteWindow(windowID: CGWindowID, pid: pid_t, rawFrame: CGRect, windowLayer: Int) {
         onBeforeCloseWindow?(windowID)
@@ -1135,20 +1122,7 @@ final class InputInjector: @unchecked Sendable {
         // `PreviewController` runs its own close animation and resets its singleton state cleanly.
         if hasSibling && isWeChatFramelessPreviewWindow(windowID: windowID, pid: pid, rawFrame: rawFrame) {
             _ = activateAndFocusSpecificWindow(windowID: windowID, pid: pid, rawFrame: rawFrame, windowLayer: windowLayer)
-            if let down = CGEvent(keyboardEventSource: nil, virtualKey: 53 /* Esc */, keyDown: true),
-               let up = CGEvent(keyboardEventSource: nil, virtualKey: 53 /* Esc */, keyDown: false) {
-                down.flags = []
-                up.flags = []
-                if NSRunningApplication(processIdentifier: pid)?.isActive == true {
-                    down.post(tap: .cghidEventTap)
-                    usleep(12_000)
-                    up.post(tap: .cghidEventTap)
-                } else {
-                    down.postToPid(pid)
-                    usleep(12_000)
-                    up.postToPid(pid)
-                }
-            }
+            sendPreviewEscape(pid: pid)
             usleep(160_000)
             if !AXWindowLookup.isWindowOnScreen(windowID) {
                 onDebugLog?(L10n.f("log.input_closed_preview_esc", windowID))
@@ -1170,12 +1144,10 @@ final class InputInjector: @unchecked Sendable {
         if focusedOK || !hasSibling {
             if let down = CGEvent(keyboardEventSource: privateEventSource, virtualKey: 13 /* W */, keyDown: true),
                let up = CGEvent(keyboardEventSource: privateEventSource, virtualKey: 13 /* W */, keyDown: false) {
-                transitionInjectedModifiers(to: .maskCommand, useHIDTap: true, pid: 0)
-                Self.applyModifierFlags(.maskCommand, to: down)
-                Self.applyModifierFlags(.maskCommand, to: up)
-                down.post(tap: .cghidEventTap)
+                transitionInjectedModifiers(to: .maskCommand, target: .session)
+                EventTarget.session.post(down, modifiers: .maskCommand)
                 usleep(12_000)
-                up.post(tap: .cghidEventTap)
+                EventTarget.session.post(up, modifiers: .maskCommand)
                 releaseAllInjectedModifiers()
             }
             usleep(65_000)
@@ -1187,19 +1159,7 @@ final class InputInjector: @unchecked Sendable {
 
         // Safe fallback (e.g. borderless/non-focusable image viewer or preview panel while WeChat main window is open):
         // send `Esc` (NEVER `⌘W`!), which dismisses image viewers/previews without ever closing WeChat's main window.
-        if let down = CGEvent(keyboardEventSource: nil, virtualKey: 53 /* Esc */, keyDown: true),
-           let up = CGEvent(keyboardEventSource: nil, virtualKey: 53 /* Esc */, keyDown: false) {
-            down.flags = []
-            up.flags = []
-            if NSRunningApplication(processIdentifier: pid)?.isActive == true {
-                down.post(tap: .cghidEventTap)
-                usleep(12_000)
-                up.post(tap: .cghidEventTap)
-            } else {
-                down.postToPid(pid)
-                usleep(12_000)
-                up.postToPid(pid)
-            }
+        if sendPreviewEscape(pid: pid) {
             onDebugLog?(L10n.f("log.input_closed_preview_safe", windowID))
         }
     }
@@ -1302,7 +1262,7 @@ final class InputInjector: @unchecked Sendable {
             CGWarpMouseCursorPosition(prepared.point)
             CGAssociateMouseAndMouseCursorPosition(1)
             if let move = CGEvent(mouseEventSource: privateEventSource, mouseType: .mouseMoved, mouseCursorPosition: prepared.point, mouseButton: .left) {
-                move.post(tap: .cghidEventTap)
+                EventTarget.session.post(move, modifiers: flags)
             }
             inspectAndEmitCursorShape()
             if hasOpenPopover && effectiveSilentMode {
@@ -1345,8 +1305,8 @@ final class InputInjector: @unchecked Sendable {
             // Auto-heal if a previous drag's mouseUp was swallowed so WindowServer/WeChat never stays stuck.
             if isRemoteMouseButtonDown {
                 OpenUULogger.shared.warn("INPUT", "auto_heal stuck mouseDown before new click win=\(windowID)")
-                if let strayUp = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: lastMouseEventPoint ?? clickPoint, mouseButton: .left) {
-                    strayUp.post(tap: .cghidEventTap)
+                if let strayUp = CGEvent(mouseEventSource: privateEventSource, mouseType: .leftMouseUp, mouseCursorPosition: lastMouseEventPoint ?? clickPoint, mouseButton: .left) {
+                    EventTarget.session.post(strayUp)
                 }
                 usleep(10_000)
             }
@@ -1384,8 +1344,8 @@ final class InputInjector: @unchecked Sendable {
             // Teleport cursor across display boundaries (required on macOS for secondary/virtual displays!)
             CGWarpMouseCursorPosition(clickPoint)
             CGAssociateMouseAndMouseCursorPosition(1)
-            if let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: clickPoint, mouseButton: cgButton) {
-                move.post(tap: .cghidEventTap)
+            if let move = CGEvent(mouseEventSource: privateEventSource, mouseType: .mouseMoved, mouseCursorPosition: clickPoint, mouseButton: cgButton) {
+                EventTarget.session.post(move, modifiers: flags)
             }
             usleep(activeVirtualDisplayBounds() != nil ? 15_000 : 8_000)
         } else if type == 3 {
@@ -1428,7 +1388,7 @@ final class InputInjector: @unchecked Sendable {
         }
 
         if type == 1 && !flags.isEmpty {
-            transitionInjectedModifiers(to: flags, useHIDTap: true, pid: 0)
+            transitionInjectedModifiers(to: flags, target: .session)
         }
         if let ev = CGEvent(mouseEventSource: privateEventSource, mouseType: cgType, mouseCursorPosition: clickPoint, mouseButton: cgButton) {
             ev.setIntegerValueField(.mouseEventClickState, value: clickCount)
@@ -1436,8 +1396,7 @@ final class InputInjector: @unchecked Sendable {
                 ev.setIntegerValueField(.mouseEventDeltaX, value: dragDeltaX)
                 ev.setIntegerValueField(.mouseEventDeltaY, value: dragDeltaY)
             }
-            Self.applyModifierFlags(flags, to: ev)
-            ev.post(tap: .cghidEventTap)
+            EventTarget.session.post(ev, modifiers: flags)
             if type == 1 {
                 lastMouseDownPostedAt = CFAbsoluteTimeGetCurrent()
             }
@@ -1530,22 +1489,67 @@ final class InputInjector: @unchecked Sendable {
         return "arrow"
     }
 
-    private static let standardModifierMask: CGEventFlags = [
-        .maskShift, .maskControl, .maskAlternate, .maskCommand, .maskAlphaShift
+    enum EventTarget: Equatable {
+        case tap(CGEventTapLocation)
+        case process(pid_t)
+
+        // HID merges stale host Fn/NumPad into ordinary events and can latch arrow flags globally.
+        // Post before session hotkey handlers, keeping system shortcuts and their modifiers together.
+        static let session = EventTarget.tap(.cgSessionEventTap)
+
+        func post(_ event: CGEvent, modifiers: CGEventFlags = []) {
+            InputInjector.applyModifierFlags(modifiers, to: event)
+            switch self {
+            case .tap(let location): event.post(tap: location)
+            case .process(let pid):
+                if pid != 0 { event.postToPid(pid) }
+            }
+        }
+    }
+
+    static func keyRoute(
+        keyCode: CGKeyCode, flags: CGEventFlags, silentPID: pid_t?, escapeNeedsSession: @autoclosure () -> Bool
+    ) -> (target: EventTarget, system: Bool, clipboard: Bool) {
+        let command = flags.contains(.maskCommand)
+        let control = flags.contains(.maskControl)
+        let system = (command && (keyCode == 48 || keyCode == 49)) ||
+            (control && (123...126).contains(keyCode)) ||
+            (command && flags.contains(.maskShift) && [20, 21, 23].contains(keyCode))
+        let clipboard = (command || control) && [7, 8, 9].contains(keyCode)
+        // AppKit menu shortcuts need an active app even in silent mode.
+        if let pid = silentPID, !system, !command, !clipboard, !(keyCode == 53 && escapeNeedsSession()) {
+            return (.process(pid), false, false)
+        }
+        return (.session, system, clipboard)
+    }
+
+    private static let modifierKeySequence: [(flag: CGEventFlags, keyCode: CGKeyCode, device: Int32)] = [
+        (.maskCommand, 55, NX_DEVICELCMDKEYMASK),
+        (.maskControl, 59, NX_DEVICELCTLKEYMASK),
+        (.maskAlternate, 58, NX_DEVICELALTKEYMASK),
+        (.maskShift, 56, NX_DEVICELSHIFTKEYMASK)
     ]
 
-    private static let modifierKeySequence: [(flag: CGEventFlags, keyCode: CGKeyCode)] = [
-        (.maskCommand, 55),
-        (.maskControl, 59),
-        (.maskAlternate, 58),
-        (.maskShift, 56)
-    ]
-
-    /// Strips any inherited modifier bits while preserving CoreGraphics's intrinsic key flags
-    /// (such as `.maskNumericPad` and `.maskSecondaryFn` for arrow / navigation / function keys).
-    private static func applyModifierFlags(_ modifiers: CGEventFlags, to event: CGEvent) {
-        let cleanMods = modifiers.intersection([.maskShift, .maskControl, .maskAlternate, .maskCommand])
-        event.flags = event.flags.subtracting(standardModifierMask).union(cleanMods)
+    static func applyModifierFlags(_ modifiers: CGEventFlags, to event: CGEvent) {
+        // Only retain intrinsic flags for keys that can carry them on both edges.
+        var allowed: CGEventFlags = .maskNonCoalesced
+        if event.type == .keyDown || event.type == .keyUp {
+            switch event.getIntegerValueField(.keyboardEventKeycode) {
+            case 123...126: allowed.formUnion([.maskNumericPad, .maskSecondaryFn]) // arrows
+            case 65, 67, 69, 75, 76, 78, 81...89, 91, 92, 95: allowed.insert(.maskNumericPad) // keypad
+            case 114: allowed.formUnion([.maskHelp, .maskSecondaryFn])
+            case 64, 71, 79, 80, 90, 96...101, 103, 105...107, 109, 111, 113, 115...122:
+                allowed.insert(.maskSecondaryFn) // function keys, Clear and navigation
+            default: break
+            }
+        }
+        var flags = event.flags.intersection(allowed)
+        // The wire format has no handedness. Match the left keys emitted by flagsChanged.
+        for item in modifierKeySequence where modifiers.contains(item.flag) {
+            flags.insert(item.flag)
+            flags.insert(CGEventFlags(rawValue: UInt64(item.device)))
+        }
+        event.flags = flags
     }
 
     private static func modifierFlag(for keyCode: CGKeyCode) -> CGEventFlags {
@@ -1559,74 +1563,40 @@ final class InputInjector: @unchecked Sendable {
     }
 
     private func emitModifierTransitions(
-        from current: CGEventFlags,
-        to desired: CGEventFlags,
-        useHIDTap: Bool,
-        pid: pid_t
+        from current: CGEventFlags, to desired: CGEventFlags, target: EventTarget
     ) {
         var running = current
-        // Press newly added modifiers first
-        for item in Self.modifierKeySequence where !running.contains(item.flag) && desired.contains(item.flag) {
-            running.insert(item.flag)
-            if let ev = CGEvent(keyboardEventSource: privateEventSource, virtualKey: item.keyCode, keyDown: true) {
+        func send(_ code: CGKeyCode, down: Bool) {
+            if let ev = CGEvent(keyboardEventSource: privateEventSource, virtualKey: code, keyDown: down) {
                 ev.type = .flagsChanged
-                Self.applyModifierFlags(running, to: ev)
-                if useHIDTap {
-                    ev.post(tap: .cghidEventTap)
-                } else if pid != 0 {
-                    ev.postToPid(pid)
-                }
+                target.post(ev, modifiers: running)
             }
         }
-        // Release removed modifiers in reverse order
+        for item in Self.modifierKeySequence where !running.contains(item.flag) && desired.contains(item.flag) {
+            running.insert(item.flag)
+            send(item.keyCode, down: true)
+        }
         for item in Self.modifierKeySequence.reversed() where running.contains(item.flag) && !desired.contains(item.flag) {
             running.remove(item.flag)
-            if let ev = CGEvent(keyboardEventSource: privateEventSource, virtualKey: item.keyCode, keyDown: false) {
-                ev.type = .flagsChanged
-                Self.applyModifierFlags(running, to: ev)
-                if useHIDTap {
-                    ev.post(tap: .cghidEventTap)
-                } else if pid != 0 {
-                    ev.postToPid(pid)
-                }
-            }
+            send(item.keyCode, down: false)
         }
     }
 
-    private func transitionInjectedModifiers(to rawDesired: CGEventFlags, useHIDTap: Bool, pid: pid_t) {
+    private func transitionInjectedModifiers(to rawDesired: CGEventFlags, target: EventTarget) {
         let desired = rawDesired.intersection([.maskShift, .maskControl, .maskAlternate, .maskCommand])
-        if !activeInjectedModifiers.isEmpty &&
-            (activeModifiersUsedHIDTap != useHIDTap || (!useHIDTap && activeModifiersPID != pid)) {
-            emitModifierTransitions(
-                from: activeInjectedModifiers,
-                to: [],
-                useHIDTap: activeModifiersUsedHIDTap,
-                pid: activeModifiersPID
-            )
-            activeInjectedModifiers = []
-            activeModifiersUsedHIDTap = false
-            activeModifiersPID = 0
+        if activeModifierTarget != target {
+            releaseAllInjectedModifiers()
         }
-        if activeInjectedModifiers == desired {
-            return
-        }
-        emitModifierTransitions(from: activeInjectedModifiers, to: desired, useHIDTap: useHIDTap, pid: pid)
+        guard activeInjectedModifiers != desired else { return }
+        emitModifierTransitions(from: activeInjectedModifiers, to: desired, target: target)
         activeInjectedModifiers = desired
-        activeModifiersUsedHIDTap = desired.isEmpty ? false : useHIDTap
-        activeModifiersPID = (desired.isEmpty || useHIDTap) ? 0 : pid
+        activeModifierTarget = target
     }
 
     private func releaseAllInjectedModifiers() {
         guard !activeInjectedModifiers.isEmpty else { return }
-        emitModifierTransitions(
-            from: activeInjectedModifiers,
-            to: [],
-            useHIDTap: activeModifiersUsedHIDTap,
-            pid: activeModifiersPID
-        )
+        emitModifierTransitions(from: activeInjectedModifiers, to: [], target: activeModifierTarget)
         activeInjectedModifiers = []
-        activeModifiersUsedHIDTap = false
-        activeModifiersPID = 0
     }
 
     private func postInjectedKeyEvent(
@@ -1634,8 +1604,7 @@ final class InputInjector: @unchecked Sendable {
         isDown: Bool,
         isRepeat: Bool,
         flags: CGEventFlags,
-        useHIDTap: Bool,
-        pid: pid_t
+        target: EventTarget
     ) {
         let cleanFlags = flags.intersection([.maskShift, .maskControl, .maskAlternate, .maskCommand])
         if Self.isModifierKeyCode(keyCode) {
@@ -1643,14 +1612,14 @@ final class InputInjector: @unchecked Sendable {
             let nextFlags = isDown
                 ? activeInjectedModifiers.union(cleanFlags).union(ownFlag)
                 : cleanFlags.subtracting(ownFlag)
-            transitionInjectedModifiers(to: nextFlags, useHIDTap: useHIDTap, pid: pid)
+            transitionInjectedModifiers(to: nextFlags, target: target)
             return
         }
 
         let isShortcut = !cleanFlags.intersection([.maskCommand, .maskControl]).isEmpty
         if isDown {
             let newModifiers = cleanFlags.subtracting(activeInjectedModifiers)
-            transitionInjectedModifiers(to: cleanFlags, useHIDTap: useHIDTap, pid: pid)
+            transitionInjectedModifiers(to: cleanFlags, target: target)
             if isShortcut && !newModifiers.isEmpty { usleep(3_000) }
         } else if let postedAt = shortcutDownAt.removeValue(forKey: keyCode) {
             // Activation or clipboard catch-up can queue both edges in the same run-loop turn.
@@ -1659,31 +1628,26 @@ final class InputInjector: @unchecked Sendable {
         }
 
         if let ev = CGEvent(keyboardEventSource: privateEventSource, virtualKey: keyCode, keyDown: isDown) {
-            Self.applyModifierFlags(cleanFlags, to: ev)
             if isRepeat {
                 ev.setIntegerValueField(.keyboardEventAutorepeat, value: 1)
             }
-            if useHIDTap {
-                ev.post(tap: .cghidEventTap)
-            } else if pid != 0 {
-                ev.postToPid(pid)
-            }
+            target.post(ev, modifiers: cleanFlags)
             if isDown && isShortcut {
                 shortcutDownAt[keyCode] = ProcessInfo.processInfo.systemUptime
             }
         }
 
         if !isDown {
-            // Keep Command held across `⌘Tab` keyUp on HID tap so macOS App Switcher stays open until
+            // Keep Command held across `⌘Tab` keyUp so macOS App Switcher stays open until
             // `FullDesktopSystemShortcutTap` sends explicit Left Command (`keyCode == 55`) release.
-            let keepCmdForAppSwitcher = useHIDTap && keyCode == 48 /* Tab */ && cleanFlags.contains(.maskCommand)
+            let keepCmdForAppSwitcher = target == .session && keyCode == 48 /* Tab */ && cleanFlags.contains(.maskCommand)
             if !keepCmdForAppSwitcher && !activeInjectedModifiers.isEmpty {
                 releaseAllInjectedModifiers()
             }
         }
     }
 
-    private func injectUnicodeText(_ text: String, windowLayer: Int = 0) {
+    private func injectUnicodeText(_ text: String, target: EventTarget, windowLayer: Int? = nil) {
         let utf16 = Array(text.utf16)
         let chunkSize = 16
         var idx = 0
@@ -1692,18 +1656,13 @@ final class InputInjector: @unchecked Sendable {
             var slice = Array(utf16[idx..<end])
             if let down = CGEvent(keyboardEventSource: privateEventSource, virtualKey: 0, keyDown: true),
                let up = CGEvent(keyboardEventSource: privateEventSource, virtualKey: 0, keyDown: false) {
-                Self.applyModifierFlags([], to: down)
-                Self.applyModifierFlags([], to: up)
                 down.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
                 up.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
-                if effectiveSilentMode {
-                    down.postToPid(targetPID)
-                    up.postToPid(targetPID)
-                } else {
+                if target == .session, let windowLayer {
                     bringTargetWindowToFront(windowID: targetWindowID, rawFrame: fallbackFrame, windowLayer: windowLayer, clickPoint: nil)
-                    down.post(tap: .cghidEventTap)
-                    up.post(tap: .cghidEventTap)
                 }
+                target.post(down)
+                target.post(up)
             }
             idx = end
         }
