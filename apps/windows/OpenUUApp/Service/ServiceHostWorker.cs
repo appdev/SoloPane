@@ -44,6 +44,7 @@ public sealed class ServiceHostWorker : IDisposable
     private readonly WindowsAutoUnlocker _autoUnlocker;
 
     private readonly SemaphoreSlim _appListPushGate = new(1, 1);
+    private readonly HostAppListWatcher _appListWatcher = new();
     private readonly Dictionary<uint, List<string>> _pendingDroppedFiles = new();
     private readonly Dictionary<uint, CancellationTokenSource> _pendingDropCts = new();
     private readonly List<(string BundleId, uint WindowId)> _pendingStartSessions = new();
@@ -59,6 +60,8 @@ public sealed class ServiceHostWorker : IDisposable
     private bool _hasActiveHostClient;
     private bool _unlockedByOpenUU;
     private bool? _lastObservedSessionLocked;
+    private string? _autoUnlockFailureHint;
+    private int _clientGeneration;
 
     private CancellationTokenSource? _cts;
     private EventWaitHandle? _stopEvent;
@@ -260,14 +263,14 @@ public sealed class ServiceHostWorker : IDisposable
         {
             _dispatcher.BeginInvoke(() => _lastStatusLog = L10n.F("host.log_prefix", msg));
         };
-        _captureManager.OnFullDesktopMonitorChanged = mon => _inputInjector.SetFullDesktopMonitor(mon);
+        _captureManager.OnDesktopMonitorChanged = _inputInjector.SetDesktopMonitor;
         _captureManager.OnDisplaysTopologyChanged = () =>
         {
             _ = Task.Run(() =>
             {
                 try
                 {
-                    var apps = WindowCatalog.BuildHostAppSummaries(false, _mobileViewport);
+                    var apps = WindowCatalog.BuildHostAppSummaries(false, _mobileViewport, _appListWatcher.IsRunning);
                     _hostBridge.SendAppList(apps);
                 }
                 catch
@@ -327,6 +330,8 @@ public sealed class ServiceHostWorker : IDisposable
                 if (msg.StartsWith("client connected:", StringComparison.OrdinalIgnoreCase))
                 {
                     _hasActiveHostClient = true;
+                    _appListWatcher.Stop();
+                    _clientGeneration++;
                     // Do NOT clear _unlockedByOpenUU here: if peer B replaces peer A without a
                     // disconnect event, peer B disconnecting must still relock the session A unlocked.
                     _pendingStartSessions.Clear();
@@ -353,7 +358,10 @@ public sealed class ServiceHostWorker : IDisposable
                         || (_unlockedByOpenUU && _cfg.RelockAfterAutoUnlock)
                     );
                     _hasActiveHostClient = false;
+                    _appListWatcher.Stop();
                     _unlockedByOpenUU = false;
+                    _autoUnlockFailureHint = null;
+                    _lastObservedSessionLocked = null;
                     _pendingStartSessions.Clear();
                     _clientRequestedAudioEnabled = true;
                     _clientRequestedMuteHost = null;
@@ -420,7 +428,13 @@ public sealed class ServiceHostWorker : IDisposable
                 case "list_apps_req":
                 {
                     bool includeInstalled = evt.IncludeInstalled ?? false;
-                    _dispatcher.BeginInvoke(() => PushHostAppListToClient(includeInstalled));
+                    bool watch = evt.Watch ?? false;
+                    _dispatcher.BeginInvoke(() =>
+                    {
+                        // Watch before building the list, so nothing that opens in between is missed.
+                        if (watch) _appListWatcher.Start(known => PushHostAppListToClient(false, known));
+                        PushHostAppListToClient(includeInstalled);
+                    });
                     break;
                 }
                 case "mobile_viewport":
@@ -464,14 +478,20 @@ public sealed class ServiceHostWorker : IDisposable
                 }
                 case "host_unlock_req":
                 {
-                    _dispatcher.BeginInvoke(() => TriggerOnHostAutoUnlock(fromStartSession: false));
+                    _dispatcher.BeginInvoke(() => TriggerOnHostAutoUnlock());
                     break;
                 }
                 case "stop_session":
                 {
                     if (evt.WindowId is { } wid)
                     {
-                        _dispatcher.BeginInvoke(() => _captureManager.StopWindow(wid));
+                        _dispatcher.BeginInvoke(() =>
+                        {
+                            _pendingStartSessions.RemoveAll(item => item.WindowId == wid ||
+                                (wid == MultiWindowCaptureManager.FullDesktopWindowId && item.BundleId == MultiWindowCaptureManager.FullDesktopBundleId &&
+                                 DesktopWindows.ExtraIndex(item.WindowId) == null));
+                            _captureManager.StopWindow(wid);
+                        });
                     }
                     break;
                 }
@@ -589,8 +609,12 @@ public sealed class ServiceHostWorker : IDisposable
     private void StopHostInternal()
     {
         if (!_isHostRunning) return;
+        _pendingStartSessions.Clear();
+        _autoUnlockFailureHint = null;
+        _lastObservedSessionLocked = null;
         _mobileViewport.RestoreAll();
         _inputInjector.ReleaseModifiers();
+        _appListWatcher.Stop();
         _captureManager.StopAll();
         _notificationMonitor.Stop();
         _clipboardSync.Stop();
@@ -627,14 +651,20 @@ public sealed class ServiceHostWorker : IDisposable
 
     private void PushHostAppListToClient() => PushHostAppListToClient(includeInstalled: false);
 
-    private void PushHostAppListToClient(bool includeInstalled)
+    /// <param name="knownApps">Apps whose icons the client already has, so they are not sent again.</param>
+    private void PushHostAppListToClient(bool includeInstalled, IReadOnlySet<string>? knownApps = null)
     {
         _ = Task.Run(async () =>
         {
             await _appListPushGate.WaitAsync().ConfigureAwait(false);
             try
             {
-                var apps = WindowCatalog.BuildHostAppSummaries(includeInstalled, _mobileViewport);
+                var apps = WindowCatalog.BuildHostAppSummaries(includeInstalled, _mobileViewport, _appListWatcher.IsRunning);
+                if (knownApps != null)
+                {
+                    foreach (var app in apps.Where(a => a.BundleId == MultiWindowCaptureManager.FullDesktopBundleId || knownApps.Contains(a.BundleId)))
+                        app.IconPngB64 = null;
+                }
                 _hostBridge.SendAppList(apps);
                 OpenUULogger.Shared.Info("HOST", $"sent app list count={apps.Count} system={_runningAsSystem}");
                 _ = _dispatcher.BeginInvoke(() =>
@@ -1206,15 +1236,24 @@ public sealed class ServiceHostWorker : IDisposable
         return (true, "ok");
     }
 
-    private void PushCurrentLockStateToClient(HostLockPhase? phaseOverride = null, string? hintOverride = null)
+    private void PushCurrentLockStateToClient(HostLockPhase? phaseOverride = null, string? hintOverride = null, bool? observedLocked = null)
     {
         if (!_hasActiveHostClient) return;
-        bool locked = _autoUnlocker.IsSessionLocked();
+        bool locked = observedLocked ?? _autoUnlocker.IsSessionLocked();
+        bool justUnlocked = _lastObservedSessionLocked == true && !locked;
         _lastObservedSessionLocked = locked;
+        if (!locked) _autoUnlockFailureHint = null;
         var (avail, hint) = EvaluateAutoUnlockEligibility();
-        HostLockPhase phase = phaseOverride ?? (locked ? HostLockPhase.Locked : HostLockPhase.Unlocked);
-        string effectiveHint = hintOverride ?? (phase == HostLockPhase.Unlocked ? "ok" : hint);
+        var lockedPhase = _autoUnlocker.IsInProgress ? HostLockPhase.Unlocking :
+            _autoUnlockFailureHint == null ? HostLockPhase.Locked : HostLockPhase.Failed;
+        var phase = locked ? phaseOverride ?? lockedPhase : HostLockPhase.Unlocked;
+        string effectiveHint = locked ? hintOverride ?? _autoUnlockFailureHint ?? hint : "ok";
         _hostBridge.SendHostLockState((uint)phase, avail, effectiveHint);
+        if (justUnlocked)
+        {
+            PushHostAppListToClient();
+            FlushPendingStartSessions();
+        }
     }
 
     private void PollSessionLockState()
@@ -1224,10 +1263,7 @@ public sealed class ServiceHostWorker : IDisposable
         if (locked)
             _unlockedByOpenUU = false;
         if (_hasActiveHostClient && _lastObservedSessionLocked != locked)
-        {
-            _lastObservedSessionLocked = locked;
-            PushCurrentLockStateToClient();
-        }
+            PushCurrentLockStateToClient(observedLocked: locked);
     }
 
     private void ExecuteStartSessionNow(string bundleId, uint windowId)
@@ -1249,36 +1285,32 @@ public sealed class ServiceHostWorker : IDisposable
 
     private void HandleStartSessionWithUnlockGate(string bundleId, uint windowId)
     {
+        ExecuteStartSessionNow(bundleId, windowId);
         if (!_autoUnlocker.IsSessionLocked())
         {
-            ExecuteStartSessionNow(bundleId, windowId);
+            if (_lastObservedSessionLocked == true)
+                PushCurrentLockStateToClient(observedLocked: false);
             return;
         }
 
-        var (avail, hint) = EvaluateAutoUnlockEligibility();
-        if (!avail)
-        {
-            PushCurrentLockStateToClient(HostLockPhase.Locked, hint);
-            ExecuteStartSessionNow(bundleId, windowId);
-            return;
-        }
+        // The main desktop window shows one display at a time, so only its last choice counts. Extra ones add up.
+        if (bundleId == MultiWindowCaptureManager.FullDesktopBundleId && DesktopWindows.ExtraIndex(windowId) == null)
+            _pendingStartSessions.RemoveAll(item => item.BundleId == bundleId && DesktopWindows.ExtraIndex(item.WindowId) == null);
+        // AddSharedApp launches exe: entries immediately. Replaying one starts a second process.
+        if (!bundleId.StartsWith("exe:", StringComparison.OrdinalIgnoreCase) &&
+            !_pendingStartSessions.Contains((bundleId, windowId)))
+            _pendingStartSessions.Add((bundleId, windowId));
+        if (_autoUnlockFailureHint != null || _autoUnlocker.IsInProgress) return;
 
-        // Start streaming immediately so the remote proxy window opens without waiting for unlock;
-        // the top banner will display "Unlocking..." while auto-unlock runs in parallel.
-        ExecuteStartSessionNow(bundleId, windowId);
-        _pendingStartSessions.Add((bundleId, windowId));
-        if (_autoUnlocker.IsInProgress)
-            return;
-
-        TriggerOnHostAutoUnlock(fromStartSession: true);
+        TriggerOnHostAutoUnlock();
     }
 
-    private void TriggerOnHostAutoUnlock(bool fromStartSession)
+    private void TriggerOnHostAutoUnlock()
     {
         if (!_hasActiveHostClient) return;
         if (!_autoUnlocker.IsSessionLocked())
         {
-            PushCurrentLockStateToClient(HostLockPhase.Unlocked, "ok");
+            PushCurrentLockStateToClient(observedLocked: false);
             FlushPendingStartSessions();
             return;
         }
@@ -1287,13 +1319,13 @@ public sealed class ServiceHostWorker : IDisposable
         if (!avail)
         {
             PushCurrentLockStateToClient(HostLockPhase.Locked, hint);
-            if (fromStartSession) FlushPendingStartSessions();
             return;
         }
 
         if (_autoUnlocker.IsInProgress)
             return;
 
+        int generation = _clientGeneration;
         PushCurrentLockStateToClient(HostLockPhase.Unlocking, "ok");
         _ = _autoUnlocker.TryUnlockAsync(onCircuitBreakerTripped: () =>
         {
@@ -1318,19 +1350,16 @@ public sealed class ServiceHostWorker : IDisposable
                         SleepPreventer.LockScreen();
                     return;
                 }
+                if (!outcome.Succeeded && generation != _clientGeneration) return;
                 if (outcome.Succeeded)
                 {
                     if (outcome.UnlockedByOpenUU)
                         _unlockedByOpenUU = true;
-                    _lastObservedSessionLocked = false;
-                    PushCurrentLockStateToClient(HostLockPhase.Unlocked, "ok");
-                    // Refresh app list now that the user desktop is active, then re-focus active app(s).
-                    PushHostAppListToClient();
-                    FlushPendingStartSessions();
+                    PushCurrentLockStateToClient(observedLocked: false);
                 }
                 else
                 {
-                    _pendingStartSessions.Clear();
+                    _autoUnlockFailureHint = outcome.StatusHint;
                     PushCurrentLockStateToClient(HostLockPhase.Failed, outcome.StatusHint);
                 }
             });
@@ -1354,6 +1383,7 @@ public sealed class ServiceHostWorker : IDisposable
         try { _cts?.Cancel(); } catch { }
         _identityRefreshTimer?.Stop();
         _lockPollTimer?.Stop();
+        _appListWatcher.Stop();
         _captureManager.Dispose();
         _inputInjector.Dispose();
         _sleepPreventer.Dispose();

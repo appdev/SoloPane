@@ -101,6 +101,10 @@ export function requestAppList(includeInstalled: boolean): number {
   return hasNative() ? RawNative.requestAppList(includeInstalled) : 0;
 }
 
+export function watchAppList(): number {
+  return hasNative() ? RawNative.watchAppList() : 0;
+}
+
 export function startRemoteSession(bundleId: string, windowId: number): number {
   return hasNative() ? RawNative.startRemoteSession(bundleId, windowId) : 0;
 }

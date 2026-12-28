@@ -125,10 +125,12 @@ message AppInfo {
   bool cannot_quit = 10;       // true for Finder / Explorer / Full Desktop
   int32 zoom_steps = 11;       // Remembered/active font zoom steps for this app
   bool is_zoomable = 12;       // true for terminals & code editors supporting Cmd+/Ctrl+ font zoom
+  bool multi_display = 13;     // Full Desktop entry only: host can stream several displays at the same time
 }
 
 message ListAppsRequest {
   bool include_installed = 1;  // When true, Host also returns installed (unopened) desktop applications
+  bool watch = 2;              // Keep sending the running list for this session whenever apps or windows change
 }
 
 message ListAppsResponse {

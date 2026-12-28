@@ -6,7 +6,7 @@
 // - Always-on-top Document Picture-in-Picture (Chrome/Edge 116+)
 // - Native CJK IME input, cross-OS shortcut translation, clipboard sync, drag-drop file transfer
 
-import { detectLang, setLang, t } from "./i18n.js?v=0.14.0";
+import { detectLang, setLang, t } from "./i18n.js?v=0.15.0";
 import {
   CODE_TO_MAC_KEYCODE,
   buildModifierMask,
@@ -14,24 +14,24 @@ import {
   isSelectNavigationKey,
   createImeInputController,
   createRemoteKeyboardController,
-} from "./keymap.js?v=0.14.0";
+} from "./keymap.js?v=0.15.0";
 import {
   probeHevcWebCodecsSupport,
   WindowVideoDecoder,
   RemoteAudioPlayer,
-} from "./media.js?v=0.14.0";
+} from "./media.js?v=0.15.0";
 import {
   coalesceMoves, displaySize,
   ENHANCE_STORAGE_KEY,
   normalizeEnhanceLevel,
   paintVideoSource,
-} from "./enhance.js?v=0.14.0";
+} from "./enhance.js?v=0.15.0";
 import {
   OpenUUHybridClient,
   DEFAULT_COORD_URL,
   DEFAULT_RELAY_URL,
   DEFAULT_RELAY_AUTH_TOKEN,
-} from "./transport.js?v=0.14.0";
+} from "./transport.js?v=0.15.0";
 
 // Tag the master workbench window so child pop-outs spawned by other pop-outs can resolve it directly.
 window.__openuuMaster = true;
@@ -2124,10 +2124,26 @@ function cssCursorFromUpdate(c) {
   return map[c.kind] || "default";
 }
 
+// Pushed updates only cover running apps and leave out icons that were already sent.
+function mergeAppList(received) {
+  const shown = new Map(state.apps.map((app) => [app.bundle_id, app]));
+  for (const app of received) {
+    app.icon_png_b64 ||= shown.get(app.bundle_id)?.icon_png_b64 || "";
+    shown.delete(app.bundle_id);
+  }
+  if (received.some((app) => app.is_installed_only)) return received;
+  const missing = [...shown.values()];
+  if (missing.some((app) => !app.is_installed_only && app.bundle_id !== FULL_DESKTOP_BUNDLE_ID)) {
+    // An app that was just closed may still be installed, which only the full list tells.
+    state.client?.sendControl({ type: "list_apps_req", include_installed: true });
+  }
+  return received.concat(missing.filter((app) => app.is_installed_only));
+}
+
 function handleControlEvent(evt) {
   switch (evt.type) {
     case "list_apps_resp": {
-      state.apps = evt.apps || [];
+      state.apps = mergeAppList(evt.apps || []);
       renderAppsSidebar();
       renderWindowTabs();
       for (const wid of state.popups.keys()) {
@@ -3146,6 +3162,7 @@ async function startConnect(ev) {
     // Immediately inform Host about browser HEVC capability, touch viewport & fetch remote apps!
     sendStreamQuality(Number(el.selQuality.value) || 0);
     syncMobileViewportToHost(true);
+    client.sendControl({ type: "list_apps_req", watch: true });
     client.sendControl({ type: "list_apps_req", include_installed: true });
   } catch (err) {
     client.close(false);

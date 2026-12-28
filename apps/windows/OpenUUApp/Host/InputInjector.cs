@@ -181,27 +181,17 @@ public sealed class InputInjector : IDisposable
     }
 
     private readonly object _desktopMonitorLock = new();
-    private int _fullDesktopOriginX;
-    private int _fullDesktopOriginY;
-    private double _fullDesktopDpiScale;
+    private readonly Dictionary<uint, (int X, int Y, double Dpi)> _desktopMonitors = new();
     private volatile bool _isOnSecureDesktop;
 
-    public void SetFullDesktopMonitor(Win32Interop.HostMonitorInfo? monitor)
+    public void SetDesktopMonitor(uint windowId, Win32Interop.HostMonitorInfo? monitor)
     {
         lock (_desktopMonitorLock)
         {
             if (monitor != null)
-            {
-                _fullDesktopOriginX = monitor.Left;
-                _fullDesktopOriginY = monitor.Top;
-                _fullDesktopDpiScale = monitor.DpiScale > 0.1 ? monitor.DpiScale : 1.0;
-            }
+                _desktopMonitors[windowId] = (monitor.Left, monitor.Top, monitor.DpiScale > 0.1 ? monitor.DpiScale : 1.0);
             else
-            {
-                _fullDesktopOriginX = 0;
-                _fullDesktopOriginY = 0;
-                _fullDesktopDpiScale = 0;
-            }
+                _desktopMonitors.Remove(windowId);
         }
     }
 
@@ -249,7 +239,7 @@ public sealed class InputInjector : IDisposable
 
     private static IntPtr ResolveHwnd(uint windowId)
     {
-        if (windowId == 0 || windowId == MultiWindowCaptureManager.FullDesktopWindowId)
+        if (windowId == 0 || DesktopWindows.IsDesktop(windowId))
             return IntPtr.Zero;
         var hwnd = new IntPtr(unchecked((int)windowId));
         return Win32Interop.IsWindow(hwnd) ? hwnd : IntPtr.Zero;
@@ -258,9 +248,9 @@ public sealed class InputInjector : IDisposable
     private void ProcessControlEvent(ControlEventMessage msg)
     {
         uint winId = msg.WindowId ?? 0;
-        if (winId == MultiWindowCaptureManager.FullDesktopWindowId)
+        if (DesktopWindows.IsDesktop(winId))
         {
-            ProcessFullDesktopEvent(msg);
+            ProcessFullDesktopEvent(winId, msg);
             return;
         }
 
@@ -425,7 +415,7 @@ public sealed class InputInjector : IDisposable
         }
     }
 
-    private void ProcessFullDesktopEvent(ControlEventMessage msg)
+    private void ProcessFullDesktopEvent(uint windowId, ControlEventMessage msg)
     {
         bool isHighPriority = msg.Type != "mouse" || (msg.EventType ?? 0) != 0;
         int syncRc = EnsureInputThreadSyncedToDesktop(forceNow: isHighPriority);
@@ -439,8 +429,12 @@ public sealed class InputInjector : IDisposable
         int originX;
         int originY;
         double dpi;
+        bool isExtra = DesktopWindows.ExtraIndex(windowId) != null;
+        bool isPointer = msg.Type is "mouse" or "scroll";
         if (_isOnSecureDesktop)
         {
+            // An extra window shows another monitor, so a click there must not land on the lock screen.
+            if (isExtra && isPointer) return;
             // Lock screen / UAC secure desktop stays pinned to the primary monitor.
             originX = 0;
             originY = 0;
@@ -450,9 +444,10 @@ public sealed class InputInjector : IDisposable
         {
             lock (_desktopMonitorLock)
             {
-                originX = _fullDesktopOriginX;
-                originY = _fullDesktopOriginY;
-                dpi = _fullDesktopDpiScale > 0.1 ? _fullDesktopDpiScale : Win32Interop.GetDpiScale(IntPtr.Zero);
+                bool found = _desktopMonitors.TryGetValue(windowId, out var monitor);
+                // The display was unplugged. Its clicks would otherwise land on the primary monitor.
+                if (!found && isExtra && isPointer) return;
+                (originX, originY, dpi) = found ? monitor : (0, 0, Win32Interop.GetDpiScale(IntPtr.Zero));
             }
         }
         if (dpi <= 0.1) dpi = 1.0;
@@ -503,7 +498,7 @@ public sealed class InputInjector : IDisposable
                 int py = originY + (int)Math.Round((msg.Y ?? 0f) * dpi);
                 SendMouseAbsolute(px, py, Win32Interop.MOUSEEVENTF_MOVE, 0);
                 EmitScroll(
-                    MultiWindowCaptureManager.FullDesktopWindowId,
+                    windowId,
                     msg.DeltaX ?? 0f,
                     msg.DeltaY ?? 0f,
                     msg.IsContinuous ?? true,

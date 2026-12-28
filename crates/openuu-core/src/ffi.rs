@@ -1073,6 +1073,8 @@ struct AppSummaryJson {
     zoom_steps: i32,
     #[serde(default)]
     is_zoomable: bool,
+    #[serde(default)]
+    multi_display: bool,
 }
 
 #[derive(Serialize)]
@@ -1080,6 +1082,7 @@ struct AppSummaryJson {
 enum ControlEventJson {
     ListAppsReq {
         include_installed: bool,
+        watch: bool,
     },
     ListAppsResp {
         apps: Vec<AppSummaryJson>,
@@ -1255,6 +1258,7 @@ fn envelope_to_json(env: &pb::ControlEnvelope) -> String {
     let evt = match &env.payload {
         Some(pb::control_envelope::Payload::ListAppsReq(req)) => ControlEventJson::ListAppsReq {
             include_installed: req.include_installed,
+            watch: req.watch,
         },
         Some(pb::control_envelope::Payload::ListAppsResp(resp)) => {
             ControlEventJson::ListAppsResp {
@@ -1284,6 +1288,7 @@ fn envelope_to_json(env: &pb::ControlEnvelope) -> String {
                         cannot_quit: a.cannot_quit,
                         zoom_steps: a.zoom_steps,
                         is_zoomable: a.is_zoomable,
+                        multi_display: a.multi_display,
                     })
                     .collect(),
             }
@@ -6082,7 +6087,24 @@ pub unsafe extern "C" fn openuu_request_app_list_ex(
     }
     send_control_async(
         &*rt,
-        pb::control_envelope::Payload::ListAppsReq(pb::ListAppsRequest { include_installed }),
+        pb::control_envelope::Payload::ListAppsReq(pb::ListAppsRequest {
+            include_installed,
+            watch: false,
+        }),
+    )
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn openuu_watch_app_list(rt: *mut OpenUURuntime) -> i32 {
+    if rt.is_null() {
+        return -1;
+    }
+    send_control_async(
+        &*rt,
+        pb::control_envelope::Payload::ListAppsReq(pb::ListAppsRequest {
+            include_installed: false,
+            watch: true,
+        }),
     )
 }
 
@@ -6635,6 +6657,7 @@ pub unsafe extern "C" fn openuu_send_app_list_json(
             cannot_quit: a.cannot_quit,
             zoom_steps: a.zoom_steps,
             is_zoomable: a.is_zoomable,
+            multi_display: a.multi_display,
         })
         .collect();
     send_control_async(
@@ -9669,6 +9692,7 @@ mod tests {
                             }
                             "list_apps_req" => {
                                 assert_eq!(v["include_installed"], true);
+                                assert_eq!(v["watch"], false);
                                 seen_list = true;
                             }
                             "app_action" => {
@@ -9699,7 +9723,7 @@ mod tests {
 
             // Host replies with rich AppInfo list
             let apps_json = CString::new(
-                r#"[{"bundle_id":"com.apple.Terminal","name":"终端","pid":777,"window_count":1,"icon_png_b64":"","is_installed_only":false,"mru_rank":1,"windows":[{"window_id":101,"title":"zsh","is_minimized":false,"is_fullscreen":false,"location_hint":"主屏"}],"english_name":"Terminal","cannot_quit":false,"zoom_steps":2,"is_zoomable":true},{"bundle_id":"com.apple.Notes","name":"备忘录","pid":0,"window_count":0,"icon_png_b64":"","is_installed_only":true,"english_name":"Notes"}]"#,
+                r#"[{"bundle_id":"com.apple.Terminal","name":"终端","pid":777,"window_count":1,"icon_png_b64":"","is_installed_only":false,"mru_rank":1,"windows":[{"window_id":101,"title":"zsh","is_minimized":false,"is_fullscreen":false,"location_hint":"主屏"}],"english_name":"Terminal","cannot_quit":false,"zoom_steps":2,"is_zoomable":true,"multi_display":true},{"bundle_id":"com.apple.Notes","name":"备忘录","pid":0,"window_count":0,"icon_png_b64":"","is_installed_only":true,"english_name":"Notes"}]"#,
             )
             .unwrap();
             assert_eq!(openuu_send_app_list_json(host_rt, apps_json.as_ptr()), 0);
@@ -9714,6 +9738,8 @@ mod tests {
                             assert_eq!(arr.len(), 2);
                             assert_eq!(arr[0]["is_zoomable"], true);
                             assert_eq!(arr[0]["zoom_steps"], 2);
+                            assert_eq!(arr[0]["multi_display"], true);
+                            assert_eq!(arr[1]["multi_display"], false);
                             assert_eq!(arr[0]["windows"][0]["title"], "zsh");
                             assert_eq!(arr[1]["is_installed_only"], true);
                             assert_eq!(arr[1]["english_name"], "Notes");

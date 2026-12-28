@@ -187,6 +187,8 @@ internal static class L10nStrings_fr
         ["unlock.confirm_clear_title"] = "Effacer l’identifiant",
         ["unlock.confirm_clear_body"] = "Effacer l’identifiant chiffré et désactiver le déverrouillage automatique ?",
         ["lock.btn_retry"] = "Déverrouiller",
+        ["lock.btn_manual_unlock"] = "Déverrouiller sur le bureau complet",
+        ["lock.manual_hint"] = "Vous pouvez déverrouiller manuellement ici",
         ["lock.overlay_unlocking"] = "L’hôte distant est verrouillé ; déverrouillage…",
         ["lock.hint_disabled"] = "Hôte distant verrouillé (déverrouillage auto désactivé)",
         ["lock.hint_no_secret"] = "Hôte distant verrouillé (aucun identifiant enregistré)",

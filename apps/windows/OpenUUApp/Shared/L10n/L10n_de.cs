@@ -187,6 +187,8 @@ internal static class L10nStrings_de
         ["unlock.confirm_clear_title"] = "Zugangsdaten löschen",
         ["unlock.confirm_clear_body"] = "Gespeicherte Sperrbildschirm-Zugangsdaten löschen und automatische Entsperrung deaktivieren?",
         ["lock.btn_retry"] = "Entsperren",
+        ["lock.btn_manual_unlock"] = "Manuell entsperren (Desktop)",
+        ["lock.manual_hint"] = "Hier manuell entsperren",
         ["lock.overlay_unlocking"] = "Remote-Host ist gesperrt; wird automatisch entsperrt…",
         ["lock.hint_disabled"] = "Remote-Host ist gesperrt (Auto-Entsperrung deaktiviert)",
         ["lock.hint_no_secret"] = "Remote-Host ist gesperrt (keine Zugangsdaten auf dem Host)",

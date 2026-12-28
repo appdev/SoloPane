@@ -573,7 +573,9 @@ impl BgraVideoEncoder {
         self.params
     }
 
-    pub fn ready_for_capture(&mut self, background: bool, force: bool) -> bool {
+    /// `background_interval` is the slowest pace a background window may be captured at, None in the foreground.
+    pub fn ready_for_capture(&mut self, background_interval: Option<Duration>, force: bool) -> bool {
+        let background = background_interval.is_some();
         if background != self.background {
             self.background = background;
             self.refine_remaining = 0;
@@ -583,7 +585,7 @@ impl BgraVideoEncoder {
                 tracing::warn!("X11 encoder does not support live bitrate changes");
             }
         }
-        force || !background || self.last_push_at.elapsed() >= Duration::from_millis(200)
+        force || background_interval.is_none_or(|gap| self.last_push_at.elapsed() >= gap)
     }
 
     /// Keep the encoder and its references when only its live bitrate changed.

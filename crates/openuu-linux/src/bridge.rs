@@ -615,6 +615,11 @@ impl CoreBridge {
         unsafe { openuu_core::ffi::openuu_request_app_list_ex(self.rt, include_installed) }
     }
 
+    /// Asks for the running apps now and again whenever they change.
+    pub fn watch_app_list(&self) -> i32 {
+        unsafe { openuu_core::ffi::openuu_watch_app_list(self.rt) }
+    }
+
     pub fn send_app_list(&self, apps: &[RemoteAppSummary]) -> i32 {
         let Ok(json) = serde_json::to_string(apps) else {
             return -1;

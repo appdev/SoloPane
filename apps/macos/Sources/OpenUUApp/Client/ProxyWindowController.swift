@@ -96,6 +96,7 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
     private var currentHostScreenPower = HostScreenPowerSnapshot()
     private var currentHostLockState = HostLockStateSnapshot()
     var onRequestHostUnlock: (() -> Void)?
+    var onRequestOpenFullDesktop: (() -> Void)?
     var onSelectHostDisplay: ((UInt32) -> Void)?
     private var currentHostDisplays: [HostDisplayOptionSnapshot] = []
     private var currentSelectedDisplayWindowID: UInt32 = MultiWindowCaptureManager.fullDesktopWindowID
@@ -114,13 +115,16 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
         origin: NSPoint = NSPoint(x: 200, y: 200),
         isFloatingPopover: Bool = false,
         isOverlayPreview: Bool = false,
+        isFullDesktopProxy: Bool = false,
         onDebugLog: ((String) -> Void)? = nil
     ) {
         self.bridge = bridge
         self.renderer = renderer
         self.isFloatingPopover = isFloatingPopover
         self.isOverlayPreview = isOverlayPreview
-        self.interactiveView = ProxyInteractiveView(bridge: bridge, renderer: renderer, onDebugLog: onDebugLog)
+        self.interactiveView = ProxyInteractiveView(
+            bridge: bridge, renderer: renderer, isFullDesktopProxy: isFullDesktopProxy, onDebugLog: onDebugLog
+        )
         self.interactiveView.isFloatingPopover = isFloatingPopover
 
         let window = RemoteProxyNSWindow(
@@ -212,7 +216,7 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
             barView.setAudioMuted(currentAudioMuted)
             barView.setQualityMode(currentQualityMode)
             barView.setMouseMode(currentMouseMode)
-            barView.setFullDesktopMode(currentWindowID == MultiWindowCaptureManager.fullDesktopWindowID)
+            barView.setFullDesktopMode(MultiWindowCaptureManager.isDesktopWindow(currentWindowID))
             barView.setRemoteHostOS(currentRemoteHostOS)
             barView.setHostScreenPower(currentHostScreenPower)
             barView.setHostDisplays(currentHostDisplays, selectedWindowID: currentSelectedDisplayWindowID)
@@ -230,7 +234,7 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
             }
             barView.onCloseRemoteClicked = { [weak self] in
                 guard let self, self.currentWindowID != 0,
-                      self.currentWindowID != MultiWindowCaptureManager.fullDesktopWindowID else { return }
+                      !MultiWindowCaptureManager.isDesktopWindow(self.currentWindowID) else { return }
                 self.bridge.sendKey(windowID: self.currentWindowID, keyCode: 13 /* W */, isDown: true, isRepeat: false, modifiers: 8 | 256)
                 self.bridge.sendKey(windowID: self.currentWindowID, keyCode: 13 /* W */, isDown: false, isRepeat: false, modifiers: 8 | 256)
             }
@@ -335,7 +339,7 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func toggleSystemShortcutCapture() {
-        guard !isFloatingPopover, currentWindowID == MultiWindowCaptureManager.fullDesktopWindowID else { return }
+        guard !isFloatingPopover, MultiWindowCaptureManager.isDesktopWindow(currentWindowID) else { return }
         if isSystemShortcutCaptureEnabled && systemShortcutTap?.isRunning != true && !FullDesktopSystemShortcutTap.hasAccessibilityPermission {
             FullDesktopSystemShortcutTap.promptAccessibilityPermission()
             syncSystemShortcutTapState()
@@ -347,7 +351,7 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func syncSystemShortcutTapState() {
-        let isFullDesktop = !isFloatingPopover && currentWindowID == MultiWindowCaptureManager.fullDesktopWindowID
+        let isFullDesktop = !isFloatingPopover && MultiWindowCaptureManager.isDesktopWindow(currentWindowID)
         if isFullDesktop && isSystemShortcutCaptureEnabled, let win = window {
             if systemShortcutTap == nil {
                 systemShortcutTap = FullDesktopSystemShortcutTap(
@@ -411,7 +415,7 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
         if !isFloatingPopover, let win = window, win.firstResponder !== interactiveView {
             win.makeFirstResponder(interactiveView)
         }
-        if !isFloatingPopover && currentWindowID == MultiWindowCaptureManager.fullDesktopWindowID {
+        if !isFloatingPopover && MultiWindowCaptureManager.isDesktopWindow(currentWindowID) {
             syncSystemShortcutTapState()
         }
         if currentWindowID != 0 {
@@ -515,7 +519,7 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
         }
         guard !isFloatingPopover, isLiveResizing, !isApplyingProgrammaticFrame,
               let win = window, currentWindowID != 0,
-              currentWindowID != MultiWindowCaptureManager.fullDesktopWindowID else {
+              !MultiWindowCaptureManager.isDesktopWindow(currentWindowID) else {
             return
         }
         let now = CFAbsoluteTimeGetCurrent()
@@ -531,7 +535,7 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
         guard !isFloatingPopover, let win = window, currentWindowID != 0 else { return }
         isLiveResizing = false
         lastUserResizeEndedAt = CFAbsoluteTimeGetCurrent()
-        if currentWindowID != MultiWindowCaptureManager.fullDesktopWindowID {
+        if !MultiWindowCaptureManager.isDesktopWindow(currentWindowID) {
             let finalSize = win.contentLayoutRect.size
             bridge.sendResizeWindow(windowID: currentWindowID, width: Float(finalSize.width), height: Float(finalSize.height))
         }
@@ -662,7 +666,7 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
         let windowIDChanged = previousWindowID != windowID
         currentWindowID = windowID
         interactiveView.remoteWindowID = windowID
-        detachedBarView?.setFullDesktopMode(windowID == MultiWindowCaptureManager.fullDesktopWindowID)
+        detachedBarView?.setFullDesktopMode(MultiWindowCaptureManager.isDesktopWindow(windowID))
         if windowIDChanged {
             removeVisibility(for: previousWindowID)
             reportVisibility()
@@ -844,6 +848,9 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
         interactiveView.onRequestHostUnlock = { [weak self] in
             self?.onRequestHostUnlock?()
         }
+        interactiveView.onRequestOpenFullDesktop = { [weak self] in
+            self?.onRequestOpenFullDesktop?()
+        }
         interactiveView.setHostLockState(state)
     }
 
@@ -960,14 +967,17 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
             }
         }
     }
+    private let isFullDesktopProxy: Bool
     var remoteWindowID: UInt32 = 0 {
         didSet {
-            hoverBar.setFullDesktopMode(remoteWindowID == MultiWindowCaptureManager.fullDesktopWindowID)
+            hoverBar.setFullDesktopMode(MultiWindowCaptureManager.isDesktopWindow(remoteWindowID))
+            if oldValue != remoteWindowID { updateHostLockUI() }
         }
     }
     var remoteLogicalSize: CGSize = CGSize(width: 960, height: 680)
     var isFloatingPopover: Bool = false {
         didSet {
+            if oldValue != isFloatingPopover { updateHostLockUI() }
             if isFloatingPopover {
                 setHoverBarVisible(false)
                 debugHUD.isHidden = true
@@ -1018,7 +1028,8 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
         return NSPasteboard.general.changeCount != remoteCopy.changeCount
     }
 
-    init(bridge: any ProxyInputSink, renderer: VideoDisplayRenderer, onDebugLog: ((String) -> Void)? = nil) {
+    init(bridge: any ProxyInputSink, renderer: VideoDisplayRenderer, isFullDesktopProxy: Bool = false, onDebugLog: ((String) -> Void)? = nil) {
+        self.isFullDesktopProxy = isFullDesktopProxy
         self.bridge = bridge
         self.renderer = renderer
         self.onDebugLog = onDebugLog
@@ -1067,7 +1078,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
         }
         hoverBar.onCloseRemoteClicked = { [weak self] in
             guard let self, self.remoteWindowID != 0,
-                  self.remoteWindowID != MultiWindowCaptureManager.fullDesktopWindowID else { return }
+                  !MultiWindowCaptureManager.isDesktopWindow(self.remoteWindowID) else { return }
             // Bit 256 (`0x100`) marks an explicit "Close THIS Window" button click (backward-compatible with `8` = Cmd).
             self.bridge.sendKey(windowID: self.remoteWindowID, keyCode: 13 /* W */, isDown: true, isRepeat: false, modifiers: 8 | 256)
             self.bridge.sendKey(windowID: self.remoteWindowID, keyCode: 13 /* W */, isDown: false, isRepeat: false, modifiers: 8 | 256)
@@ -1139,7 +1150,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     }
 
     private func handleLocalDisplaySwitchShortcut(_ event: NSEvent) -> Bool {
-        guard remoteWindowID == MultiWindowCaptureManager.fullDesktopWindowID,
+        guard MultiWindowCaptureManager.isDesktopWindow(remoteWindowID),
               !isFloatingPopover,
               currentHostDisplays.count >= 2,
               !event.isARepeat,
@@ -1162,13 +1173,49 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     }
 
     var onRequestHostUnlock: (() -> Void)?
+    var onRequestOpenFullDesktop: (() -> Void)?
     private var lockBannerView: HostLockOverlayBannerView?
+    private var desktopNotice: DesktopLockNotice?
+    private var failureDismissed = false
     private var lastHostLockState = HostLockStateSnapshot()
 
     func setHostLockState(_ state: HostLockStateSnapshot) {
+        if state.phase != 4 { failureDismissed = false }
         lastHostLockState = state
+        updateHostLockUI()
+    }
+
+    private func updateHostLockUI() {
+        let desktop = isFullDesktopProxy ||
+            (remoteWindowID != 0 && MultiWindowCaptureManager.isFullDesktopDisplaySelector(remoteWindowID))
+        let state = lastHostLockState
+        let presentation = state.presentation(isFullDesktop: desktop, dismissed: failureDismissed)
+        lockBannerView?.isHidden = true
+        desktopNotice?.isHidden = true
         guard !isFloatingPopover else { return }
-        if state.phase == 2 || state.phase == 3 || state.phase == 4 {
+        switch presentation {
+        case .hidden:
+            return
+        case .notice(let dismissible):
+            if desktopNotice == nil {
+                let notice = DesktopLockNotice()
+                notice.translatesAutoresizingMaskIntoConstraints = false
+                addSubview(notice, positioned: .below, relativeTo: debugHUD)
+                NSLayoutConstraint.activate([
+                    notice.topAnchor.constraint(equalTo: topAnchor, constant: 42),
+                    notice.centerXAnchor.constraint(equalTo: centerXAnchor),
+                    notice.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -16),
+                    notice.widthAnchor.constraint(lessThanOrEqualToConstant: 640),
+                ])
+                notice.onDismiss = { [weak self] in
+                    self?.failureDismissed = true
+                    self?.desktopNotice?.isHidden = true
+                }
+                desktopNotice = notice
+            }
+            desktopNotice?.update(state: state, dismissible: dismissible)
+            desktopNotice?.isHidden = false
+        case .overlay(let retry):
             let banner: HostLockOverlayBannerView
             if let existing = lockBannerView {
                 banner = existing
@@ -1188,10 +1235,9 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
             banner.onRetry = { [weak self] in
                 self?.onRequestHostUnlock?()
             }
-            banner.update(state: state)
+            banner.onManualUnlock = { [weak self] in self?.onRequestOpenFullDesktop?() }
+            banner.update(state: state, retry: retry)
             banner.isHidden = false
-        } else {
-            lockBannerView?.isHidden = true
         }
     }
 
@@ -1206,9 +1252,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     func refreshLocalizedStrings() {
         hoverBar.refreshLocalizedStrings()
         debugHUD.refreshLinkText()
-        if let banner = lockBannerView, !banner.isHidden {
-            banner.update(state: lastHostLockState)
-        }
+        updateHostLockUI()
         if let snap = lastTelemetry {
             let isIdle = (CFAbsoluteTimeGetCurrent() - snap.updatedAt) >= 0.65
             debugHUD.update(with: snap, isIdle: isIdle)
@@ -2745,8 +2789,52 @@ private final class FileDropOverlayView: NSView {
 }
 
 @MainActor
+private final class DesktopLockNotice: NSStackView {
+    var onDismiss: (() -> Void)?
+    private let label = NSTextField(wrappingLabelWithString: "")
+    private let close = NSButton(title: "✕", target: nil, action: nil)
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor(white: 0.08, alpha: 0.85).cgColor
+        layer?.cornerRadius = 10
+        edgeInsets = NSEdgeInsets(top: 5, left: 12, bottom: 5, right: 12)
+        label.textColor = .white
+        label.font = .systemFont(ofSize: 12)
+        label.maximumNumberOfLines = 2
+        close.isBordered = false
+        close.contentTintColor = .white
+        close.refusesFirstResponder = true
+        close.target = self
+        close.action = #selector(dismiss)
+        close.setContentCompressionResistancePriority(.required, for: .horizontal)
+        addArrangedSubview(label)
+        addArrangedSubview(close)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) === close ? close : nil
+    }
+
+    func update(state: HostLockStateSnapshot, dismissible: Bool) {
+        close.isHidden = !dismissible
+        close.toolTip = L10n.t("btn.close")
+        close.setAccessibilityLabel(close.toolTip)
+        label.stringValue = dismissible
+            ? HostLockOverlayBannerView.hintMessage(phase: state.phase, hint: state.statusHint) + " · " + L10n.t("lock.manual_hint")
+            : L10n.t("lock.overlay_unlocking")
+    }
+
+    @objc private func dismiss() { onDismiss?() }
+}
+
+@MainActor
 private final class HostLockOverlayBannerView: NSView {
     var onRetry: (() -> Void)?
+    var onManualUnlock: (() -> Void)?
 
     private let blurView = NSVisualEffectView()
     private let tintView = NSView()
@@ -2756,6 +2844,7 @@ private final class HostLockOverlayBannerView: NSView {
     private let iconLabel = NSTextField(labelWithString: "🔒")
     private let textLabel = NSTextField(wrappingLabelWithString: "")
     private let retryButton = NSButton(title: "", target: nil, action: nil)
+    private let manualButton = NSButton(title: "", target: nil, action: nil)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -2801,6 +2890,11 @@ private final class HostLockOverlayBannerView: NSView {
         retryButton.refusesFirstResponder = true
         retryButton.target = self
         retryButton.action = #selector(retryClicked)
+        manualButton.bezelStyle = .rounded
+        manualButton.font = .boldSystemFont(ofSize: 13)
+        manualButton.refusesFirstResponder = true
+        manualButton.target = self
+        manualButton.action = #selector(manualClicked)
 
         stack.orientation = .vertical
         stack.alignment = .centerX
@@ -2810,6 +2904,7 @@ private final class HostLockOverlayBannerView: NSView {
         stack.addArrangedSubview(spinner)
         stack.addArrangedSubview(iconLabel)
         stack.addArrangedSubview(textLabel)
+        stack.addArrangedSubview(manualButton)
         stack.addArrangedSubview(retryButton)
         cardView.addSubview(stack)
 
@@ -2838,21 +2933,21 @@ private final class HostLockOverlayBannerView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func update(state: HostLockStateSnapshot) {
+    func update(state: HostLockStateSnapshot, retry: Bool) {
+        manualButton.title = L10n.t("lock.btn_manual_unlock")
         retryButton.title = L10n.t("lock.btn_retry")
+        retryButton.isHidden = !retry
         if state.phase == 3 {
             spinner.isHidden = false
             spinner.startAnimation(nil)
             iconLabel.isHidden = true
             textLabel.stringValue = L10n.t("lock.overlay_unlocking")
-            retryButton.isHidden = true
         } else {
             spinner.stopAnimation(nil)
             spinner.isHidden = true
             iconLabel.isHidden = false
             iconLabel.stringValue = state.phase == 4 ? "⚠️" : "🔒"
             textLabel.stringValue = Self.hintMessage(phase: state.phase, hint: state.statusHint)
-            retryButton.isHidden = !state.autoUnlockAvailable
         }
     }
 
@@ -2860,7 +2955,9 @@ private final class HostLockOverlayBannerView: NSView {
         onRetry?()
     }
 
-    private static func hintMessage(phase: Int, hint: String) -> String {
+    @objc private func manualClicked() { onManualUnlock?() }
+
+    static func hintMessage(phase: Int, hint: String) -> String {
         switch hint {
         case "disabled_on_host": return L10n.t("lock.hint_disabled")
         case "no_secret": return L10n.t("lock.hint_no_secret")

@@ -93,6 +93,10 @@ object OpenUUNativeBridge {
     @JvmStatic
     external fun nativeRequestAppListEx(handle: Long, includeInstalled: Boolean): Int
 
+    /** Running apps now, and again whenever they change. */
+    @JvmStatic
+    external fun nativeWatchAppList(handle: Long): Int
+
     @JvmStatic
     external fun nativeSendMobileViewport(
         handle: Long,

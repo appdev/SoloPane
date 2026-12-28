@@ -4,6 +4,22 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
+## [v0.15.0] - Unreleased / 未发布
+
+### English
+
+- Saved devices now reconnect by verified identity even when their IP address changes. Hosts can allow automatic unlocking for individual devices. It is off by default.
+- On macOS and Linux, open multiple displays from a macOS, Windows or Linux host side by side, each in its own window.
+- The remote app list refreshes when apps open or close on the host. Both ends need the new version for live updates and simultaneous displays.
+- Fixed a macOS keyboard issue that could prevent Command-C and Command-X from working.
+
+### 简体中文
+
+- 已保存的设备可按验证过的设备身份重连，IP 地址变化后也能找到同一台设备。被控端可逐台授权自动解锁，默认关闭。
+- macOS 和 Linux 控制端可以同时查看 macOS、Windows 或 Linux 被控端的多个显示器，每个屏幕在独立窗口中显示。
+- 被控端打开或关闭应用时，远程应用列表会自动刷新。实时刷新和多屏同时显示都需要两端升级到新版。
+- 修复了 macOS 上可能导致 Command-C 复制和 Command-X 剪切失效的键盘问题。
+
 ## [v0.14.0] - 2026-12-19
 
 ### English

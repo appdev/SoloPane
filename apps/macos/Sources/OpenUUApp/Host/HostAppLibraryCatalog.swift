@@ -42,6 +42,64 @@ final class HostAppLibraryCatalog {
         }
     }
 
+    private var watchTask: Task<Void, Never>?
+
+    /// Calls back whenever an app starts or quits, or a window opens or closes. Runs until `stopWatching`.
+    /// Return false to be asked again on the next check.
+    func startWatching(_ onChange: @escaping @MainActor () async -> Bool) {
+        watchTask?.cancel()
+        watchTask = Task { [weak self] in
+            var last = self?.runningSnapshot()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self else { return }
+                let current = self.runningSnapshot()
+                if current != last, await onChange() { last = current }
+            }
+        }
+    }
+
+    func stopWatching() {
+        watchTask?.cancel()
+        watchTask = nil
+    }
+
+    private struct RunningSnapshot: Equatable {
+        var pids: Set<pid_t> = []
+        var windows: Set<UInt32> = []
+    }
+
+    private func runningSnapshot() -> RunningSnapshot {
+        var snapshot = RunningSnapshot()
+        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular && !app.isTerminated {
+            snapshot.pids.insert(app.processIdentifier)
+        }
+        let myPID = ProcessInfo.processInfo.processIdentifier
+        let list = (CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
+        for info in list {
+            guard (info[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
+                  (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value != myPID,
+                  let id = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                  let dict = info[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: dict),
+                  rect.width >= 100, rect.height >= 80 else { continue }
+            snapshot.windows.insert(id)
+        }
+        return snapshot
+    }
+
+    /// The Dock, Notification Center and unnamed helpers own windows too, but nobody can open them as an app.
+    nonisolated static func isSystemUI(bundleID: String, name: String) -> Bool {
+        if bundleID.isEmpty || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+        return systemUIBundleIDs.contains(bundleID.lowercased())
+    }
+
+    private nonisolated static let systemUIBundleIDs: Set<String> = [
+        "com.apple.dock", "com.apple.notificationcenterui", "com.apple.controlcenter", "com.apple.windowmanager",
+        "com.apple.systemuiserver", "com.apple.loginwindow", "com.apple.spotlight", "com.apple.wallpaper.agent",
+        "com.apple.screencaptureui", "com.apple.textinputmenuagent",
+    ]
+
     deinit {
         if let obs = activationObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
@@ -300,7 +358,8 @@ final class HostAppLibraryCatalog {
         // Also keep helper AppEx windows (such as WeChat Mini-Programs / Built-in Browser) if visible on screen
         if let scWindows = try? await WindowCatalog.fetchWindows() {
             var helperGroups: [String: [ShareableWindowItem]] = [:]
-            for w in scWindows where !runningBundleIDs.contains(w.bundleID) && w.bundleID != myBundleID {
+            for w in scWindows where !runningBundleIDs.contains(w.bundleID) && w.bundleID != myBundleID
+                && !Self.isSystemUI(bundleID: w.bundleID, name: w.appName) {
                 helperGroups[w.bundleID, default: []].append(w)
             }
             let weChatApp = NSRunningApplication.runningApplications(withBundleIdentifier: WindowCatalog.weChatBundleID).first
@@ -402,7 +461,8 @@ final class HostAppLibraryCatalog {
         // 4. Insert Full Desktop entry at index 0
         let hostName = Host.current().localizedName ?? "Mac"
         let physicalDisplays = MultiWindowCaptureManager.enumeratePhysicalDisplays(excluding: virtualDisplayID)
-        let desktopDisplayWindows: [RemoteAppWindowBrief] = physicalDisplays.count >= 2
+        // Older clients expect no entry for a single display. One that watches the list draws it from here.
+        let desktopDisplayWindows: [RemoteAppWindowBrief] = physicalDisplays.count >= 2 || watchTask != nil
             ? physicalDisplays.map { d in
                 RemoteAppWindowBrief(
                     window_id: d.selectorWindowID,
@@ -425,7 +485,8 @@ final class HostAppLibraryCatalog {
             english_name: "Full Desktop",
             cannot_quit: true,
             zoom_steps: 0,
-            is_zoomable: false
+            is_zoomable: false,
+            multi_display: true
         )
         result.insert(desktopEntry, at: 0)
         return result

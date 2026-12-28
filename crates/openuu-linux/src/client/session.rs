@@ -11,6 +11,7 @@ use std::thread;
 use async_channel::{Receiver, Sender};
 
 use crate::bridge::{BridgeEvent, CoreBridge};
+use crate::client::app_list::merge_app_list;
 use crate::media::audio_player::AudioStreamPlayer;
 use crate::media::video_decoder::VideoStreamDecoder;
 use crate::models::{
@@ -171,6 +172,7 @@ impl RemotePeerSession {
                         let _ = sess_worker
                             .bridge
                             .send_mouse_interaction_mode(sess_worker.single_window_mouse_mode());
+                        let _ = sess_worker.bridge.watch_app_list();
                         let _ = sess_worker.bridge.request_app_list(true);
                     }
                     Err(err) => {
@@ -232,9 +234,12 @@ impl RemotePeerSession {
     }
 
     pub fn start_full_desktop(&self) {
-        let _ = self
-            .bridge
-            .start_remote_session(FULL_DESKTOP_BUNDLE_ID, FULL_DESKTOP_WINDOW_ID);
+        self.start_desktop(FULL_DESKTOP_WINDOW_ID);
+    }
+
+    /// Takes the ID of a display from the app list to show it in the main window, or the ID of an extra window.
+    pub fn start_desktop(&self, window_id: u32) {
+        let _ = self.bridge.start_remote_session(FULL_DESKTOP_BUNDLE_ID, window_id);
     }
 
     pub fn start_app_window(&self, bundle_id: &str, window_id: u32) {
@@ -401,8 +406,12 @@ impl RemotePeerSession {
                 }
                 BridgeEvent::Control(ctrl) => match ctrl {
                     ControlEvent::ListAppsResp { apps } => {
-                        if let Ok(mut st) = self.state.lock() {
-                            st.apps = apps.clone();
+                        let mut st = self.state.lock().expect("session state lock");
+                        let (apps, app_closed) = merge_app_list(&st.apps, apps);
+                        st.apps = apps.clone();
+                        drop(st);
+                        if app_closed {
+                            self.refresh_apps(true);
                         }
                         let _ = self.ui_tx.try_send(SessionUiEvent::AppsUpdated(apps));
                     }

@@ -602,6 +602,13 @@ public sealed unsafe class OpenUUBridge : IDisposable
         OpenUUNativeMethods.openuu_request_app_list_ex(_runtime, includeInstalled);
     }
 
+    /// <summary>Asks for the running apps now, and again whenever they change.</summary>
+    public void WatchAppList()
+    {
+        if (_disposed || _runtime == IntPtr.Zero) return;
+        OpenUUNativeMethods.openuu_watch_app_list(_runtime);
+    }
+
     public void SendAppList(IReadOnlyList<RemoteAppSummary> apps)
     {
         if (_disposed || _runtime == IntPtr.Zero) return;

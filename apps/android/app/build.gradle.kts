@@ -21,8 +21,8 @@ android {
         minSdk = 26
         targetSdk = if (playBuild) 36 else 35
         buildConfigField("boolean", "OPENUU_PLAY", playBuild.toString())
-        versionCode = 1400
-        versionName = "0.14.0"
+        versionCode = 1500
+        versionName = "0.15.0"
 
         ndk {
             abiFilters += openuuAbis

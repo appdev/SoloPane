@@ -426,6 +426,9 @@ int32_t openuu_request_app_list(OpenUURuntime *rt);
 /// Request list of running apps/windows and optionally installed (unopened) apps from Host (Client -> Host).
 int32_t openuu_request_app_list_ex(OpenUURuntime *rt, bool include_installed);
 
+/// Request the running apps/windows and keep receiving the list whenever it changes (Client -> Host).
+int32_t openuu_watch_app_list(OpenUURuntime *rt);
+
 /// Send Snug-style mobile viewport fitting & font zoom specification to Host (Client -> Host).
 int32_t openuu_send_mobile_viewport(
     OpenUURuntime *rt,

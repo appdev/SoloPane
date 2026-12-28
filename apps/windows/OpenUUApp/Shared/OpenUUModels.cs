@@ -375,6 +375,10 @@ public sealed class RemoteAppSummary
     [JsonPropertyName("is_zoomable")]
     public bool IsZoomable { get; set; }
 
+    /// <summary>Full desktop entry only: several displays can be streamed at once, and list changes are pushed.</summary>
+    [JsonPropertyName("multi_display")]
+    public bool MultiDisplay { get; set; }
+
     [JsonIgnore]
     public string UniqueId => $"{BundleId}-{Pid}";
 
@@ -586,6 +590,9 @@ public sealed class ControlEventMessage
 
     [JsonPropertyName("include_installed")]
     public bool? IncludeInstalled { get; set; }
+
+    [JsonPropertyName("watch")]
+    public bool? Watch { get; set; }
 
     [JsonPropertyName("enabled")]
     public bool? Enabled { get; set; }

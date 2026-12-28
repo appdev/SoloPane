@@ -331,6 +331,9 @@ internal static unsafe class OpenUUNativeMethods
     internal static extern int openuu_request_app_list(IntPtr rt);
 
     [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int openuu_watch_app_list(IntPtr rt);
+
+    [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int openuu_request_app_list_ex(
         IntPtr rt,
         [MarshalAs(UnmanagedType.I1)] bool includeInstalled

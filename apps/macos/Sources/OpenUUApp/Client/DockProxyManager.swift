@@ -46,8 +46,8 @@ final class DockProxyManager {
     var onProxyConnected: ((String) -> Void)?
     var onProxyControlMessage: ((String, ProxyToParentControl) -> Void)?
 
-    init() {
-        let caches = FileManager.default.homeDirectoryForCurrentUser
+    init(cacheRoot: URL? = nil) {
+        let caches = cacheRoot ?? FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Caches/OpenUU/DockProxies", isDirectory: true)
         self.cacheRoot = caches
         // Clean up any stale wrapper bundles left behind by previous app runs
@@ -945,7 +945,7 @@ final class DockProxyRunner: NSObject, NSApplicationDelegate {
                     placeholderCleanupTask?.cancel()
                     placeholderCleanupTask = nil
                     materializeLockedWindowIfNeeded()
-                } else if snap.phase == 1 && proxyWindows[Self.lockPlaceholderWindowID] != nil {
+                } else if !snap.isLockedOrFailing && proxyWindows[Self.lockPlaceholderWindowID] != nil {
                     placeholderCleanupTask?.cancel()
                     placeholderCleanupTask = Task { @MainActor [weak self] in
                         try? await Task.sleep(nanoseconds: 3_000_000_000)
@@ -1062,8 +1062,12 @@ final class DockProxyRunner: NSObject, NSApplicationDelegate {
 
     // MARK: - Hosted Window Management
 
+    private var isFullDesktopProxy: Bool {
+        appKey.contains("::\(MultiWindowCaptureManager.fullDesktopBundleID)")
+    }
+
     private var isHostLockOverlayActive: Bool {
-        currentHostLockState.phase == 2 || currentHostLockState.phase == 3 || currentHostLockState.phase == 4
+        !isFullDesktopProxy && currentHostLockState.isLockedOrFailing
     }
 
     private func dismissLockPlaceholder() {
@@ -1131,6 +1135,7 @@ final class DockProxyRunner: NSObject, NSApplicationDelegate {
             origin: initialOrigin,
             isFloatingPopover: isFloating,
             isOverlayPreview: isOverlay,
+            isFullDesktopProxy: isFullDesktopProxy,
             onDebugLog: { [weak self] logMsg in
                 self?.ipcClient.sendControl(
                     ProxyToParentControl(kind: .debugLog, text: logMsg)
@@ -1179,6 +1184,9 @@ final class DockProxyRunner: NSObject, NSApplicationDelegate {
         }
         controller.onRequestHostUnlock = { [weak self] in
             self?.ipcClient.sendControl(ProxyToParentControl(kind: .requestHostUnlock))
+        }
+        controller.onRequestOpenFullDesktop = { [weak self] in
+            self?.ipcClient.sendControl(ProxyToParentControl(kind: .openFullDesktop))
         }
         controller.onRequestHostScreenOff = { [weak self] screenOff in
             self?.ipcClient.sendControl(ProxyToParentControl(kind: .setHostScreenOff, boolValue: screenOff))

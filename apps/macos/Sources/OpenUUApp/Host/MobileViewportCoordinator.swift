@@ -332,7 +332,7 @@ final class MobileViewportCoordinator {
             }
         }
 
-        guard targetWindowID != 0, targetWindowID != MultiWindowCaptureManager.fullDesktopWindowID else {
+        guard targetWindowID != 0, !MultiWindowCaptureManager.isDesktopWindow(targetWindowID) else {
             return
         }
         guard AXIsProcessTrusted() else {
@@ -345,7 +345,7 @@ final class MobileViewportCoordinator {
 
     /// Re-applies fitting when a newly launched app's primary window first surfaces while Snug Window Fit is active.
     func fitNewlyAdoptedWindowIfNeeded(windowID: UInt32) async {
-        guard var spec = activeSpec, spec.enabled, windowID != 0, windowID != MultiWindowCaptureManager.fullDesktopWindowID else {
+        guard var spec = activeSpec, spec.enabled, windowID != 0, !MultiWindowCaptureManager.isDesktopWindow(windowID) else {
             return
         }
         if spec.targetWindowID == 0 || spec.targetWindowID == windowID {

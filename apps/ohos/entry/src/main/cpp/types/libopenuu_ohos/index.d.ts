@@ -40,6 +40,7 @@ export function cancelDiagnosis(): void;
 export function checkUpdate(channel: string): number;
 
 export function requestAppList(includeInstalled: boolean): number;
+export function watchAppList(): number;
 export function startRemoteSession(bundleId: string, windowId: number): number;
 export function stopRemoteSession(windowId: number): number;
 export function sendAppAction(action: number, bundleId: string, pid: number, windowId: number): number;

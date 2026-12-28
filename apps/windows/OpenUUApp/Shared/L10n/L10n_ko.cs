@@ -187,6 +187,8 @@ internal static class L10nStrings_ko
         ["unlock.confirm_clear_title"] = "자격 증명 삭제",
         ["unlock.confirm_clear_body"] = "저장된 잠금 해제 자격 증명을 삭제하고 자동 해제를 끌까요?",
         ["lock.btn_retry"] = "잠금 해제 시도",
+        ["lock.btn_manual_unlock"] = "전체 데스크톱에서 수동 잠금 해제",
+        ["lock.manual_hint"] = "여기에서 직접 잠금을 해제할 수 있습니다",
         ["lock.overlay_unlocking"] = "원격 호스트가 잠겨 있습니다. 자동 해제 중…",
         ["lock.hint_disabled"] = "원격 호스트가 잠겨 있습니다 (자동 해제 꺼짐)",
         ["lock.hint_no_secret"] = "원격 호스트가 잠겨 있습니다 (자격 증명 미설정)",

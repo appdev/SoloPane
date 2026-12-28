@@ -203,6 +203,7 @@ export class SessionStore {
   topologyWindows: Array<WindowTopologyItem> = [];
   activeWindows: Array<ActiveRemoteWindow> = [];
   selectedWindowId: number = FULL_DESKTOP_WINDOW_ID;
+  private awaitingFirstAppList: boolean = false;
 
   // Snug canvas measurements (for phone/tablet touch workbench)
   snugCanvasWidthVp: number = 390;
@@ -964,6 +965,40 @@ export class SessionStore {
     }
   }
 
+  // 推送的更新只含运行中的应用，已有图标也不会重发，这里从当前列表补齐
+  private mergeRemoteApps(received: Array<RemoteAppSummary>): Array<RemoteAppSummary> {
+    const shown = new Map<string, RemoteAppSummary>();
+    this.remoteApps.forEach((app: RemoteAppSummary) => {
+      shown.set(app.bundle_id, app);
+    });
+    let isFullList = false;
+    received.forEach((app: RemoteAppSummary) => {
+      const old = shown.get(app.bundle_id);
+      if (old !== undefined && !app.icon_png_b64) {
+        app.icon_png_b64 = old.icon_png_b64;
+      }
+      shown.delete(app.bundle_id);
+      isFullList = isFullList || app.is_installed_only;
+    });
+    if (isFullList) {
+      return received;
+    }
+    const merged = received.slice();
+    let appClosed = false;
+    shown.forEach((app: RemoteAppSummary) => {
+      if (app.is_installed_only) {
+        merged.push(app);
+      } else if (app.bundle_id !== FULL_DESKTOP_BUNDLE_ID) {
+        appClosed = true;
+      }
+    });
+    if (appClosed) {
+      // 刚关闭的应用可能仍是已安装应用，需要完整列表才能确认
+      this.requestRemoteApps();
+    }
+    return merged;
+  }
+
   openFullDesktop(spawnOsWindowOnPc: boolean): void {
     this.openRemoteWindow(FULL_DESKTOP_BUNDLE_ID, FULL_DESKTOP_WINDOW_ID, '远程桌面', 1440, 900, spawnOsWindowOnPc);
   }
@@ -1708,6 +1743,8 @@ export class SessionStore {
           this.upsertSavedDevice(this.activeTarget, this.activePin, '');
           this.syncSavedDeviceNamesFromKnownSources();
           this.applyStreamAndAudioPreferences();
+          this.awaitingFirstAppList = true;
+          OpenUUNative.watchAppList();
           this.requestRemoteApps();
           // Re-subscribe any already-open independent windows after auto-reconnect
           for (let i = 0; i < this.activeWindows.length; i++) {
@@ -1889,9 +1926,11 @@ export class SessionStore {
       const t = evt.type ?? '';
 
       if (t === 'list_apps_resp') {
-        this.remoteApps = Array.isArray(evt.apps) ? evt.apps : [];
+        this.remoteApps = this.mergeRemoteApps(Array.isArray(evt.apps) ? evt.apps : []);
         // Auto-open full desktop on first mobile connect if no window is active yet
-        if (!this.isPcFormFactor() && this.activeWindows.length === 0) {
+        const isFirstList = this.awaitingFirstAppList;
+        this.awaitingFirstAppList = false;
+        if (isFirstList && !this.isPcFormFactor() && this.activeWindows.length === 0) {
           let openedFirst = false;
           for (let i = 0; i < this.remoteApps.length; i++) {
             const a = this.remoteApps[i];

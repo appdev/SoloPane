@@ -1,4 +1,5 @@
 using System.Text.Json;
+using OpenUU.Host;
 using OpenUU.Shared;
 
 static void Check(bool value, string name)
@@ -28,6 +29,14 @@ Check(!routes.Contains("public:") && !routes.Contains("wrong") && routes.Contain
 foreach (var url in new[]{"http://login.tailscale.com/a","https://login.tailscale.com.invalid/a","https://login.tailscale.com@invalid.test/","https://login.tailscale.com:222/a"})
     Check(new TailStatus {BackendState="NeedsLogin",AuthURL=url}.Login == null, "reject invalid login origin");
 Check(new TailStatus {BackendState="NeedsLogin",AuthURL="https://login.tailscale.com/a/xyz"}.Login != null,"accept official login");
+
+// Display windows share their IDs with the macOS client, which sends and expects these exact values.
+Check(DesktopWindows.MainId == 0x7FFFFF00 && DesktopWindows.ExtraId(0) == 0x7FFFFE00 && DesktopWindows.ExtraId(15) == 0x7FFFFE0F, "desktop window IDs match macOS");
+Check(DesktopWindows.ExtraIndex(DesktopWindows.ExtraId(3)) == 3 && DesktopWindows.ExtraIndex(DesktopWindows.MainId) == null
+    && DesktopWindows.ExtraIndex(0x7FFFFE10) == null && DesktopWindows.ExtraIndex(0) == null, "extra display index round trip");
+Check(DesktopWindows.IsDesktop(DesktopWindows.MainId) && DesktopWindows.IsDesktop(DesktopWindows.ExtraId(1)) && !DesktopWindows.IsDesktop(4242), "desktop windows are told apart from apps");
+Check(DesktopWindows.KeepsExtra(DesktopWindows.ExtraId(1), 2, 0) && DesktopWindows.KeepsExtra(DesktopWindows.ExtraId(0), 1, null), "extra display stays while connected");
+Check(!DesktopWindows.KeepsExtra(DesktopWindows.ExtraId(1), 1, 0) && !DesktopWindows.KeepsExtra(DesktopWindows.ExtraId(1), 2, 1), "extra display closes when unplugged or taken by the main window");
 Check(new TailStatus {BackendState="Running",AuthURL="https://login.tailscale.com/a/xyz"}.Login == null,"ignore stale login");
 var root = Directory.CreateTempSubdirectory("openuu-win-tests-").FullName;
 try {

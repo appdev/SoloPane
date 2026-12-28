@@ -71,6 +71,12 @@ final class RemotePeerSession: ObservableObject, Identifiable {
     @Published var remoteDisplays: [HostDisplayOptionSnapshot] = []
     @Published var activeDisplayWindowID: UInt32 = MultiWindowCaptureManager.fullDesktopWindowID
     @Published var remoteApps: [RemoteAppSummary] = []
+    /// Apps shown on the device page, in an order that does not follow focus changes on the remote side.
+    @Published private(set) var runningApps: [RemoteAppSummary] = []
+    @Published private(set) var justOpenedApps: Set<String> = []
+    /// The remote side streams several displays at once and sends app list changes by itself.
+    @Published private(set) var supportsMultiDisplay = false
+    private var lostDisplay: (index: Int, at: CFAbsoluteTime)?
     @Published var openWindowCount: Int = 0
     @Published var openPanes: [OpenPaneItem] = []
     @Published var qualityMode: StreamQualityMode = .auto
@@ -80,7 +86,8 @@ final class RemotePeerSession: ObservableObject, Identifiable {
     @Published var latestVideoTelemetryByWindow: [UInt32: VideoStreamTelemetry] = [:]
 
     var primaryVideoTelemetry: VideoStreamTelemetry? {
-        if let desk = latestVideoTelemetryByWindow[MultiWindowCaptureManager.fullDesktopWindowID] {
+        if let desk = latestVideoTelemetryByWindow[MultiWindowCaptureManager.fullDesktopWindowID]
+            ?? latestVideoTelemetryByWindow.first(where: { MultiWindowCaptureManager.isDesktopWindow($0.key) })?.value {
             return desk
         }
         return latestVideoTelemetryByWindow.values.max(by: {
@@ -164,7 +171,7 @@ final class RemotePeerSession: ObservableObject, Identifiable {
 
     // Callbacks wired by AppState
     var isFullDesktopOpen: Bool {
-        openedBundleIDs.contains(MultiWindowCaptureManager.fullDesktopBundleID)
+        openedBundleIDs.contains(where: MultiWindowCaptureManager.isDesktopBundle)
     }
 
     /// 设备簿里这台设备当前的密钥，没验证过就是空。
@@ -232,7 +239,7 @@ final class RemotePeerSession: ObservableObject, Identifiable {
             count += 1
             let subKey = dockKey.hasPrefix(prefix) ? String(dockKey.dropFirst(prefix.count)) : dockKey
             if panesBySubKey[subKey] == nil {
-                let isDesktop = (winID == MultiWindowCaptureManager.fullDesktopWindowID) || subKey == "desktop"
+                let isDesktop = MultiWindowCaptureManager.isDesktopWindow(winID) || subKey == "desktop"
                 let bundleID = windowToBundleID[winID]
                 let matchedApp = bundleID.flatMap { bid in remoteApps.first(where: { $0.bundle_id == bid }) }
                 let rawTitle = knownWindows[winID]?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -298,7 +305,7 @@ final class RemotePeerSession: ObservableObject, Identifiable {
                     self.connectedTailIP = snapshot?.active_tail_ip
                     let remoteDevID = snapshot?.active_peer_id ?? ""
                     self.iconPeerID = remoteDevID
-                    self.bridge.requestAppList()
+                    self.bridge.watchAppList()
                     self.onConnected?(self, rawName, remoteDevID, snapshot?.active_peer_key ?? "")
                     if self.autoOpenFullDesktopOnConnect {
                         self.autoOpenFullDesktopOnConnect = false
@@ -404,6 +411,7 @@ final class RemotePeerSession: ObservableObject, Identifiable {
                     if let apps = evt.apps {
                         self.refreshAppIcons(apps)
                         self.remoteApps = apps
+                        self.updateRunningApps(from: apps)
                         self.syncRemoteDisplays(from: apps)
                         self.onStateMutated?()
                     }
@@ -601,6 +609,7 @@ final class RemotePeerSession: ObservableObject, Identifiable {
         case .windowFocusState:
             guard let id = msg.windowID, windowToDockKey[id] == appKey else { return }
             visibility.update(id: id, focused: msg.boolValue == true, hidden: msg.secondBoolValue == true, closed: msg.windowClosed == true)
+            if lastFocus != visibility { objectWillChange.send() }
             sendVisibility()
         case .mouse:
             guard let winID = msg.windowID, let mType = msg.mouseType else { return }
@@ -686,9 +695,18 @@ final class RemotePeerSession: ObservableObject, Identifiable {
             }
         case .requestHostUnlock:
             bridge.sendHostUnlockRequest()
+        case .openFullDesktop:
+            openFullDesktop()
 
         case .selectHostDisplay:
-            selectFullDesktopDisplay(msg.windowID ?? MultiWindowCaptureManager.fullDesktopWindowID)
+            let display = msg.windowID ?? MultiWindowCaptureManager.fullDesktopWindowID
+            if supportsMultiDisplay {
+                openDisplay(display)
+                // The window's own menu already ticked the other display, put its real one back.
+                pushDisplaysToDesktopProxies()
+            } else {
+                selectFullDesktopDisplay(display)
+            }
 
         case .requestKeyframe:
             if let winID = msg.windowID, winID != 0, !locallyClosedWindows.contains(winID) {
@@ -760,9 +778,10 @@ final class RemotePeerSession: ObservableObject, Identifiable {
                 dockProxyManager.removeDockIcon(for: dockKey(for: bid))
             }
         }
-        if closedID == MultiWindowCaptureManager.fullDesktopWindowID {
-            openedBundleIDs.remove(MultiWindowCaptureManager.fullDesktopBundleID)
-            dockProxyManager.removeDockIcon(for: dockKey(for: MultiWindowCaptureManager.fullDesktopBundleID))
+        if MultiWindowCaptureManager.isDesktopWindow(closedID) {
+            let desktopBid = MultiWindowCaptureManager.desktopBundleID(for: closedID)
+            openedBundleIDs.remove(desktopBid)
+            dockProxyManager.removeDockIcon(for: dockKey(for: desktopBid))
         }
         recomputeOpenWindowCount()
     }
@@ -776,10 +795,11 @@ final class RemotePeerSession: ObservableObject, Identifiable {
             return
         }
 
-        if winID == MultiWindowCaptureManager.fullDesktopWindowID {
-            let desktopBid = MultiWindowCaptureManager.fullDesktopBundleID
+        if MultiWindowCaptureManager.isDesktopWindow(winID) {
+            let desktopBid = MultiWindowCaptureManager.desktopBundleID(for: winID)
             let desktopKey = dockKey(for: desktopBid)
-            let desktopTitle = remoteApps.first(where: { $0.bundle_id == desktopBid })?.name ?? L10n.f("device.full_desktop_short", alias)
+            let desktopTitle = remoteApps.first(where: { $0.bundle_id == MultiWindowCaptureManager.fullDesktopBundleID })?.name
+                ?? L10n.f("device.full_desktop_short", alias)
             let icon = fullDesktopIcon()
             openedBundleIDs.insert(desktopBid)
             windowToBundleID[winID] = desktopBid
@@ -916,10 +936,13 @@ final class RemotePeerSession: ObservableObject, Identifiable {
         appIconBytes.removeAll()
         compositedIcons.removeAll()
         remoteApps = []
+        runningApps = []
+        justOpenedApps = []
+        lostDisplay = nil
     }
 
     private func canCacheIcon(_ bundle: String) -> Bool {
-        !bundle.isEmpty && bundle != MultiWindowCaptureManager.fullDesktopBundleID
+        !bundle.isEmpty && !MultiWindowCaptureManager.isDesktopBundle(bundle)
             && !bundle.localizedCaseInsensitiveContains("AppEx")
     }
 
@@ -1013,6 +1036,10 @@ final class RemotePeerSession: ObservableObject, Identifiable {
     }
 
     func openAppByBundleID(_ bundleID: String, fallbackName: String = "", fromNotification: Bool = false) {
+        if let index = MultiWindowCaptureManager.extraDesktopIndex(ofBundle: bundleID) {
+            openDisplay(MultiWindowCaptureManager.fullDesktopWindowID + UInt32(index))
+            return
+        }
         if let existing = findRemoteApp(bundleID: bundleID) {
             openApp(existing, fromNotification: fromNotification)
             return
@@ -1042,9 +1069,28 @@ final class RemotePeerSession: ObservableObject, Identifiable {
         )
         compositedIcons[app.bundle_id] = icon
 
+        launchProxy(bundleID: app.bundle_id, title: app.name, icon: icon, activationGrace: fromNotification ? 5.0 : 3.5)
         let appKey = dockKey(for: app.bundle_id)
-        pendingActivationUntilByAppKey[appKey] = CFAbsoluteTimeGetCurrent() + (fromNotification ? 5.0 : 3.5)
-        dockProxyManager.ensureDockIcon(for: appKey, title: app.name, compositedIcon: icon)
+        let startWindowID: UInt32
+        if app.bundle_id == MultiWindowCaptureManager.fullDesktopBundleID {
+            startWindowID = remoteDisplays.isEmpty
+                ? loadRememberedDisplayWindowID()
+                : resolvePreferredFullDesktopDisplayWindowID()
+            activeDisplayWindowID = startWindowID
+            pushDisplaysToDesktopProxies()
+        } else {
+            startWindowID = 0
+        }
+        dockProxyManager.activateAndFocus(appKey: appKey, retryUntilFrontmost: true)
+        bridge.startRemoteSession(bundleID: app.bundle_id, windowID: startWindowID)
+        onStatusLog?(L10n.f("log.session_opening_app", alias, app.name))
+        objectWillChange.send()
+    }
+
+    private func launchProxy(bundleID: String, title: String, icon: NSImage, activationGrace: CFAbsoluteTime = 3.5) {
+        let appKey = dockKey(for: bundleID)
+        pendingActivationUntilByAppKey[appKey] = CFAbsoluteTimeGetCurrent() + activationGrace
+        dockProxyManager.ensureDockIcon(for: appKey, title: title, compositedIcon: icon)
         dockProxyManager.ipcServer.sendControl(
             ParentToProxyControl(
                 kind: .syncInitialState,
@@ -1061,27 +1107,108 @@ final class RemotePeerSession: ObservableObject, Identifiable {
             ParentToProxyControl(kind: .setHostLockState, hostLockState: hostLockState),
             to: appKey
         )
-        let startWindowID: UInt32
-        if app.bundle_id == MultiWindowCaptureManager.fullDesktopBundleID {
-            let preferred = remoteDisplays.count >= 2
-                ? resolvePreferredFullDesktopDisplayWindowID()
-                : loadRememberedDisplayWindowID()
-            activeDisplayWindowID = preferred
-            dockProxyManager.ipcServer.sendControl(
-                ParentToProxyControl(
-                    kind: .setHostDisplays,
-                    hostDisplays: remoteDisplays,
-                    selectedDisplayWindowID: activeDisplayWindowID
-                ),
-                to: appKey
-            )
-            startWindowID = preferred
-        } else {
-            startWindowID = 0
+    }
+
+    // MARK: - Remote displays
+
+    /// The window that shows `display` right now, or nil. Displays are named by their selector ID in the app list.
+    func desktopWindow(showing display: UInt32) -> UInt32? {
+        let main = MultiWindowCaptureManager.fullDesktopWindowID
+        if activeDisplayWindowID == display, openedBundleIDs.contains(MultiWindowCaptureManager.fullDesktopBundleID) {
+            return main
         }
-        dockProxyManager.activateAndFocus(appKey: appKey, retryUntilFrontmost: true)
-        bridge.startRemoteSession(bundleID: app.bundle_id, windowID: startWindowID)
-        onStatusLog?(L10n.f("log.session_opening_app", alias, app.name))
+        guard display >= main else { return nil }
+        let extra = MultiWindowCaptureManager.extraDesktopWindowID(displayIndex: Int(display - main))
+        return openedBundleIDs.contains(MultiWindowCaptureManager.desktopBundleID(for: extra)) ? extra : nil
+    }
+
+    /// On slower links the remote side lowers the frame rate of a display that is not the one in use.
+    func isDisplayThrottled(_ display: UInt32) -> Bool {
+        guard let window = desktopWindow(showing: display), let link, link.tier != .lan else { return false }
+        return visibility.focusedID != 0 && visibility.focusedID != window && !visibility.occluded.contains(window)
+    }
+
+    func openDisplay(_ display: UInt32) {
+        guard phase.isConnected else { return }
+        let main = MultiWindowCaptureManager.fullDesktopWindowID
+        if let window = desktopWindow(showing: display) {
+            dockProxyManager.activateAndFocus(
+                appKey: dockKey(for: MultiWindowCaptureManager.desktopBundleID(for: window)),
+                windowID: window
+            )
+            return
+        }
+        lostDisplay = nil
+        guard openedBundleIDs.contains(MultiWindowCaptureManager.fullDesktopBundleID) else {
+            saveRememberedDisplayWindowID(display)
+            openFullDesktop()
+            return
+        }
+        guard supportsMultiDisplay, display >= main else {
+            selectFullDesktopDisplay(display)
+            dockProxyManager.activateAndFocus(appKey: dockKey(for: MultiWindowCaptureManager.fullDesktopBundleID), windowID: main)
+            return
+        }
+        let window = MultiWindowCaptureManager.extraDesktopWindowID(displayIndex: Int(display - main))
+        let bundleID = MultiWindowCaptureManager.desktopBundleID(for: window)
+        let title = remoteDisplays.first(where: { $0.windowID == display })?.title ?? L10n.t("session.full_desktop")
+        locallyClosedWindows.remove(window)
+        openedBundleIDs.insert(bundleID)
+        lastOpenedAtByBundleID[bundleID] = CFAbsoluteTimeGetCurrent()
+        compositedIcons[bundleID] = fullDesktopIcon()
+        launchProxy(bundleID: bundleID, title: title, icon: fullDesktopIcon())
+        pushDisplaysToDesktopProxies()
+        dockProxyManager.activateAndFocus(appKey: dockKey(for: bundleID), retryUntilFrontmost: true)
+        bridge.startRemoteSession(bundleID: MultiWindowCaptureManager.fullDesktopBundleID, windowID: window)
+        onStatusLog?(L10n.f("log.session_opening_app", alias, title))
+        objectWillChange.send()
+    }
+
+    func closeDisplay(_ display: UInt32) {
+        guard let window = desktopWindow(showing: display) else { return }
+        let wasBound = windowToDockKey[window] != nil
+        closeWindows(subKey: MultiWindowCaptureManager.desktopBundleID(for: window))
+        // A window that is still opening has nothing bound yet, but the remote side may already be capturing.
+        if !wasBound { bridge.stopRemoteSession(windowID: window) }
+        locallyClosedWindows.insert(window)
+        objectWillChange.send()
+    }
+
+    /// Unplugging the only display being watched should not leave the user with nothing on screen.
+    private func openPrimaryIfDisplayLost() {
+        guard let lost = lostDisplay, let first = remoteDisplays.first else { return }
+        guard CFAbsoluteTimeGetCurrent() - lost.at < 10, !isFullDesktopOpen else {
+            lostDisplay = nil
+            return
+        }
+        if lost.index >= remoteDisplays.count { openDisplay(first.windowID) }
+    }
+
+    /// Keeps cards where they are: known apps stay put, new ones go to the end.
+    private func updateRunningApps(from apps: [RemoteAppSummary]) {
+        let running = apps.filter {
+            !$0.is_installed_only && !MultiWindowCaptureManager.isDesktopBundle($0.bundle_id)
+                && !HostAppLibraryCatalog.isSystemUI(bundleID: $0.bundle_id, name: $0.name)
+        }
+        let merged = Self.stableOrder(running, after: runningApps)
+        if !runningApps.isEmpty {
+            let known = Set(runningApps.map(\.id))
+            let added = Set(merged.map(\.id)).subtracting(known)
+            if !added.isEmpty {
+                justOpenedApps.formUnion(added)
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(3))
+                    self?.justOpenedApps.subtract(added)
+                }
+            }
+        }
+        runningApps = merged
+    }
+
+    nonisolated static func stableOrder(_ apps: [RemoteAppSummary], after previous: [RemoteAppSummary]) -> [RemoteAppSummary] {
+        var remaining = Dictionary(apps.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let kept = previous.compactMap { remaining.removeValue(forKey: $0.id) }
+        return kept + apps.compactMap { remaining.removeValue(forKey: $0.id) }
     }
 
     private var savedDisplayDefaultsKey: String {
@@ -1114,10 +1241,11 @@ final class RemotePeerSession: ObservableObject, Identifiable {
         let displays: [HostDisplayOptionSnapshot] = (desktopApp?.windows ?? []).map { w in
             HostDisplayOptionSnapshot(windowID: w.window_id, title: w.title, locationHint: w.location_hint)
         }
-        remoteDisplays = displays
+        if remoteDisplays != displays { remoteDisplays = displays }
+        supportsMultiDisplay = desktopApp?.multi_display ?? false
         if displays.count >= 2 {
             if let topoDesk = knownWindows[MultiWindowCaptureManager.fullDesktopWindowID],
-               let matchedByTopo = displays.first(where: { !$0.title.isEmpty && topoDesk.title.contains($0.title) }) {
+               let matchedByTopo = remoteDisplay(inDesktopTitle: topoDesk.title) {
                 activeDisplayWindowID = matchedByTopo.windowID
             } else if !displays.contains(where: { $0.windowID == activeDisplayWindowID }) {
                 activeDisplayWindowID = resolvePreferredFullDesktopDisplayWindowID()
@@ -1125,19 +1253,29 @@ final class RemotePeerSession: ObservableObject, Identifiable {
         } else {
             activeDisplayWindowID = MultiWindowCaptureManager.fullDesktopWindowID
         }
-        pushDisplaysToDesktopProxy()
+        pushDisplaysToDesktopProxies()
+        openPrimaryIfDisplayLost()
     }
 
-    private func pushDisplaysToDesktopProxy() {
-        let key = dockKey(for: MultiWindowCaptureManager.fullDesktopBundleID)
-        dockProxyManager.ipcServer.sendControl(
-            ParentToProxyControl(
-                kind: .setHostDisplays,
-                hostDisplays: remoteDisplays,
-                selectedDisplayWindowID: activeDisplayWindowID
-            ),
-            to: key
-        )
+    /// Two identical monitors share a title, so the display already selected wins.
+    private func remoteDisplay(inDesktopTitle title: String) -> HostDisplayOptionSnapshot? {
+        let matches = remoteDisplays.filter { !$0.title.isEmpty && title.contains($0.title) }
+        return matches.first(where: { $0.windowID == activeDisplayWindowID }) ?? matches.first
+    }
+
+    private func pushDisplaysToDesktopProxies() {
+        for bundleID in openedBundleIDs where MultiWindowCaptureManager.isDesktopBundle(bundleID) {
+            let selected = MultiWindowCaptureManager.extraDesktopIndex(ofBundle: bundleID)
+                .map { MultiWindowCaptureManager.fullDesktopWindowID + UInt32($0) } ?? activeDisplayWindowID
+            dockProxyManager.ipcServer.sendControl(
+                ParentToProxyControl(
+                    kind: .setHostDisplays,
+                    hostDisplays: remoteDisplays,
+                    selectedDisplayWindowID: selected
+                ),
+                to: dockKey(for: bundleID)
+            )
+        }
     }
 
     func selectFullDesktopDisplay(_ displayWindowID: UInt32) {
@@ -1147,7 +1285,7 @@ final class RemotePeerSession: ObservableObject, Identifiable {
             : (remoteDisplays.first?.windowID ?? MultiWindowCaptureManager.fullDesktopWindowID)
         activeDisplayWindowID = targetID
         saveRememberedDisplayWindowID(targetID)
-        pushDisplaysToDesktopProxy()
+        pushDisplaysToDesktopProxies()
         bridge.startRemoteSession(bundleID: MultiWindowCaptureManager.fullDesktopBundleID, windowID: targetID)
     }
 
@@ -1261,8 +1399,8 @@ final class RemotePeerSession: ObservableObject, Identifiable {
 
     private func bindBundleID(for item: WindowTopologyItem) {
         if windowToBundleID[item.window_id] != nil { return }
-        if item.window_id == MultiWindowCaptureManager.fullDesktopWindowID {
-            windowToBundleID[item.window_id] = MultiWindowCaptureManager.fullDesktopBundleID
+        if MultiWindowCaptureManager.isDesktopWindow(item.window_id) {
+            windowToBundleID[item.window_id] = MultiWindowCaptureManager.desktopBundleID(for: item.window_id)
             return
         }
         if item.parent_window_id != 0, let parentBid = windowToBundleID[item.parent_window_id] {
@@ -1276,12 +1414,13 @@ final class RemotePeerSession: ObservableObject, Identifiable {
             windowToBundleID[item.window_id] = app.bundle_id
             return
         }
-        let nonDesktopOpened = openedBundleIDs.subtracting([MultiWindowCaptureManager.fullDesktopBundleID])
+        let nonDesktopOpened = openedBundleIDs.filter { !MultiWindowCaptureManager.isDesktopBundle($0) }
         if nonDesktopOpened.count == 1, let sole = nonDesktopOpened.first {
             windowToBundleID[item.window_id] = sole
             return
         }
-        if openedBundleIDs.count == 1, let sole = openedBundleIDs.first {
+        if openedBundleIDs.count == 1, let sole = openedBundleIDs.first,
+           MultiWindowCaptureManager.extraDesktopIndex(ofBundle: sole) == nil {
             windowToBundleID[item.window_id] = sole
             return
         }
@@ -1373,6 +1512,9 @@ final class RemotePeerSession: ObservableObject, Identifiable {
 
         let trackedIDs = Set(knownWindows.keys).union(windowToDockKey.keys)
         for winID in trackedIDs where !activeIDs.contains(winID) {
+            if let index = MultiWindowCaptureManager.extraDesktopIndex(of: winID), windowToDockKey[winID] != nil {
+                lostDisplay = (index, CFAbsoluteTimeGetCurrent())
+            }
             knownWindows.removeValue(forKey: winID)
             unbindWindow(winID, sendCloseToChild: true)
             dockProxyManager.removeDockIcon(for: dockKey(for: "win-\(winID)"))
@@ -1405,7 +1547,7 @@ final class RemotePeerSession: ObservableObject, Identifiable {
                 primaryWindowByBundleID.removeValue(forKey: existingBid)
             }
         }
-        for (bid, normals) in normalByBundle where !bid.isEmpty && bid != MultiWindowCaptureManager.fullDesktopBundleID {
+        for (bid, normals) in normalByBundle where !bid.isEmpty && !MultiWindowCaptureManager.isDesktopBundle(bid) {
             let bundleAppKey = dockKey(for: bid)
             // Keep an already-hosted bundle primary sticky so a live window never hops between proxy processes!
             if let sticky = normals.first(where: { windowToDockKey[$0.window_id] == bundleAppKey }) {
@@ -1432,15 +1574,15 @@ final class RemotePeerSession: ObservableObject, Identifiable {
             let dockTitle = displayWindowTitle(item.title)
             let bid = windowToBundleID[item.window_id]
 
-            if item.window_id == MultiWindowCaptureManager.fullDesktopWindowID {
-                let desktopBid = MultiWindowCaptureManager.fullDesktopBundleID
+            if MultiWindowCaptureManager.isDesktopWindow(item.window_id) {
+                let desktopBid = MultiWindowCaptureManager.desktopBundleID(for: item.window_id)
                 let key = dockKey(for: desktopBid)
                 let icon = compositedIcons[desktopBid] ?? resolveCompositedIcon(for: item)
-                if remoteDisplays.count >= 2,
-                   let matchedDisplay = remoteDisplays.first(where: { !($0.title.isEmpty) && item.title.contains($0.title) }),
+                if item.window_id == MultiWindowCaptureManager.fullDesktopWindowID, remoteDisplays.count >= 2,
+                   let matchedDisplay = remoteDisplay(inDesktopTitle: item.title),
                    matchedDisplay.windowID != activeDisplayWindowID {
                     activeDisplayWindowID = matchedDisplay.windowID
-                    pushDisplaysToDesktopProxy()
+                    pushDisplaysToDesktopProxies()
                 }
                 openedBundleIDs.insert(desktopBid)
                 dockProxyManager.ensureDockIcon(for: key, title: dockTitle, compositedIcon: icon)
@@ -1593,6 +1735,7 @@ final class RemotePeerSession: ObservableObject, Identifiable {
             primaryWindowByBundleID.removeAll()
         }
 
+        openPrimaryIfDisplayLost()
         recomputeOpenWindowCount()
     }
 
@@ -1668,7 +1811,9 @@ final class RemotePeerSession: ObservableObject, Identifiable {
         openedBundleIDs.remove(subKey)
         primaryWindowByBundleID.removeValue(forKey: subKey)
         dockProxyManager.removeDockIcon(for: dockKey(for: subKey))
-        let appName = remoteApps.first(where: { $0.bundle_id == subKey })?.name ?? ""
+        // Every desktop window is titled after the same machine, so never match those by name.
+        let appName = MultiWindowCaptureManager.isDesktopBundle(subKey)
+            ? "" : remoteApps.first(where: { $0.bundle_id == subKey })?.name ?? ""
         for (winID, _) in Array(windowToDockKey) {
             let winTitle = knownWindows[winID]?.title ?? ""
             if windowToBundleID[winID] == subKey || (!appName.isEmpty && winTitle.hasPrefix(appName)) {

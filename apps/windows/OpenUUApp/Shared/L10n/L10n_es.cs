@@ -187,6 +187,8 @@ internal static class L10nStrings_es
         ["unlock.confirm_clear_title"] = "Borrar credencial",
         ["unlock.confirm_clear_body"] = "¿Borrar la credencial guardada y desactivar el desbloqueo automático?",
         ["lock.btn_retry"] = "Intentar desbloquear",
+        ["lock.btn_manual_unlock"] = "Desbloquear en el escritorio completo",
+        ["lock.manual_hint"] = "Puedes desbloquear manualmente aquí",
         ["lock.overlay_unlocking"] = "El equipo remoto está bloqueado; desbloqueando…",
         ["lock.hint_disabled"] = "Equipo remoto bloqueado (desbloqueo automático desactivado)",
         ["lock.hint_no_secret"] = "Equipo remoto bloqueado (sin credencial guardada)",

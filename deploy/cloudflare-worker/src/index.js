@@ -740,7 +740,7 @@ async function handleDownloadProxy(request, subpath) {
   const ghUrl = `https://github.com/appdev/SoloPane/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(name)}`;
 
   const reqHeaders = new Headers({
-    "User-Agent": "OpenUU-Coord-Worker/0.14.0",
+    "User-Agent": "OpenUU-Coord-Worker/0.15.0",
   });
   for (const h of ["range", "if-none-match", "if-modified-since"]) {
     const val = request.headers.get(h);
@@ -1632,7 +1632,7 @@ async function handleLatestRelease(request, reqUrl, env, ctx) {
     const upstream = await fetch(ghUrl, {
       headers: {
         Accept: "application/vnd.github+json",
-        "User-Agent": "OpenUU-Coord-Worker/0.14.0",
+        "User-Agent": "OpenUU-Coord-Worker/0.15.0",
       },
       cf: {
         cacheEverything: !forceRefresh,

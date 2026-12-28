@@ -2025,7 +2025,7 @@ final class MobileSessionViewModel: ObservableObject {
                     passwordUsed: lastConnectedPin
                 )
             }
-            bridge.requestAppList()
+            bridge.watchAppList()
             selectedTab = .remote
             if e2eConfig != nil {
                 writeE2ELog("E2E_CONNECTED host=\(hostName) raw=\(msg)")
@@ -2088,9 +2088,19 @@ final class MobileSessionViewModel: ObservableObject {
             }
 
         case "list_apps_resp":
-            let apps = evt.apps ?? []
+            var apps = evt.apps ?? []
+            let shown = remoteApps
+            if !apps.contains(where: \.is_installed_only) {
+                // Pushed updates only cover running apps, so keep the installed ones already on screen.
+                let running = Set(apps.map(\.bundle_id))
+                apps += shown.filter { $0.is_installed_only && !running.contains($0.bundle_id) }
+            }
             remoteApps = apps
             syncRemoteDisplays(from: apps)
+            // An app that was just closed may still be installed, which only the full list tells.
+            if hasLoadedInstalledApps, !Set(shown.map(\.bundle_id)).isSubset(of: apps.map(\.bundle_id)) {
+                refreshRemoteApps(includeInstalled: true)
+            }
             syncFontZoomStateForWindow(selectedWindowID)
             decodeAppIcons(apps)
             if e2eConfig != nil {

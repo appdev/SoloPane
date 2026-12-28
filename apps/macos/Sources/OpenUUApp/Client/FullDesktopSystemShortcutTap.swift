@@ -131,7 +131,7 @@ final class FullDesktopSystemShortcutTap {
         }
         interceptedKeys.removeAll()
         let winID = windowIDProvider()
-        if activeCmdTabSession && winID == MultiWindowCaptureManager.fullDesktopWindowID {
+        if activeCmdTabSession && MultiWindowCaptureManager.isDesktopWindow(winID) {
             // Release Command modifier on remote Host so macOS App Switcher dismisses cleanly.
             bridge.sendKey(windowID: winID, keyCode: 55 /* Left Command */, isDown: false, isRepeat: false, modifiers: 0)
         }
@@ -160,7 +160,7 @@ final class FullDesktopSystemShortcutTap {
         }
 
         let remoteWinID = windowIDProvider()
-        guard remoteWinID == MultiWindowCaptureManager.fullDesktopWindowID else {
+        guard MultiWindowCaptureManager.isDesktopWindow(remoteWinID) else {
             return false
         }
 

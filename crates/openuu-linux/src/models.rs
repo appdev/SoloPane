@@ -6,6 +6,24 @@ use crate::i18n::AppLanguage;
 
 pub const FULL_DESKTOP_BUNDLE_ID: &str = "__openuu_full_desktop__";
 pub const FULL_DESKTOP_WINDOW_ID: u32 = 0x7FFF_FF00;
+pub const MAX_FULL_DESKTOP_DISPLAYS: u32 = 16;
+const EXTRA_DESKTOP_WINDOW_BASE: u32 = 0x7FFF_FE00;
+
+/// Window that shows one more display next to the main desktop window.
+pub fn extra_desktop_window_id(display_index: usize) -> u32 {
+    EXTRA_DESKTOP_WINDOW_BASE + display_index as u32
+}
+
+pub fn extra_desktop_index(window_id: u32) -> Option<usize> {
+    window_id
+        .checked_sub(EXTRA_DESKTOP_WINDOW_BASE)
+        .filter(|&index| index < MAX_FULL_DESKTOP_DISPLAYS)
+        .map(|index| index as usize)
+}
+
+pub fn is_desktop_window(window_id: u32) -> bool {
+    window_id == FULL_DESKTOP_WINDOW_ID || extra_desktop_index(window_id).is_some()
+}
 pub const LOCKED_ORIGINAL: u32 = 5;
 
 pub const VIDEO_CODEC_H264: u8 = 1;
@@ -245,7 +263,7 @@ impl DiscoveredPeer {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RemoteAppWindowBrief {
     #[serde(default)]
     pub window_id: u32,
@@ -259,7 +277,7 @@ pub struct RemoteAppWindowBrief {
     pub location_hint: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RemoteAppSummary {
     #[serde(default)]
     pub bundle_id: String,
@@ -285,6 +303,9 @@ pub struct RemoteAppSummary {
     pub zoom_steps: i32,
     #[serde(default)]
     pub is_zoomable: bool,
+    /// Full desktop entry only: several displays can be streamed at once, and list changes are pushed.
+    #[serde(default)]
+    pub multi_display: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -330,6 +351,8 @@ pub enum ControlEvent {
     ListAppsReq {
         #[serde(default)]
         include_installed: bool,
+        #[serde(default)]
+        watch: bool,
     },
     ListAppsResp {
         #[serde(default)]

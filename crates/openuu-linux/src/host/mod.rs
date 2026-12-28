@@ -1,6 +1,7 @@
 pub mod auto_unlock;
 pub mod desktop_catalog;
 mod activity;
+pub mod displays;
 pub mod manager;
 pub mod mobile_viewport;
 pub mod platform;

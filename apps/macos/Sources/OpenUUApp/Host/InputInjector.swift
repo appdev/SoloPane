@@ -10,7 +10,7 @@ final class InputInjector: @unchecked Sendable {
     private var targetPID: pid_t = 0
     private var fallbackFrame: CGRect = .zero
     private var virtualDisplayID: CGDirectDisplayID = 0
-    private var fullDesktopDisplayID: CGDirectDisplayID = 0
+    private var desktopDisplayIDs: [CGWindowID: CGDirectDisplayID] = [:]
     private var mobileOnlyVirtualDisplay: Bool = false
     private var mobileTargetWindowID: CGWindowID = 0
     private var scrollRemainderX: Double = 0
@@ -119,9 +119,9 @@ final class InputInjector: @unchecked Sendable {
         }
     }
 
-    func setFullDesktopDisplayID(_ displayID: CGDirectDisplayID) {
+    func setDesktopDisplayID(_ displayID: CGDirectDisplayID, for windowID: CGWindowID) {
         injectQueue.async { [weak self] in
-            self?.fullDesktopDisplayID = displayID
+            self?.desktopDisplayIDs[windowID] = displayID == 0 ? nil : displayID
         }
     }
 
@@ -364,8 +364,8 @@ final class InputInjector: @unchecked Sendable {
         }
 
         let effectiveWinID = CGWindowID(msg.window_id ?? targetWindowID)
-        if effectiveWinID == MultiWindowCaptureManager.fullDesktopWindowID {
-            processFullDesktopControlEvent(msg)
+        if MultiWindowCaptureManager.isDesktopWindow(effectiveWinID) {
+            processFullDesktopControlEvent(msg, windowID: effectiveWinID)
             return
         }
         guard let resolved = resolveWindowTarget(for: effectiveWinID) else {
@@ -617,16 +617,16 @@ final class InputInjector: @unchecked Sendable {
     }
 
     /// Direct full-screen desktop input injection (mouse, scroll, keyboard, Unicode IME) onto the selected Host display.
-    private func processFullDesktopControlEvent(_ msg: ControlEventMessage) {
-        let targetDisplayID: CGDirectDisplayID = {
-            if fullDesktopDisplayID != 0 {
-                let b = CGDisplayBounds(fullDesktopDisplayID)
-                if b.width > 0 && b.height > 0 {
-                    return fullDesktopDisplayID
-                }
-            }
-            return CGMainDisplayID()
-        }()
+    private func processFullDesktopControlEvent(_ msg: ControlEventMessage, windowID: CGWindowID) {
+        let targetDisplayID: CGDirectDisplayID
+        if let id = desktopDisplayIDs[windowID], !CGDisplayBounds(id).isEmpty {
+            targetDisplayID = id
+        } else if windowID == MultiWindowCaptureManager.fullDesktopWindowID {
+            targetDisplayID = CGMainDisplayID()
+        } else {
+            // The display was unplugged. Never let its clicks land on another screen.
+            return
+        }
         let mainBounds = CGDisplayBounds(targetDisplayID)
         let flags = cgFlags(from: msg.modifiers ?? 0)
 

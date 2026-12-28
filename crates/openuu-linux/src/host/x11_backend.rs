@@ -16,6 +16,7 @@ use std::sync::Mutex;
 
 use x11rb::connection::Connection;
 use x11rb::protocol::composite::{self, ConnectionExt as _, Redirect};
+use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::xfixes::ConnectionExt as _;
 use x11rb::protocol::xproto::{
     Atom, AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask,
@@ -25,7 +26,10 @@ use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
+use crate::host::displays::HostDisplay;
 use crate::host::platform::{CapturedBgrxFrame, HostWindowSnapshot};
+use crate::i18n::tr;
+use crate::models::MAX_FULL_DESKTOP_DISPLAYS;
 use crate::host::wayland_portal::unicode_to_xkb_keysym;
 use crate::keycode::{cg_keycode_to_x11_keycode, normalize_host_modifiers_for_linux};
 
@@ -114,23 +118,73 @@ impl X11HostBackend {
         Ok((geom.width.max(1) as u32, geom.height.max(1) as u32))
     }
 
-    /// Captures the full X11 root desktop as BGRx pixels.
-    pub fn capture_fullscreen(&self) -> Result<CapturedBgrxFrame, String> {
+    /// Connected displays, primary first and then from left to right. Empty when the server cannot be asked.
+    pub fn displays(&self) -> Vec<HostDisplay> {
+        let Ok((root_w, root_h)) = self.screen_dimensions() else {
+            return Vec::new();
+        };
+        let mut found = self.randr_monitors().unwrap_or_default();
+        if found.len() > 1 {
+            found.sort_by_key(|(primary, d)| (!primary, d.x, d.y));
+            found.truncate(MAX_FULL_DESKTOP_DISPLAYS as usize);
+            return found.into_iter().map(|(_, d)| d).collect();
+        }
+        // Virtual servers may report no monitor at all, or one smaller than the desktop.
+        let name = found
+            .pop()
+            .map(|(_, d)| d.name)
+            .unwrap_or_else(|| tr("屏幕", "Display").to_string());
+        vec![HostDisplay { name, x: 0, y: 0, width: root_w, height: root_h }]
+    }
+
+    fn randr_monitors(&self) -> Option<Vec<(bool, HostDisplay)>> {
+        let g = self.inner.lock().ok()?;
+        let reply = g.conn.randr_get_monitors(g.root, true).ok()?.reply().ok()?;
+        let mut out: Vec<(bool, HostDisplay)> = Vec::new();
+        for m in reply.monitors {
+            let display = HostDisplay {
+                name: g
+                    .conn
+                    .get_atom_name(m.name)
+                    .ok()
+                    .and_then(|c| c.reply().ok())
+                    .map(|r| String::from_utf8_lossy(&r.name).into_owned())
+                    .unwrap_or_default(),
+                x: m.x.into(),
+                y: m.y.into(),
+                width: m.width.into(),
+                height: m.height.into(),
+            };
+            // Mirrored outputs cover the same area and count as one display.
+            let mirrored = out.iter().any(|(_, d)| {
+                (d.x, d.y, d.width, d.height) == (display.x, display.y, display.width, display.height)
+            });
+            if !mirrored && display.width >= 16 && display.height >= 16 {
+                out.push((m.primary, display));
+            }
+        }
+        Some(out)
+    }
+
+    /// Captures one part of the X11 root desktop as BGRx pixels.
+    pub fn capture_area(&self, area: &HostDisplay) -> Result<CapturedBgrxFrame, String> {
         let g = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
-        let geom = g
-            .conn
-            .get_geometry(g.root)
-            .map_err(|e| e.to_string())?
-            .reply()
-            .map_err(|e| e.to_string())?;
-        let w = (geom.width as u32) & !1;
-        let h = (geom.height as u32) & !1;
+        let w = area.width & !1;
+        let h = area.height & !1;
         if w < 16 || h < 16 {
-            return Err("root window too small".to_string());
+            return Err("display too small".to_string());
         }
         let img = g
             .conn
-            .get_image(ImageFormat::Z_PIXMAP, g.root, 0, 0, w as u16, h as u16, !0)
+            .get_image(
+                ImageFormat::Z_PIXMAP,
+                g.root,
+                area.x as i16,
+                area.y as i16,
+                w as u16,
+                h as u16,
+                !0,
+            )
             .map_err(|e| e.to_string())?
             .reply()
             .map_err(|e| e.to_string())?;

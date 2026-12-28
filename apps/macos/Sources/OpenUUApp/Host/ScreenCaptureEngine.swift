@@ -657,7 +657,9 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             normal = min(baseFPS, max(20, normal))
             if clientQuality.maxFPS > 0 { normal = min(normal, clientQuality.maxFPS) }
         }
-        return desktopActivityState == .background ? min(normal, 5) : normal
+        guard desktopActivityState == .background else { return normal }
+        // A second display is usually still being watched, so it keeps enough frames to follow.
+        return min(normal, desktopDisplayID == nil ? 5 : 15)
     }
 
     private func normalTargetFPS(baseFPS: Int, encodedPixels: Int) -> Int {

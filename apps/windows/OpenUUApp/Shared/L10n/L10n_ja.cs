@@ -187,6 +187,8 @@ internal static class L10nStrings_ja
         ["unlock.confirm_clear_title"] = "資格情報をクリア",
         ["unlock.confirm_clear_body"] = "保存されたロック解除資格情報を削除し、自動解除を無効にしますか？",
         ["lock.btn_retry"] = "解除を試す",
+        ["lock.btn_manual_unlock"] = "デスクトップ全体で手動解除",
+        ["lock.manual_hint"] = "ここで手動で解除できます",
         ["lock.overlay_unlocking"] = "ホストがロック中です。自動解除しています…",
         ["lock.hint_disabled"] = "ホストはロック中です（自動解除が無効）",
         ["lock.hint_no_secret"] = "ホストはロック中です（資格情報が未設定）",

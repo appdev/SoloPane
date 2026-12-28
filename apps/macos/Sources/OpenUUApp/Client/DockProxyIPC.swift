@@ -98,6 +98,18 @@ struct HostLockStateSnapshot: Codable, Equatable, Sendable {
     var isLockedOrFailing: Bool {
         phase == 2 || phase == 3 || phase == 4
     }
+
+    enum Presentation: Equatable {
+        case hidden, overlay(retry: Bool), notice(dismissible: Bool)
+    }
+
+    func presentation(isFullDesktop: Bool, dismissed: Bool) -> Presentation {
+        guard isLockedOrFailing else { return .hidden }
+        if !isFullDesktop { return .overlay(retry: phase != 3 && autoUnlockAvailable) }
+        if phase == 3 { return .notice(dismissible: false) }
+        if phase == 4 && !dismissed { return .notice(dismissible: true) }
+        return .hidden
+    }
 }
 
 struct HostDisplayOptionSnapshot: Codable, Equatable, Sendable, Identifiable {
@@ -174,6 +186,7 @@ struct ProxyToParentControl: Codable, Sendable {
         case setMouseMode
         case setHostScreenOff
         case requestHostUnlock
+        case openFullDesktop
         case selectHostDisplay
         case requestKeyframe
         case windowFocusState

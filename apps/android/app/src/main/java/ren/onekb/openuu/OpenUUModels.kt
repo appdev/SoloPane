@@ -592,6 +592,13 @@ data class RemoteAppSummary(
     }
 }
 
+/** Pushed updates only cover running apps, so the installed ones already on screen are kept. */
+internal fun List<RemoteAppSummary>.keepingInstalledFrom(shown: List<RemoteAppSummary>): List<RemoteAppSummary> {
+    if (any { it.isInstalledOnly }) return this
+    val running = mapTo(HashSet()) { it.bundleId }
+    return this + shown.filter { it.isInstalledOnly && it.bundleId !in running }
+}
+
 data class WindowTopologyItem(
     val windowId: Int,
     val parentWindowId: Int,

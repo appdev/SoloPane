@@ -800,6 +800,7 @@ async fn async_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
                     payload: Some(pb::control_envelope::Payload::ListAppsReq(
                         pb::ListAppsRequest {
                             include_installed: false,
+                            watch: false,
                         },
                     )),
                 })

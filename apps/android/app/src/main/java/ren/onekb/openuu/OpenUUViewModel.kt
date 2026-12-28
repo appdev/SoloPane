@@ -2562,8 +2562,14 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
                     }
                 }
                 is ControlEvent.ListAppsResp -> {
-                    _remoteApps.value = evt.apps
-                    syncRemoteDisplays(evt.apps)
+                    val shown = _remoteApps.value
+                    val apps = evt.apps.keepingInstalledFrom(shown)
+                    _remoteApps.value = apps
+                    syncRemoteDisplays(apps)
+                    // An app that was just closed may still be installed, which only the full list tells.
+                    if (_hasLoadedInstalledApps.value && shown.any { old -> apps.none { it.bundleId == old.bundleId } }) {
+                        refreshRemoteApps(includeInstalled = true)
+                    }
                     syncFontZoomStateForWindow(_selectedWindowId.value)
                     decodeAppIconsAsync(evt.apps)
                     Log.i(E2E_TAG, "list_apps_resp count=${evt.apps.size}")
@@ -2763,7 +2769,8 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
                             activeRemoteTargetKey, snap.activePeerId, snap.activePeerKey, hostName
                         )
                     }
-                    refreshRemoteApps()
+                    OpenUUNativeBridge.nativeWatchAppList(runtimeHandle)
+                    if (_hasLoadedInstalledApps.value) refreshRemoteApps()
                     _selectedTab.value = MainTab.REMOTE
                     if (e2eConfig != null) {
                         Log.i(E2E_TAG, "CONNECTED host=$hostName")

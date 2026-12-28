@@ -15,8 +15,8 @@ using Activity = ScreenCaptureEngine.Activity;
 public sealed class MultiWindowCaptureManager : IDisposable
 {
     public const string FullDesktopBundleId = "__openuu_full_desktop__";
-    public const uint FullDesktopWindowId = 0x7FFF_FF00;
-    public const int MaxFullDesktopDisplays = 16;
+    public const uint FullDesktopWindowId = DesktopWindows.MainId;
+    public const int MaxFullDesktopDisplays = DesktopWindows.MaxDisplays;
 
     public static bool IsFullDesktopDisplaySelector(uint windowId) =>
         windowId == 0 || (windowId >= FullDesktopWindowId && windowId < FullDesktopWindowId + (uint)MaxFullDesktopDisplays);
@@ -48,6 +48,8 @@ public sealed class MultiWindowCaptureManager : IDisposable
     private string _selectedMonitorDeviceName = "";
     private uint _selectedDisplaySelector = FullDesktopWindowId;
     private string _selectedDisplayTitle = "";
+    private Win32Interop.HostMonitorInfo? _mainMonitor;
+    private readonly Dictionary<uint, Win32Interop.HostMonitorInfo> _extraDesktops = new();
     private CancellationTokenSource? _displayChangeDebounceCts;
     private bool _displayEventsSubscribed;
     private DispatcherTimer? _pollTimer;
@@ -75,7 +77,8 @@ public sealed class MultiWindowCaptureManager : IDisposable
     public Action<IReadOnlyList<WindowTopologyItem>>? OnTopologyChanged { get; set; }
     public Action<string>? OnStatus { get; set; }
     public Action? OnSecureDesktopBlocked { get; set; }
-    public Action<Win32Interop.HostMonitorInfo?>? OnFullDesktopMonitorChanged { get; set; }
+    /// <summary>Which monitor a desktop window shows. Null means the primary one for the main window, and closed for an extra one.</summary>
+    public Action<uint, Win32Interop.HostMonitorInfo?>? OnDesktopMonitorChanged { get; set; }
     public Action? OnDisplaysTopologyChanged { get; set; }
 
     public MultiWindowCaptureManager()
@@ -106,6 +109,11 @@ public sealed class MultiWindowCaptureManager : IDisposable
                 {
                     var monitors = Win32Interop.EnumeratePhysicalMonitors(FullDesktopWindowId, MaxFullDesktopDisplays);
                     OnDisplaysTopologyChanged?.Invoke();
+                    if (_extraDesktops.Count > 0)
+                    {
+                        ReconcileDesktops(monitors);
+                        return;
+                    }
                     if (!_isSharingFullDesktop) return;
 
                     var matched = !string.IsNullOrEmpty(_selectedMonitorDeviceName)
@@ -124,7 +132,7 @@ public sealed class MultiWindowCaptureManager : IDisposable
                     {
                         _selectedDisplaySelector = matched.SelectorWindowId;
                         _selectedDisplayTitle = monitors.Count > 1 ? matched.DisplayTitle : "";
-                        OnFullDesktopMonitorChanged?.Invoke(matched);
+                        OnDesktopMonitorChanged?.Invoke(FullDesktopWindowId, matched);
                         PublishTopology(_lastTrackedWindows, force: true);
                     }
                 }
@@ -182,6 +190,7 @@ public sealed class MultiWindowCaptureManager : IDisposable
             AudioStreamer.SetNetworkTier(value);
             foreach (var eng in _engines.Values)
                 eng.NetworkTier = value;
+            if (_extraDesktops.Count > 0) EvaluateDesktopActivity();
         }
     }
 
@@ -261,7 +270,9 @@ public sealed class MultiWindowCaptureManager : IDisposable
         foreach (var id in _boostUntil.Keys.Where(id => !_engines.ContainsKey(id)).ToArray()) _boostUntil.Remove(id);
         foreach (var (id, engine) in _engines)
         {
-            if (!enabled || engine.IsFloatingPopover || _focusedId == id)
+            // Side by side displays stay smooth on LAN. Only slow links need to favour the focused one.
+            bool smoothDesktop = _networkTier == StreamNetworkTier.Lan && DesktopWindows.IsDesktop(id) && !_occluded.Contains(id);
+            if (!enabled || engine.IsFloatingPopover || _focusedId == id || smoothDesktop)
             {
                 _pending.Remove(id);
                 _boostUntil.Remove(id);
@@ -357,7 +368,8 @@ public sealed class MultiWindowCaptureManager : IDisposable
         Interlocked.Increment(ref _mobileSessionOrderSeq);
         if (appId == FullDesktopBundleId)
         {
-            StartFullDesktopSharing(windowId);
+            if (DesktopWindows.ExtraIndex(windowId) != null) StartExtraDesktop(windowId);
+            else StartFullDesktopSharing(windowId);
             return;
         }
 
@@ -484,26 +496,20 @@ public sealed class MultiWindowCaptureManager : IDisposable
         var resolved = onSecureDesktop ? (Monitor: (Win32Interop.HostMonitorInfo?)null, TotalMonitors: 1) : ResolveTargetMonitor(displaySelector);
         var targetMonitor = resolved.Monitor;
 
-        var eng = new ScreenCaptureEngine
+        // Windows allows one duplication per output, so the main window takes over a display shown elsewhere.
+        if (targetMonitor != null)
         {
-            DynamicResolutionEnabled = _dynamicResolutionEnabled,
-            NetworkTier = _networkTier,
-            LinkRttMs = _linkRttMs,
-            ClientQuality = _clientQuality,
-            RelayBudget = _relayBudget,
-            OnEncodedFrame = (codec, flags, wid, pts, rw, rh, data) =>
-                OnEncodedFrame?.Invoke(codec, flags, wid, pts, rw, rh, data),
-            OnSecureDesktopBlocked = () =>
-            {
-                OnSecureDesktopBlocked?.Invoke();
-                OnStatus?.Invoke(L10n.T("host.secure_desktop_blocked"));
-            }
-        };
+            foreach (uint id in _extraDesktops.Where(kv => SameDevice(kv.Value, targetMonitor)).Select(kv => kv.Key).ToList())
+                StopExtraDesktop(id);
+        }
+
+        var eng = MakeDesktopEngine();
         _fullDesktopLogicalSize = eng.StartDesktopCapture(FullDesktopWindowId, _targetFps, targetMonitor);
+        _mainMonitor = targetMonitor;
         _selectedMonitorDeviceName = targetMonitor?.DeviceName ?? "";
         _selectedDisplaySelector = targetMonitor?.SelectorWindowId ?? FullDesktopWindowId;
         _selectedDisplayTitle = (targetMonitor != null && resolved.TotalMonitors > 1) ? targetMonitor.DisplayTitle : "";
-        OnFullDesktopMonitorChanged?.Invoke(targetMonitor);
+        OnDesktopMonitorChanged?.Invoke(FullDesktopWindowId, targetMonitor);
 
         _isSharingFullDesktop = true;
         _engines[FullDesktopWindowId] = eng;
@@ -518,8 +524,124 @@ public sealed class MultiWindowCaptureManager : IDisposable
         OnStatus?.Invoke(L10n.F("host.cap_start_desktop", _fullDesktopLogicalSize.W, _fullDesktopLogicalSize.H));
     }
 
+    private ScreenCaptureEngine MakeDesktopEngine() => new()
+    {
+        DynamicResolutionEnabled = _dynamicResolutionEnabled,
+        NetworkTier = _networkTier,
+        LinkRttMs = _linkRttMs,
+        ClientQuality = _clientQuality,
+        RelayBudget = _relayBudget,
+        OnEncodedFrame = (codec, flags, wid, pts, rw, rh, data) =>
+            OnEncodedFrame?.Invoke(codec, flags, wid, pts, rw, rh, data),
+        OnSecureDesktopBlocked = () =>
+        {
+            OnSecureDesktopBlocked?.Invoke();
+            OnStatus?.Invoke(L10n.T("host.secure_desktop_blocked"));
+        }
+    };
+
+    private static bool SameDevice(Win32Interop.HostMonitorInfo a, Win32Interop.HostMonitorInfo b) =>
+        string.Equals(a.DeviceName, b.DeviceName, StringComparison.OrdinalIgnoreCase);
+
+    private static bool SameCapture(Win32Interop.HostMonitorInfo a, Win32Interop.HostMonitorInfo b) =>
+        SameDevice(a, b) && a.Left == b.Left && a.Top == b.Top && a.Width == b.Width && a.Height == b.Height &&
+        a.DpiScale == b.DpiScale;
+
+    /// <summary>Streams one more display next to the main desktop window, in a window of its own.</summary>
+    private void StartExtraDesktop(uint windowId)
+    {
+        if (_engines.TryGetValue(windowId, out var running))
+        {
+            running.RequestKeyframe();
+            PublishTopology(_lastTrackedWindows, force: true);
+            return;
+        }
+        var monitors = Win32Interop.EnumeratePhysicalMonitors(FullDesktopWindowId, MaxFullDesktopDisplays);
+        // While locked the main window is pinned to the primary monitor and extra ones wait, so nothing collides yet.
+        bool locked = Win32Interop.GetInputDesktopState(out _) > 0;
+        int? mainIndex = _isSharingFullDesktop && !locked
+            ? monitors.FindIndex(m => _mainMonitor == null ? m.IsPrimary : SameDevice(m, _mainMonitor))
+            : null;
+        if (!DesktopWindows.KeepsExtra(windowId, monitors.Count, mainIndex))
+        {
+            OpenUULogger.Shared.Warn("CAPTURE", $"extra desktop 0x{windowId:X} not started: monitors={monitors.Count} main={mainIndex}");
+            // Tells the viewer that the window it just opened has nothing to show.
+            PublishTopology(_lastTrackedWindows, force: true);
+            return;
+        }
+        LaunchExtraDesktop(windowId, monitors[DesktopWindows.ExtraIndex(windowId)!.Value]);
+        EvaluateDesktopActivity();
+        if (_mobileActiveWindowId.HasValue) ApplyMobileWindowPauseState();
+        PublishTopology(_lastTrackedWindows, force: true);
+    }
+
+    private void LaunchExtraDesktop(uint windowId, Win32Interop.HostMonitorInfo monitor)
+    {
+        var eng = MakeDesktopEngine();
+        var size = eng.StartDesktopCapture(windowId, _targetFps, monitor);
+        _extraDesktops[windowId] = monitor;
+        _engines[windowId] = eng;
+        OnDesktopMonitorChanged?.Invoke(windowId, monitor);
+        OpenUULogger.Shared.Info("CAPTURE", $"started extra desktop 0x{windowId:X} monitor='{monitor.DeviceName}' res={size.ScreenW}x{size.ScreenH}");
+        OnStatus?.Invoke(L10n.F("host.cap_start_desktop", size.ScreenW, size.ScreenH));
+    }
+
+    private void StopExtraDesktop(uint windowId)
+    {
+        _extraDesktops.Remove(windowId);
+        OnDesktopMonitorChanged?.Invoke(windowId, null);
+        if (_engines.Remove(windowId, out var eng))
+            eng.Dispose();
+    }
+
+    /// <summary>
+    /// With several displays on screen every desktop window keeps its display index. A window whose display
+    /// is gone is closed, and one whose index now points at another display is restarted on it.
+    /// </summary>
+    private void ReconcileDesktops(List<Win32Interop.HostMonitorInfo> monitors)
+    {
+        Win32Interop.HostMonitorInfo? main = null;
+        if (_isSharingFullDesktop)
+            main = monitors.FirstOrDefault(m => m.SelectorWindowId == _selectedDisplaySelector) ?? monitors.FirstOrDefault();
+
+        // Free every output first: two windows may be trading places.
+        var restart = new List<uint>();
+        foreach (var (id, current) in _extraDesktops.ToList())
+        {
+            if (!DesktopWindows.KeepsExtra(id, monitors.Count, main?.Index))
+            {
+                OpenUULogger.Shared.Info("CAPTURE", $"display '{current.DeviceName}' is gone, closing its desktop window");
+                StopExtraDesktop(id);
+                continue;
+            }
+            var next = monitors[DesktopWindows.ExtraIndex(id)!.Value];
+            if (SameCapture(current, next)) continue;
+            if (_engines.Remove(id, out var old))
+                old.Dispose();
+            _extraDesktops[id] = next;
+            restart.Add(id);
+        }
+        if (main != null && (_mainMonitor == null || !SameCapture(_mainMonitor, main)))
+            StartFullDesktopSharing(main.SelectorWindowId);
+        foreach (uint id in restart)
+            LaunchExtraDesktop(id, _extraDesktops[id]);
+
+        EvaluateDesktopActivity();
+        if (_mobileActiveWindowId.HasValue) ApplyMobileWindowPauseState();
+        PublishTopology(_lastTrackedWindows, force: true);
+    }
+
     public void StopWindow(uint windowId)
     {
+        if (DesktopWindows.ExtraIndex(windowId) != null)
+        {
+            StopExtraDesktop(windowId);
+            EvaluateDesktopActivity();
+            PublishTopology(_lastTrackedWindows, force: true);
+            OnStatus?.Invoke(L10n.T("host.cap_stop_desktop"));
+            return;
+        }
+
         if (windowId == FullDesktopWindowId)
         {
             _isSharingFullDesktop = false;
@@ -658,6 +780,9 @@ public sealed class MultiWindowCaptureManager : IDisposable
         _primaryWindowByApp.Clear();
         _suppressedWindows.Clear();
         _isSharingFullDesktop = false;
+        foreach (uint id in _extraDesktops.Keys)
+            OnDesktopMonitorChanged?.Invoke(id, null);
+        _extraDesktops.Clear();
         _lastTopology.Clear();
     }
 
@@ -782,7 +907,7 @@ public sealed class MultiWindowCaptureManager : IDisposable
         }
 
         var currentIds = appWindows.Select(w => w.WindowId).ToHashSet();
-        var trackedIds = _engines.Keys.Where(id => id != FullDesktopWindowId).ToList();
+        var trackedIds = _engines.Keys.Where(id => !DesktopWindows.IsDesktop(id)).ToList();
 
         foreach (var closedId in trackedIds.Where(id => !currentIds.Contains(id)))
         {
@@ -925,6 +1050,18 @@ public sealed class MultiWindowCaptureManager : IDisposable
             });
         }
 
+        foreach (var (id, monitor) in _extraDesktops)
+        {
+            items.Add(new WindowTopologyItem
+            {
+                WindowId = id,
+                Kind = 0,
+                Width = (int)(monitor.Width / monitor.DpiScale),
+                Height = (int)(monitor.Height / monitor.DpiScale),
+                Title = $"{L10n.F("host.cap_desktop_title", Environment.MachineName)} · {monitor.DisplayTitle}"
+            });
+        }
+
         items.Sort((a, b) => a.WindowId.CompareTo(b.WindowId));
 
         if (force || !items.SequenceEqual(_lastTopology))
@@ -932,7 +1069,7 @@ public sealed class MultiWindowCaptureManager : IDisposable
             _lastTopology = items;
             OnTopologyChanged?.Invoke(items);
         }
-        AudioStreamer.UpdateScope(_isSharingFullDesktop, _sharedAppIds);
+        AudioStreamer.UpdateScope(_isSharingFullDesktop || _extraDesktops.Count > 0, _sharedAppIds);
     }
 
     private static ShareableWindowItem? PickPreferredPrimaryWindow(IReadOnlyList<ShareableWindowItem> candidates)

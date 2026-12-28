@@ -1311,6 +1311,12 @@ napi_value NapiRequestAppList(napi_env env, napi_callback_info info) {
     return MakeInt32(env, openuu_request_app_list_ex(g_rt, include_installed));
 }
 
+napi_value NapiWatchAppList(napi_env env, napi_callback_info /*info*/) {
+    std::lock_guard<std::mutex> lock(g_rt_mu);
+    if (!g_rt) return MakeInt32(env, -1);
+    return MakeInt32(env, openuu_watch_app_list(g_rt));
+}
+
 napi_value NapiStartRemoteSession(napi_env env, napi_callback_info info) {
     size_t argc = 2;
     napi_value argv[2] = {};
@@ -1652,6 +1658,7 @@ napi_value InitModule(napi_env env, napi_value exports) {
         {"cancelDiagnosis", nullptr, NapiCancelDiagnosis, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"checkUpdate", nullptr, NapiCheckUpdate, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"requestAppList", nullptr, NapiRequestAppList, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"watchAppList", nullptr, NapiWatchAppList, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"startRemoteSession", nullptr, NapiStartRemoteSession, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"stopRemoteSession", nullptr, NapiStopRemoteSession, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"sendAppAction", nullptr, NapiSendAppAction, nullptr, nullptr, nullptr, napi_default, nullptr},

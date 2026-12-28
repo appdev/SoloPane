@@ -94,6 +94,9 @@ public partial class ProxyWindow : Window
     private HostScreenPowerSnapshot _hostScreenPower = new();
     private HostLockStateSnapshot _hostLockState = new();
     public Action? OnRequestHostUnlock { get; set; }
+    public Action? OnRequestOpenFullDesktop { get; set; }
+    private bool _failureDismissed;
+    private bool IsFullDesktop => _currentWindowId != 0 && MultiWindowCaptureManager.IsFullDesktopDisplaySelector(_currentWindowId);
     private string? _lastBadgeText;
     private long _lastResizeSentMs;
     private long _lastUserResizeMs;
@@ -428,6 +431,7 @@ public partial class ProxyWindow : Window
 
     public void RefreshLocalizedUi()
     {
+        UpdateHostLockOverlay();
         bool isDesktop = _currentWindowId == MultiWindowCaptureManager.FullDesktopWindowId;
         CloseStreamBtn.Content = isDesktop ? L10n.T("proxy.exit_desktop") : L10n.T("proxy.close_stream");
         MuteAudioBtn.ToolTip = _isAudioMuted ? L10n.T("proxy.audio_muted_tip") : L10n.T("proxy.audio_on_tip");
@@ -472,7 +476,9 @@ public partial class ProxyWindow : Window
 
     public void ConfigureFloatingPopover(bool isFloating, bool isOverlayPreview)
     {
+        bool changed = IsFloatingPopover != isFloating;
         IsFloatingPopover = isFloating;
+        if (changed) UpdateHostLockOverlay();
         IsOverlayPreview = isOverlayPreview;
 
         if (isFloating)
@@ -567,6 +573,7 @@ public partial class ProxyWindow : Window
             ReleaseAllTrackedKeys();
             RemoveVisibility();
             _currentWindowId = windowId;
+            UpdateHostLockOverlay();
             if (IsVisible) ReportVisibility();
         }
         bool isDesktop = windowId == MultiWindowCaptureManager.FullDesktopWindowId;
@@ -2224,13 +2231,35 @@ public partial class ProxyWindow : Window
 
     public void SetHostLockState(HostLockStateSnapshot state)
     {
+        if (state.Phase != HostLockPhase.Failed) _failureDismissed = false;
         _hostLockState = state;
         UpdateHostLockOverlay();
     }
 
     private void UpdateHostLockOverlay()
     {
-        switch (_hostLockState.Phase)
+        HostLockOverlay.Visibility = Visibility.Collapsed;
+        DesktopLockNotice.Visibility = Visibility.Collapsed;
+        if (IsFloatingPopover || _currentWindowId == 0) return;
+
+        var phase = _hostLockState.Phase;
+        if (IsFullDesktop)
+        {
+            if (phase == HostLockPhase.Unlocking)
+            {
+                DesktopLockText.Text = L10n.T("lock.overlay_unlocking");
+                DesktopLockDismiss.Visibility = Visibility.Collapsed;
+            }
+            else if (phase == HostLockPhase.Failed && !_failureDismissed)
+            {
+                DesktopLockText.Text = FormatHostLockHint(phase, _hostLockState.StatusHint) + " · " + L10n.T("lock.manual_hint");
+                DesktopLockDismiss.Visibility = Visibility.Visible;
+            }
+            else return;
+            DesktopLockNotice.Visibility = Visibility.Visible;
+            return;
+        }
+        switch (phase)
         {
             case HostLockPhase.Unlocking:
                 HostLockIcon.Text = "⏳";
@@ -2246,9 +2275,6 @@ public partial class ProxyWindow : Window
                     ? Visibility.Visible
                     : Visibility.Collapsed;
                 HostLockOverlay.Visibility = Visibility.Visible;
-                break;
-            default:
-                HostLockOverlay.Visibility = Visibility.Collapsed;
                 break;
         }
     }
@@ -2272,6 +2298,14 @@ public partial class ProxyWindow : Window
                 : L10n.T("lock.hint_locked_generic"),
         };
     }
+
+    private void DesktopLockDismiss_Click(object sender, RoutedEventArgs e)
+    {
+        _failureDismissed = true;
+        DesktopLockNotice.Visibility = Visibility.Collapsed;
+    }
+
+    private void HostLockManualBtn_Click(object sender, RoutedEventArgs e) => OnRequestOpenFullDesktop?.Invoke();
 
     private void HostLockRetryBtn_Click(object sender, RoutedEventArgs e)
     {

@@ -566,6 +566,17 @@ Java_ren_onekb_openuu_OpenUUNativeBridge_nativeRequestAppListEx(
 }
 
 extern "C" JNIEXPORT jint JNICALL
+Java_ren_onekb_openuu_OpenUUNativeBridge_nativeWatchAppList(
+    JNIEnv * /*env*/,
+    jclass /*clazz*/,
+    jlong handle
+) {
+    auto entry = lookup_entry(static_cast<uint64_t>(handle));
+    if (!entry || !entry->rt) return -1;
+    return openuu_watch_app_list(entry->rt);
+}
+
+extern "C" JNIEXPORT jint JNICALL
 Java_ren_onekb_openuu_OpenUUNativeBridge_nativeSendMobileViewport(
     JNIEnv *env,
     jclass /*clazz*/,

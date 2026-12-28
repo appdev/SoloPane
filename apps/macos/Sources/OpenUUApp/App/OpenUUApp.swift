@@ -53,6 +53,7 @@ final class AppState: ObservableObject {
     let appLibraryCatalog = HostAppLibraryCatalog()
     private var requestedRunningAppsSession: UInt64?
     private var appIconPolicy = HostAppIconPolicy()
+    private var lastSentAppList: (session: UInt64, apps: [RemoteAppSummary])?
     let clipboardSync = ClipboardSyncManager()
     let notificationMonitor = NotificationBadgeMonitor()
     let clientNotificationManager = ClientNotificationManager.shared
@@ -287,6 +288,7 @@ final class AppState: ObservableObject {
     let autoUnlockCoordinator = AutoUnlockCoordinator()
     private var unlockedByOpenUU: Bool = false
     private var pendingStartSessions: [(bundleID: String, windowID: UInt32)] = []
+    private var autoUnlockFailureHint: String?
     private var isRecheckingAccessibilityForUnlock: Bool = false
     private var clientRequestedAudioEnabled: Bool = true
     private var clientRequestedMuteHost: Bool? = nil
@@ -706,8 +708,10 @@ final class AppState: ObservableObject {
             peerAllowed: hostBridge.isHostActivePeerAutoUnlockAllowed(),
             peerTrusted: peerTrusted
         )
-        let phase: UInt32 = phaseOverride ?? (locked ? (autoUnlockCoordinator.isUnlocking ? 3 : 2) : 1)
-        let effectiveHint = hintOverride ?? (phase == 1 || phase == 3 ? "ok" : hint)
+        if !locked || phaseOverride == 1 { autoUnlockFailureHint = nil }
+        let lockedPhase: UInt32 = autoUnlockCoordinator.isUnlocking ? 3 : (autoUnlockFailureHint == nil ? 2 : 4)
+        let phase: UInt32 = locked ? (phaseOverride ?? lockedPhase) : 1
+        let effectiveHint = phase == 1 || phase == 3 ? "ok" : (hintOverride ?? autoUnlockFailureHint ?? hint)
         hostBridge.sendHostLockState(phase: phase, autoUnlockAvailable: avail, statusHint: effectiveHint)
     }
 
@@ -752,28 +756,21 @@ final class AppState: ObservableObject {
         windowID: UInt32,
         session: UInt64
     ) {
-        if !screenLockMonitor.refreshNow() {
-            executeStartSessionNow(bundleID: bundleID, windowID: windowID, session: session)
-            return
-        }
-        let peerTrusted = hostBridge.getHostActivePeerTrusted() == 1
-        let (avail, hint) = autoUnlockCoordinator.evaluateEligibility(
-            enabledOnHost: autoUnlockEnabled,
-            peerAllowed: hostBridge.isHostActivePeerAutoUnlockAllowed(),
-            peerTrusted: peerTrusted
-        )
-        if !avail && hint != "needs_accessibility" {
-            pushHostLockStateToClient(phaseOverride: 2, hintOverride: hint)
-            executeStartSessionNow(bundleID: bundleID, windowID: windowID, session: session)
-            return
-        }
-        // Start streaming immediately so the remote proxy window appears without delay;
-        // the top lock banner will show "Unlocking..." while auto-unlock runs in parallel.
+        let locked = screenLockMonitor.refreshNow()
         executeStartSessionNow(bundleID: bundleID, windowID: windowID, session: session)
-        pendingStartSessions.append((bundleID, windowID))
-        if autoUnlockCoordinator.isUnlocking {
-            return
+        guard locked else { return }
+        // A locked host may not expose the requested app until the user unlocks it.
+        if bundleID == MultiWindowCaptureManager.fullDesktopBundleID {
+            // The main desktop window can switch displays, so only its latest request counts.
+            let isExtra = MultiWindowCaptureManager.extraDesktopIndex(of: windowID) != nil
+            pendingStartSessions.removeAll {
+                $0.bundleID == bundleID && !isExtra && MultiWindowCaptureManager.extraDesktopIndex(of: $0.windowID) == nil
+            }
         }
+        if !pendingStartSessions.contains(where: { $0.bundleID == bundleID && $0.windowID == windowID }) {
+            pendingStartSessions.append((bundleID, windowID))
+        }
+        guard autoUnlockFailureHint == nil, !autoUnlockCoordinator.isUnlocking else { return }
         triggerOnHostAutoUnlock(fromStartSession: true, session: session)
     }
 
@@ -782,7 +779,7 @@ final class AppState: ObservableObject {
         session: UInt64,
         allowAccessibilityRecheck: Bool = true
     ) {
-        guard hasActiveHostClient else { return }
+        guard hasActiveHostClient, !fromStartSession || autoUnlockFailureHint == nil else { return }
         let triggerSource = fromStartSession ? "start_session" : "host_unlock_req"
         let lockedNow = screenLockMonitor.refreshNow()
         let peerTrusted = hostBridge.getHostActivePeerTrusted() == 1
@@ -811,7 +808,6 @@ final class AppState: ObservableObject {
                 let granted = await self.autoUnlockCoordinator.pollHelperAccessibility()
                 self.isRecheckingAccessibilityForUnlock = false
                 guard self.hostCaptureGeneration.current == session, self.hasActiveHostClient else {
-                    self.pendingStartSessions.removeAll()
                     return
                 }
                 OpenUULogger.shared.info("UNLOCK", "recheck_accessibility source=\(triggerSource) granted=\(granted)")
@@ -823,9 +819,6 @@ final class AppState: ObservableObject {
                     )
                 } else {
                     self.pushHostLockStateToClient(phaseOverride: 2, hintOverride: "needs_accessibility")
-                    if fromStartSession {
-                        self.pendingStartSessions.removeAll()
-                    }
                 }
             }
             return
@@ -833,18 +826,12 @@ final class AppState: ObservableObject {
         if !avail {
             OpenUULogger.shared.info("UNLOCK", "ineligible source=\(triggerSource) hint=\(hint)")
             pushHostLockStateToClient(phaseOverride: 2, hintOverride: hint)
-            if fromStartSession {
-                flushPendingStartSessions(session: session)
-            }
             return
         }
         let (reserved, reserveHint) = autoUnlockCoordinator.tryBeginUnlock()
         if !reserved {
             OpenUULogger.shared.info("UNLOCK", "not_reserved source=\(triggerSource) hint=\(reserveHint)")
             pushHostLockStateToClient(phaseOverride: 2, hintOverride: reserveHint)
-            if fromStartSession {
-                flushPendingStartSessions(session: session)
-            }
             return
         }
         pushHostLockStateToClient(phaseOverride: 3, hintOverride: "ok")
@@ -857,7 +844,6 @@ final class AppState: ObservableObject {
                 "helper_returned code=\(outcome.helperExitCode) elapsed_ms=\(outcome.elapsedMs)"
             )
             guard self.hostCaptureGeneration.current == session, self.hasActiveHostClient else {
-                self.pendingStartSessions.removeAll()
                 let willRelock = outcome.succeeded && !self.hasActiveHostClient
                     && (self.lockScreenOnDisconnect || (outcome.unlockedByOpenUU && self.relockAfterAutoUnlock))
                 OpenUULogger.shared.info(
@@ -894,13 +880,15 @@ final class AppState: ObservableObject {
                     guard let self, self.hostCaptureGeneration.current == session, self.hasActiveHostClient else { return }
                     self.pushHostLockStateToClient()
                 }
-            } else {
-                self.pendingStartSessions.removeAll()
+            } else if self.screenLockMonitor.refreshNow() {
+                self.autoUnlockFailureHint = outcome.statusHint
                 self.pushHostLockStateToClient(phaseOverride: 4, hintOverride: outcome.statusHint)
                 OpenUULogger.shared.info(
                     "UNLOCK",
                     "final ok=false hint=\(outcome.statusHint) unlocked_by_openuu=false pushed=true"
                 )
+            } else {
+                self.flushPendingStartSessions(session: session)
             }
         }
     }
@@ -923,6 +911,7 @@ final class AppState: ObservableObject {
                         // Keep the user's apps and viewport grace, but wait for fresh stream requests.
                         self.captureManager = MultiWindowCaptureManager(replacing: self.captureManager)
                         self.configureCaptureManager(session: session)
+                        self.appLibraryCatalog.stopWatching()
                         self.activeStreamCount = 0
                         self.hasActiveHostClient = true
                         self.isHostSessionPhysicalLan = false
@@ -948,8 +937,20 @@ final class AppState: ObservableObject {
                             guard let self else { return }
                             if isLocked {
                                 self.unlockedByOpenUU = false
+                            } else {
+                                self.autoUnlockFailureHint = nil
                             }
+                            guard self.hasActiveHostClient, generation.current == session else { return }
                             self.pushHostLockStateToClient()
+                            if !isLocked && !self.screenLockMonitor.isScreenLocked {
+                                // The auto-unlock completion must arm privacy before replaying requests.
+                                if !self.autoUnlockCoordinator.isUnlocking {
+                                    self.flushPendingStartSessions(session: session)
+                                }
+                                Task { @MainActor in
+                                    await self.pushHostAppListToClient(session: session)
+                                }
+                            }
                         }
                         self.autoUnlockCoordinator.onHelperStateUpdated = { [weak self] in
                             self?.pushHostLockStateToClient()
@@ -978,6 +979,7 @@ final class AppState: ObservableObject {
                         )
                         self.hasActiveHostClient = false
                         self.unlockedByOpenUU = false
+                        self.autoUnlockFailureHint = nil
                         self.pendingStartSessions.removeAll()
                         self.isHostSessionPhysicalLan = false
                         self.isVirtualDisplayFallbackForWan = false
@@ -1070,11 +1072,17 @@ final class AppState: ObservableObject {
                 }
             case "list_apps_req":
                 let includeInstalled = evt.include_installed ?? false
+                let watch = evt.watch ?? false
                 DispatchQueue.main.async {
                     Task { @MainActor in
                         guard generation.current == session else { return }
                         if !includeInstalled { self.requestedRunningAppsSession = session }
                         self.pushHostScreenPowerStateToClient(hint: "ok")
+                        if watch {
+                            self.appLibraryCatalog.startWatching { [weak self] in
+                                await self?.pushHostAppListChanges(session: session) ?? true
+                            }
+                        }
                         await self.pushHostAppListToClient(session: session, includeInstalled: includeInstalled)
                     }
                 }
@@ -1175,6 +1183,11 @@ final class AppState: ObservableObject {
                 if let winID = evt.window_id {
                     Task { @MainActor in
                         guard generation.current == session else { return }
+                        self.pendingStartSessions.removeAll {
+                            $0.windowID == winID || (winID == MultiWindowCaptureManager.fullDesktopWindowID &&
+                                $0.bundleID == MultiWindowCaptureManager.fullDesktopBundleID &&
+                                MultiWindowCaptureManager.extraDesktopIndex(of: $0.windowID) == nil)
+                        }
                         await self.captureManager.stopWindow(windowID: winID)
                     }
                 }
@@ -1348,9 +1361,9 @@ final class AppState: ObservableObject {
             guard generation.current == session else { return }
             self?.inputInjector.setContentInset(for: winID, inset: inset)
         }
-        captureManager.onFullDesktopDisplayChanged = { [weak self] displayID in
+        captureManager.onDesktopDisplayChanged = { [weak self] windowID, displayID in
             guard generation.current == session else { return }
-            self?.inputInjector.setFullDesktopDisplayID(displayID)
+            self?.inputInjector.setDesktopDisplayID(displayID, for: windowID)
         }
         captureManager.onDisplaysTopologyChanged = { [weak self] in
             guard let self, generation.current == session else { return }
@@ -2329,6 +2342,8 @@ final class AppState: ObservableObject {
     func stopHostService() async {
         hostCaptureGeneration.advance()
         hasActiveHostClient = false
+        autoUnlockFailureHint = nil
+        pendingStartSessions.removeAll()
         isHostSessionPhysicalLan = false
         isVirtualDisplayFallbackForWan = false
         await mobileViewportCoordinator.restoreAll(destroyMobileVirtualDisplay: true)
@@ -2357,6 +2372,8 @@ final class AppState: ObservableObject {
     }
 
     private func stopAllHostStreams() {
+        appLibraryCatalog.stopWatching()
+        lastSentAppList = nil
         PrivacyScreenManager.shared.disable(reason: "stop_all_host_streams")
         captureManager.retire()
         activeStreamCount = 0
@@ -3101,9 +3118,41 @@ final class AppState: ObservableObject {
             OpenUULogger.shared.info("HOST", "app_list compact=true count=\(apps.count) icon_b64_bytes=\(iconBytes) json_bytes=\(jsonBytes)")
         }
         hostBridge.sendAppList(apps)
+        if !includeInstalled { lastSentAppList = (session, apps) }
         appIconPolicy.sent(session: session, compact: compact)
         // The first link report can also arrive while buildAppList awaits window enumeration.
         if compact { upgradeCompactAppIconsIfNeeded(session: session) }
+    }
+
+    /// Sends the list again only when an app or window really came or went. The client already has
+    /// the icons of everything it was told about, so just the new apps carry one.
+    private func pushHostAppListChanges(session: UInt64) async -> Bool {
+        guard hostCaptureGeneration.current == session else {
+            return true
+        }
+        // The first full list is still being put together.
+        guard let previous = lastSentAppList, previous.session == session else { return false }
+        let known = Set(previous.apps.map(\.bundle_id))
+        let running = NSWorkspace.shared.runningApplications
+        let newcomer = running.last { $0.activationPolicy == .regular && !known.contains($0.bundleIdentifier ?? "") }?.bundleIdentifier
+        var apps = await appLibraryCatalog.buildAppList(
+            includeInstalled: false,
+            compactIcons: appIconPolicy.useCompactIcons(on: hostLink?.tier),
+            priorityIcon: newcomer,
+            zoomCoordinator: mobileViewportCoordinator,
+            virtualDisplayID: virtualDisplayManager.displayID
+        )
+        guard hostCaptureGeneration.current == session,
+              RemoteAppSummary.membership(of: apps) != RemoteAppSummary.membership(of: previous.apps) else { return true }
+        for index in apps.indices where known.contains(apps[index].bundle_id) {
+            apps[index].icon_png_b64 = nil
+        }
+        notificationMonitor.updateWatchedApps(
+            apps.filter { $0.bundle_id != MultiWindowCaptureManager.fullDesktopBundleID }.map { ($0.bundle_id, $0.name) }
+        )
+        lastSentAppList = (session, apps)
+        hostBridge.sendAppList(apps)
+        return true
     }
 
     func copyDiagnosticLogs() {

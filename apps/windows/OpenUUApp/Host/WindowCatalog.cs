@@ -399,7 +399,8 @@ public static partial class WindowCatalog
 
     public static List<RemoteAppSummary> BuildHostAppSummaries(
         bool includeInstalled = false,
-        MobileViewportCoordinator? zoomCoord = null
+        MobileViewportCoordinator? zoomCoord = null,
+        bool describeSingleDisplay = false
     )
     {
         var normalWins = FetchNormalWindows();
@@ -522,7 +523,7 @@ public static partial class WindowCatalog
             MultiWindowCaptureManager.FullDesktopWindowId,
             MultiWindowCaptureManager.MaxFullDesktopDisplays
         );
-        var desktopWindows = monitors.Count >= 2
+        var desktopWindows = monitors.Count >= 2 || describeSingleDisplay
             ? monitors.Select(m => new RemoteAppWindowBrief
             {
                 WindowId = m.SelectorWindowId,
@@ -542,7 +543,8 @@ public static partial class WindowCatalog
             IconPngB64 = deskIcon,
             Windows = desktopWindows,
             CannotQuit = true,
-            EnglishName = "Full Desktop"
+            EnglishName = "Full Desktop",
+            MultiDisplay = true
         });
 
         return apps;

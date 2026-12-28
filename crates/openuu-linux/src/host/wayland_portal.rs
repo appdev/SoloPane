@@ -17,8 +17,10 @@ use ashpd::desktop::screencast::{CursorMode, Screencast, SourceType};
 use ashpd::desktop::PersistMode;
 use async_channel::{Receiver, Sender};
 
+use crate::host::displays::HostDisplay;
+use crate::i18n::tr;
 use crate::keycode::{cg_keycode_to_evdev, normalize_host_modifiers_for_linux};
-use crate::models::app_config_dir;
+use crate::models::{app_config_dir, MAX_FULL_DESKTOP_DISPLAYS};
 
 // Linux input-event-codes.h mouse button constants
 const BTN_LEFT: i32 = 0x110;
@@ -33,12 +35,14 @@ const KEY_LEFTMETA: i32 = 125;
 #[derive(Debug, Clone)]
 pub enum PortalInputCmd {
     Mouse {
+        node_id: u32,
         abs_x: f64,
         abs_y: f64,
         event_type: i32, // 0=Move, 1=Down, 2=Up, 3=Drag
         button: u32,     // 0=Left, 1=Right, 2=Middle
     },
     Scroll {
+        node_id: u32,
         abs_x: f64,
         abs_y: f64,
         delta_x: f64,
@@ -57,10 +61,30 @@ pub enum PortalInputCmd {
 
 #[derive(Debug, Clone)]
 pub struct PortalStreamGrant {
-    pub pipewire_node_id: u32,
     pub pipewire_raw_fd: RawFd,
-    pub logical_width: u32,
-    pub logical_height: u32,
+    /// Displays picked in the system dialog, left to right. Never empty.
+    pub streams: Vec<PortalStream>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PortalStream {
+    pub node_id: u32,
+    pub display: HostDisplay,
+}
+
+impl PortalStreamGrant {
+    pub fn displays(&self) -> Vec<HostDisplay> {
+        self.streams.iter().map(|s| s.display.clone()).collect()
+    }
+
+    /// Finds the stream under a point of the whole desktop, and where the point is inside it.
+    /// Portals may leave stream positions out, so a single stream takes the point as it is.
+    pub fn locate(&self, x: f64, y: f64) -> (u32, f64, f64) {
+        match self.streams.iter().find(|s| s.display.contains(x, y)) {
+            Some(s) => (s.node_id, x - f64::from(s.display.x), y - f64::from(s.display.y)),
+            None => (self.streams[0].node_id, x, y),
+        }
+    }
 }
 
 pub struct WaylandPortalHandle {
@@ -225,7 +249,7 @@ async fn portal_session_task(
             &session,
             CursorMode::Embedded,
             SourceType::Monitor | SourceType::Virtual,
-            false,
+            true, // lets the user pick several displays in the system dialog
             sc_token,
             sc_persist,
         )
@@ -248,15 +272,28 @@ async fn portal_session_task(
         let streams = started
             .streams()
             .ok_or_else(|| "Portal returned no PipeWire streams".to_string())?;
-        let primary = streams
-            .first()
-            .ok_or_else(|| "Portal streams list is empty".to_string())?;
-
-        let node_id = primary.pipe_wire_node_id();
-        let (lw, lh) = primary
-            .size()
-            .map(|(w, h)| (w.max(320) as u32, h.max(240) as u32))
-            .unwrap_or((1920, 1080));
+        let mut streams: Vec<PortalStream> = streams
+            .iter()
+            .take(MAX_FULL_DESKTOP_DISPLAYS as usize)
+            .map(|stream| {
+                let (x, y) = stream.position().unwrap_or((0, 0));
+                let (width, height) = stream
+                    .size()
+                    .map(|(w, h)| (w.max(320) as u32, h.max(240) as u32))
+                    .unwrap_or((1920, 1080));
+                PortalStream {
+                    node_id: stream.pipe_wire_node_id(),
+                    display: HostDisplay { name: String::new(), x, y, width, height },
+                }
+            })
+            .collect();
+        if streams.is_empty() {
+            return Err("Portal streams list is empty".to_string());
+        }
+        streams.sort_by_key(|s| (s.display.x, s.display.y));
+        for (index, stream) in streams.iter_mut().enumerate() {
+            stream.display.name = format!("{} {}", tr("屏幕", "Display"), index + 1);
+        }
 
         let pw_fd = sc
             .open_pipe_wire_remote(&session)
@@ -271,16 +308,14 @@ async fn portal_session_task(
         let owned_for_caller = unsafe { OwnedFd::from_raw_fd_checked(dup_raw) }?;
 
         let grant = PortalStreamGrant {
-            pipewire_node_id: node_id,
             pipewire_raw_fd: owned_for_caller.as_raw_fd(),
-            logical_width: lw,
-            logical_height: lh,
+            streams,
         };
-        Ok::<_, String>((rd, session, node_id, grant, owned_for_caller))
+        Ok::<_, String>((rd, session, grant, owned_for_caller))
     }
     .await;
 
-    let (rd, session, stream_node_id, grant, owned_fd) = match setup {
+    let (rd, session, grant, owned_fd) = match setup {
         Ok(tuple) => tuple,
         Err(err) => {
             let _ = grant_tx.send(Err(err)).await;
@@ -294,13 +329,14 @@ async fn portal_session_task(
         match cmd {
             PortalInputCmd::Shutdown => break,
             PortalInputCmd::Mouse {
+                node_id,
                 abs_x,
                 abs_y,
                 event_type,
                 button,
             } => {
                 let _ = rd
-                    .notify_pointer_motion_absolute(&session, stream_node_id, abs_x, abs_y)
+                    .notify_pointer_motion_absolute(&session, node_id, abs_x, abs_y)
                     .await;
                 let ev_btn = match button {
                     1 => BTN_RIGHT,
@@ -318,13 +354,14 @@ async fn portal_session_task(
                 }
             }
             PortalInputCmd::Scroll {
+                node_id,
                 abs_x,
                 abs_y,
                 delta_x,
                 delta_y,
             } => {
                 let _ = rd
-                    .notify_pointer_motion_absolute(&session, stream_node_id, abs_x, abs_y)
+                    .notify_pointer_motion_absolute(&session, node_id, abs_x, abs_y)
                     .await;
                 // Portal axis expects pointer-space delta (invert wire sign back to GDK/Wayland scroll vector)
                 let _ = rd
@@ -449,6 +486,18 @@ pub fn unicode_to_xkb_keysym(ch: char) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn points_reach_the_display_they_are_on() {
+        let stream = |node_id, x| PortalStream {
+            node_id,
+            display: HostDisplay { x, width: 1920, height: 1080, ..Default::default() },
+        };
+        let grant = PortalStreamGrant { pipewire_raw_fd: -1, streams: vec![stream(7, 0), stream(8, 1920)] };
+        assert_eq!(grant.locate(100.0, 20.0), (7, 100.0, 20.0));
+        assert_eq!(grant.locate(2000.0, 20.0), (8, 80.0, 20.0));
+        assert_eq!(grant.locate(9000.0, 20.0), (7, 9000.0, 20.0));
+    }
 
     #[test]
     fn screencast_on_remote_desktop_session_never_sends_persist_options() {

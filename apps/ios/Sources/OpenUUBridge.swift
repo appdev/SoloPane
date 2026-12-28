@@ -667,6 +667,11 @@ final class OpenUUBridge: @unchecked Sendable {
         _ = openuu_request_app_list_ex(runtime, includeInstalled)
     }
 
+    /// Running apps now, and again whenever they change.
+    func watchAppList() {
+        _ = openuu_watch_app_list(runtime)
+    }
+
     func sendMobileViewport(
         enabled: Bool,
         canvasWidthPt: Float,

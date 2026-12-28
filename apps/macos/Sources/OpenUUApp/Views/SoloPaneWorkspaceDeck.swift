@@ -808,12 +808,6 @@ private struct SoloPaneDeviceHeaderContent: View {
             Spacer(minLength: 8)
 
             if let sess = session, isConnected {
-                Button(L10n.t("session.full_desktop")) {
-                    sess.openFullDesktop()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
-
                 Button(L10n.t("btn.disconnect")) {
                     state.disconnectSession(id: sess.id)
                 }
@@ -847,24 +841,34 @@ private struct SoloPaneDeviceHeaderContent: View {
                 }
                 .buttonStyle(.borderless)
                 .help(L10n.t("devices.menu_diagnose"))
+            }
 
+            if device != nil || isConnected {
                 Menu {
-                    Button(L10n.t("devices.menu_edit")) {
-                        editingDevice = dev
+                    if let sess = session, isConnected {
+                        Button(L10n.t("session.refresh_apps")) {
+                            sess.refreshApps()
+                        }
                     }
-                    Button(L10n.t("editor.favorite_toggle")) {
-                        deviceBook.toggleFavorite(id: dev.id)
-                    }
-                    Button(L10n.t("devices.menu_copy_addr")) {
-                        let pb = NSPasteboard.general
-                        pb.clearContents()
-                        pb.setString(dev.target, forType: .string)
-                        onToast(dev.formattedTarget)
-                    }
-                    Divider()
-                    Button(L10n.t("devices.menu_delete"), role: .destructive) {
-                        state.deleteManagedDevice(dev)
-                        onDeleteFallback()
+                    if let dev = device {
+                        if isConnected { Divider() }
+                        Button(L10n.t("devices.menu_edit")) {
+                            editingDevice = dev
+                        }
+                        Button(L10n.t("editor.favorite_toggle")) {
+                            deviceBook.toggleFavorite(id: dev.id)
+                        }
+                        Button(L10n.t("devices.menu_copy_addr")) {
+                            let pb = NSPasteboard.general
+                            pb.clearContents()
+                            pb.setString(dev.target, forType: .string)
+                            onToast(dev.formattedTarget)
+                        }
+                        Divider()
+                        Button(L10n.t("devices.menu_delete"), role: .destructive) {
+                            state.deleteManagedDevice(dev)
+                            onDeleteFallback()
+                        }
                     }
                 } label: {
                     Image(systemName: "ellipsis")
@@ -891,27 +895,32 @@ private struct SoloPaneDeviceCanvas: View {
     var onToast: (String) -> Void
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                if let sess = session {
-                    SoloPaneSessionLiveBody(
-                        state: state,
-                        device: device,
-                        session: sess,
-                        onToast: onToast
-                    )
-                } else if let dev = device {
-                    SoloPaneDisconnectedDeviceBody(
-                        targetDisplay: dev.formattedTarget,
-                        groupDisplay: L10n.displayGroupTag(dev.groupTag),
-                        notes: dev.notes,
-                        onConnectApps: { state.connectDevice(dev, autoOpenDesktop: false) },
-                        onConnectDesktop: { state.connectDevice(dev, autoOpenDesktop: true) }
-                    )
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    if let sess = session {
+                        SoloPaneSessionLiveBody(
+                            state: state,
+                            device: device,
+                            session: sess,
+                            onToast: onToast
+                        )
+                    } else if let dev = device {
+                        SoloPaneDisconnectedDeviceBody(
+                            targetDisplay: dev.formattedTarget,
+                            groupDisplay: L10n.displayGroupTag(dev.groupTag),
+                            notes: dev.notes,
+                            onConnectApps: { state.connectDevice(dev, autoOpenDesktop: false) },
+                            onConnectDesktop: { state.connectDevice(dev, autoOpenDesktop: true) }
+                        )
+                    }
                 }
+                .padding(24)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(24)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            if let sess = session {
+                SessionSwitchBar(session: sess, clipboardSync: $state.clipboardSyncEnabled)
+            }
         }
     }
 }
@@ -1070,214 +1079,9 @@ private struct SoloPaneSessionLiveBody: View {
             }
 
             if session.phase.isConnected {
-                // Section 1: Open Seamless Windows (Adaptive Grid, Zero FPS Clutter)
-                if !session.openPanes.isEmpty {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text(L10n.f("session.open_windows_count", session.openPanes.count))
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                        }
-
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 185), spacing: 12)], spacing: 12) {
-                            ForEach(session.openPanes) { pane in
-                                openPaneCard(pane)
-                            }
-                        }
-                    }
-                }
-
-                // Section 2: Remote Applications (Adaptive Grid, Click to Pop Out)
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text(L10n.t("client.connect_pick_apps"))
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button {
-                            session.refreshApps()
-                        } label: {
-                            Label(L10n.t("session.refresh_apps"), systemImage: "arrow.clockwise")
-                                .font(.system(size: 11.5))
-                        }
-                        .buttonStyle(.borderless)
-                        .foregroundStyle(.secondary)
-                    }
-
-                    if session.remoteApps.isEmpty {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text(L10n.t("session.syncing_apps"))
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.vertical, 12)
-                    } else {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], spacing: 8) {
-                            ForEach(session.remoteApps) { app in
-                                Button {
-                                    session.openApp(app)
-                                    onToast(app.name)
-                                } label: {
-                                    HStack(spacing: 8) {
-                                        if let icon = session.compositedIcons[app.bundle_id] {
-                                            Image(nsImage: icon)
-                                                .resizable()
-                                                .frame(width: 22, height: 22)
-                                        } else {
-                                            Image(systemName: "app.fill")
-                                                .font(.system(size: 15))
-                                                .foregroundStyle(.secondary)
-                                                .frame(width: 22, height: 22)
-                                        }
-                                        Text(app.name)
-                                            .font(.system(size: 12, weight: .medium))
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(1)
-                                            .truncationMode(.tail)
-                                        Spacer(minLength: 0)
-                                    }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 8)
-                                    .background(Color(nsColor: .controlBackgroundColor).opacity(0.75))
-                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .strokeBorder(Color.primary.opacity(0.07), lineWidth: 1)
-                                    )
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                }
-
-                // Section 3: Quiet Inline Session Controls
-                Divider()
-
-                HStack(spacing: 10) {
-                    sessionTogglePill(
-                        title: session.isAudioMuted ? L10n.t("session.audio_muted") : L10n.t("session.remote_audio"),
-                        icon: session.isAudioMuted ? "speaker.slash" : "speaker.wave.2",
-                        isOn: !session.isAudioMuted
-                    ) {
-                        session.isAudioMuted.toggle()
-                    }
-
-                    sessionTogglePill(
-                        title: L10n.t("session.mute_host_speakers"),
-                        icon: "speaker.slash.circle",
-                        isOn: session.muteHostSpeakers
-                    ) {
-                        session.muteHostSpeakers.toggle()
-                    }
-                    .disabled(session.isAudioMuted)
-                    .opacity(session.isAudioMuted ? 0.5 : 1)
-
-                    sessionTogglePill(
-                        title: L10n.t("settings.clipboard_sync"),
-                        icon: "doc.on.clipboard",
-                        isOn: state.clipboardSyncEnabled
-                    ) {
-                        state.clipboardSyncEnabled.toggle()
-                    }
-
-                    Spacer()
-                }
+                SessionLivePage(session: session, onToast: onToast)
             }
         }
-    }
-
-    private func openPaneCard(_ pane: OpenPaneItem) -> some View {
-        Button {
-            session.focusWindows(subKey: pane.id, fallbackAppName: pane.appName)
-        } label: {
-            VStack(alignment: .leading, spacing: 9) {
-                HStack(spacing: 6) {
-                    if let bid = pane.bundleID, let icon = session.compositedIcons[bid] {
-                        Image(nsImage: icon)
-                            .resizable()
-                            .frame(width: 15, height: 15)
-                    } else {
-                        Circle()
-                            .fill(pane.isFullDesktop ? Color.green : Color.accentColor)
-                            .frame(width: 7, height: 7)
-                    }
-                    Text(pane.appName)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer(minLength: 4)
-                    Button {
-                        session.closeWindows(subKey: pane.id)
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 18, height: 18)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                // Miniature native window wireframe preview
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack(spacing: 3.5) {
-                        Circle().fill(Color.primary.opacity(0.18)).frame(width: 5, height: 5)
-                        Circle().fill(Color.primary.opacity(0.18)).frame(width: 5, height: 5)
-                        Spacer()
-                    }
-                    Spacer(minLength: 8)
-                    Text(pane.title)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 8)
-                .frame(height: 58)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.primary.opacity(0.035))
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
-                )
-            }
-            .padding(11)
-            .background(Color(nsColor: .controlBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-            )
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func sessionTogglePill(title: String, icon: String, isOn: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.system(size: 11))
-                Text(title)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5.5)
-            .background(isOn ? Color.primary.opacity(0.075) : Color.clear)
-            .foregroundStyle(isOn ? Color.primary : Color.secondary)
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(isOn ? 0.16 : 0.08), lineWidth: 1)
-            )
-        }
-        .buttonStyle(.plain)
     }
 }
 

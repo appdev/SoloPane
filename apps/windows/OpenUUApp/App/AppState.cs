@@ -4,6 +4,7 @@ using System.IO;
 using System.Security.Principal;
 using System.Text.Json;
 using System.Windows.Threading;
+using Microsoft.Win32;
 
 namespace OpenUU.App;
 
@@ -1013,9 +1014,15 @@ public sealed class AppState : ObservableBase, IDisposable
         CaptureManager.SetAudioPreferences(effectiveEnabled, effectiveMuteHost);
     }
 
+    private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
+    {
+        if (e.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.SessionUnlock)
+            System.Windows.Application.Current?.Dispatcher.BeginInvoke(PushNonServiceHostLockState);
+    }
+
     private void PushNonServiceHostLockState()
     {
-        if (!_hasActiveHostClient) return;
+        if (IsServiceModeActive || !_hasActiveHostClient) return;
         uint sid = 0;
         try { sid = (uint)Math.Max(0, System.Diagnostics.Process.GetCurrentProcess().SessionId); } catch { }
         bool locked = Win32Interop.IsSessionLocked(sid);
@@ -1036,7 +1043,10 @@ public sealed class AppState : ObservableBase, IDisposable
 
                 if (msg.StartsWith("client connected:", StringComparison.OrdinalIgnoreCase))
                 {
+                    if (!_hasActiveHostClient)
+                        SystemEvents.SessionSwitch += OnSessionSwitch;
                     _hasActiveHostClient = true;
+                    _appListWatcher.Stop();
                     MobileViewport.CancelDisconnectGrace();
                     _clientRequestedAudioEnabled = true;
                     _clientRequestedMuteHost = null;
@@ -1055,7 +1065,9 @@ public sealed class AppState : ObservableBase, IDisposable
                     InputInjector.ReleaseModifiers();
                     InputInjector.SetRemoteMouseModeOverride(null);
                     bool wasConnected = _hasActiveHostClient;
+                    SystemEvents.SessionSwitch -= OnSessionSwitch;
                     _hasActiveHostClient = false;
+                    _appListWatcher.Stop();
                     _clientRequestedAudioEnabled = true;
                     _clientRequestedMuteHost = null;
                     HostLinkBadge = "";
@@ -1131,7 +1143,13 @@ public sealed class AppState : ObservableBase, IDisposable
                 case "list_apps_req":
                 {
                     bool includeInstalled = evt.IncludeInstalled ?? false;
-                    System.Windows.Application.Current?.Dispatcher.BeginInvoke(() => PushHostAppListToClient(includeInstalled));
+                    bool watch = evt.Watch ?? false;
+                    System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
+                    {
+                        // Watch before building the list, so nothing that opens in between is missed.
+                        if (watch) _appListWatcher.Start(known => PushHostAppListToClient(false, known));
+                        PushHostAppListToClient(includeInstalled);
+                    });
                     break;
                 }
                 case "mobile_viewport":
@@ -1308,14 +1326,14 @@ public sealed class AppState : ObservableBase, IDisposable
         {
             System.Windows.Application.Current?.Dispatcher.BeginInvoke(() => StatusLog = L10n.F("host.log_prefix", msg));
         };
-        CaptureManager.OnFullDesktopMonitorChanged = mon => InputInjector.SetFullDesktopMonitor(mon);
+        CaptureManager.OnDesktopMonitorChanged = InputInjector.SetDesktopMonitor;
         CaptureManager.OnDisplaysTopologyChanged = () =>
         {
             _ = Task.Run(() =>
             {
                 try
                 {
-                    var apps = WindowCatalog.BuildHostAppSummaries(false, MobileViewport);
+                    var apps = WindowCatalog.BuildHostAppSummaries(false, MobileViewport, _appListWatcher.IsRunning);
                     HostBridge.SendAppList(apps);
                 }
                 catch
@@ -1890,6 +1908,7 @@ public sealed class AppState : ObservableBase, IDisposable
 
         MobileViewport.RestoreAll();
         InputInjector.ReleaseModifiers();
+        _appListWatcher.Stop();
         CaptureManager.StopAll();
         ActiveStreamCount = 0;
         HostLinkBadge = "";
@@ -2117,6 +2136,7 @@ public sealed class AppState : ObservableBase, IDisposable
                         // Stop any redundant in-process Host so the SYSTEM service exclusively owns Host networking.
                         InputInjector.ReleaseModifiers();
                         CaptureManager.StopAll();
+                        _appListWatcher.Stop();
                         HostBridge.StopHost();
                         SleepPreventer.SetEnabled(false);
                     }
@@ -2505,17 +2525,24 @@ public sealed class AppState : ObservableBase, IDisposable
     }
 
     private readonly SemaphoreSlim _appListPushGate = new(1, 1);
+    private readonly HostAppListWatcher _appListWatcher = new();
 
     private void PushHostAppListToClient() => PushHostAppListToClient(includeInstalled: false);
 
-    private void PushHostAppListToClient(bool includeInstalled)
+    /// <param name="knownApps">Apps whose icons the client already has, so they are not sent again.</param>
+    private void PushHostAppListToClient(bool includeInstalled, IReadOnlySet<string>? knownApps = null)
     {
         _ = Task.Run(async () =>
         {
             await _appListPushGate.WaitAsync().ConfigureAwait(false);
             try
             {
-                var apps = WindowCatalog.BuildHostAppSummaries(includeInstalled, MobileViewport);
+                var apps = WindowCatalog.BuildHostAppSummaries(includeInstalled, MobileViewport, _appListWatcher.IsRunning);
+                if (knownApps != null)
+                {
+                    foreach (var app in apps.Where(a => a.BundleId == MultiWindowCaptureManager.FullDesktopBundleId || knownApps.Contains(a.BundleId)))
+                        app.IconPngB64 = null;
+                }
                 HostBridge.SendAppList(apps);
                 OpenUULogger.Shared.Info("HOST", $"sent app list count={apps.Count} admin={IsRunningAsAdministrator}");
 
@@ -2735,6 +2762,9 @@ public sealed class AppState : ObservableBase, IDisposable
 
     public void Dispose()
     {
+        SystemEvents.SessionSwitch -= OnSessionSwitch;
+        _hasActiveHostClient = false;
+        _appListWatcher.Stop();
         L10n.LanguageChanged -= OnLanguageChanged;
         try { _pinSyncDebounceCts?.Cancel(); } catch { }
         try { _pinSyncDebounceCts?.Dispose(); } catch { }

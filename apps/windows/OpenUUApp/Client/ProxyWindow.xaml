@@ -70,6 +70,24 @@
             </StackPanel>
         </Grid>
 
+        <!-- Only the close button participates in hit testing. -->
+        <Grid x:Name="DesktopLockNotice" Visibility="Collapsed"
+              HorizontalAlignment="Center" VerticalAlignment="Top"
+              MaxWidth="640" Margin="8,44,8,0">
+            <Border Background="#D918181B" CornerRadius="10" IsHitTestVisible="False" />
+            <DockPanel Margin="12,5">
+                <Button x:Name="DesktopLockDismiss" DockPanel.Dock="Right"
+                        Content="✕" ToolTip="{DynamicResource L_btn_close}"
+                        AutomationProperties.Name="{DynamicResource L_btn_close}"
+                        Background="Transparent" Foreground="White" BorderThickness="0"
+                        Focusable="False" Cursor="Hand" Margin="8,0,0,0" Padding="4,1"
+                        Click="DesktopLockDismiss_Click" />
+                <TextBlock x:Name="DesktopLockText" Foreground="White" FontSize="12"
+                           TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="36"
+                           VerticalAlignment="Center" IsHitTestVisible="False" />
+            </DockPanel>
+        </Grid>
+
         <!-- Translucent Top-Edge Hover Titlebar Capsule (sibling outside InteractiveSurface so drag/click never leaks into remote mouse injection) -->
         <Border x:Name="HoverTitlebarPill"
                 VerticalAlignment="Top"
@@ -294,6 +312,12 @@
                                Foreground="#F8FAFC"
                                FontSize="13.5"
                                FontWeight="SemiBold" />
+                    <Button x:Name="HostLockManualBtn"
+                            Content="{DynamicResource L_lock_btn_manual_unlock}"
+                            HorizontalAlignment="Center" Margin="0,12,0,0" Padding="14,6"
+                            FontSize="12" FontWeight="SemiBold" Background="#2563EB"
+                            Foreground="White" BorderThickness="0" Cursor="Hand"
+                            Click="HostLockManualBtn_Click" />
                     <Button x:Name="HostLockRetryBtn"
                             Content="{DynamicResource L_lock_btn_retry}"
                             HorizontalAlignment="Center"
@@ -301,7 +325,7 @@
                             Padding="14,6"
                             FontSize="12"
                             FontWeight="SemiBold"
-                            Background="#2563EB"
+                            Background="#374151"
                             Foreground="White"
                             BorderThickness="0"
                             Cursor="Hand"

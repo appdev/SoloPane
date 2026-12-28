@@ -145,6 +145,8 @@ enum OutgoingControlCmd {
     ListAppsReq {
         #[serde(default)]
         include_installed: bool,
+        #[serde(default)]
+        watch: bool,
     },
     StartSession {
         bundle_id: String,
@@ -314,8 +316,8 @@ fn cmd_json_to_envelope(cmd_json: &str) -> Result<pb::ControlEnvelope, String> {
         serde_json::from_str(cmd_json).map_err(|e| format!("invalid control JSON: {e}"))?;
     let seq = OUTGOING_SEQ.fetch_add(1, Ordering::Relaxed);
     let payload = match cmd {
-        OutgoingControlCmd::ListAppsReq { include_installed } => {
-            pb::control_envelope::Payload::ListAppsReq(pb::ListAppsRequest { include_installed })
+        OutgoingControlCmd::ListAppsReq { include_installed, watch } => {
+            pb::control_envelope::Payload::ListAppsReq(pb::ListAppsRequest { include_installed, watch })
         }
         OutgoingControlCmd::StartSession {
             bundle_id,

@@ -620,7 +620,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
                     Bridge.SendMouseInteractionMode(_singleWindowMouseMode);
                     if (!hevcSupported)
                         OpenUULogger.Shared.Info("VIDEO", $"[{Alias}] HEVC decoder unavailable; requested H.264 stream from host");
-                    Bridge.RequestAppList();
+                    Bridge.WatchAppList();
 
                     var identity = Bridge.GetIdentitySnapshot();
                     OnConnected?.Invoke(this, rawName, identity?.ActivePeerId ?? "", identity?.ActivePeerKey ?? "");
@@ -1033,10 +1033,13 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
                 IconPngB64 = IconCompositor.GenerateDesktopIconBase64()
             };
         OpenApp(desktop);
+        if (_proxyWindows.ContainsKey(MultiWindowCaptureManager.FullDesktopWindowId))
+            FocusWindows($"win-{MultiWindowCaptureManager.FullDesktopWindowId}");
     }
 
     public void CleanupSessionWindows()
     {
+        _hostLockState = new();
         AudioPlayer.Stop();
         ResetAppIcons();
         LinkBadge = "";
@@ -1223,6 +1226,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
         pw.OnTelemetry = snap => EnforceDisplayLongEdge(pw, snap);
         pw.OnRequestHostScreenOff = targetOff => Bridge.SendHostScreenPowerRequest(targetOff);
         pw.OnRequestHostUnlock = () => Bridge.SendHostUnlockRequest();
+        pw.OnRequestOpenFullDesktop = OpenFullDesktop;
         if (_windowToBundleId.TryGetValue(windowId, out var badgeBid) &&
             _latestBadges.TryGetValue(badgeBid, out var badgeText) &&
             !string.IsNullOrEmpty(badgeText))

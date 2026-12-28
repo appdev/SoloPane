@@ -378,7 +378,7 @@ public sealed class MobileViewportCoordinator
 
     public void FitNewlyAdoptedWindowIfNeeded(uint windowId)
     {
-        if (windowId == 0 || windowId == MultiWindowCaptureManager.FullDesktopWindowId) return;
+        if (windowId == 0 || DesktopWindows.IsDesktop(windowId)) return;
         ActiveSpec? spec;
         lock (_gate)
         {
@@ -466,7 +466,7 @@ public sealed class MobileViewportCoordinator
             }
         }
 
-        if (targetWid == 0 || targetWid == MultiWindowCaptureManager.FullDesktopWindowId)
+        if (targetWid == 0 || DesktopWindows.IsDesktop(targetWid))
             return;
 
         FitTargetWindow(spec, prevSpec, evt.FontZoomDelta ?? 0);

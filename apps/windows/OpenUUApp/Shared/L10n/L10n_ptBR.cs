@@ -187,6 +187,8 @@ internal static class L10nStrings_ptBR
         ["unlock.confirm_clear_title"] = "Limpar credencial",
         ["unlock.confirm_clear_body"] = "Remover a credencial criptografada e desativar o desbloqueio automático?",
         ["lock.btn_retry"] = "Tentar desbloquear",
+        ["lock.btn_manual_unlock"] = "Desbloquear na área de trabalho completa",
+        ["lock.manual_hint"] = "Você pode desbloquear manualmente aqui",
         ["lock.overlay_unlocking"] = "Host remoto bloqueado; desbloqueando automaticamente…",
         ["lock.hint_disabled"] = "Host remoto bloqueado (desbloqueio automático desativado)",
         ["lock.hint_no_secret"] = "Host remoto bloqueado (nenhuma credencial salva)",

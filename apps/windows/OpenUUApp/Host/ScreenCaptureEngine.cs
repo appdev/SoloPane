@@ -109,6 +109,10 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
         }
     }
 
+    // The lock screen and UAC only appear on the primary monitor, which the main desktop window shows.
+    private bool WaitsForUnlock =>
+        DesktopWindows.ExtraIndex(_targetWindowId) != null && Win32Interop.GetInputDesktopState(out _) > 0;
+
     private void WaitForFrame(CancellationToken ct, int delay, bool background)
     {
         if (!background) { ct.WaitHandle.WaitOne(delay); return; }
@@ -515,6 +519,7 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
         long lastSentTickMs = 0;
         long lastMotionTickMs = 0;
         long lastSecureDeskWarnMs = -60_000;
+        long lastUnlockCheckMs = 0;
         bool wasCaptureBlocked = false;
         int idleRefineRemaining = 0;
         bool backgroundRate = false;
@@ -527,6 +532,9 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
         {
             if (_isFullDesktop)
             {
+                while (!ct.IsCancellationRequested && WaitsForUnlock)
+                    ct.WaitHandle.WaitOne(150);
+
                 int mLeft, mTop, mW, mH;
                 double mDpi;
                 lock (_sync)
@@ -566,6 +574,18 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                 }
                 if (background) idleRefineRemaining = 0;
                 long frameStartMs = sw.ElapsedMilliseconds;
+
+                if (_isFullDesktop && frameStartMs - lastUnlockCheckMs >= 150)
+                {
+                    lastUnlockCheckMs = frameStartMs;
+                    if (WaitsForUnlock)
+                    {
+                        _forceKeyframe = true;
+                        lastUnlockCheckMs = -150;
+                        ct.WaitHandle.WaitOne(150);
+                        continue;
+                    }
+                }
 
                 if (!_isFullDesktop && _targetHwnd != IntPtr.Zero)
                 {
@@ -697,7 +717,7 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                 if ((relay || locked) && budget is not { Cc: true }) bitrate = Math.Max(500_000, bitrate);
                 // Windows MFT accepts at least 15 fps. Pace capture separately below that.
                 int encoderFps = locked || originalRelay ? Math.Max(15, effFps) : effFps;
-                int paceFps = background ? Math.Min(5, effFps) : effFps;
+                int paceFps = background ? Math.Min(_isFullDesktop ? 15 : 5, effFps) : effFps;
                 if (background) bitrate = Math.Min(bitrate, Math.Max(200_000, (int)(bitrate * 0.30)));
                 bool shapeChanged = dims.EncW != activeEncW || dims.EncH != activeEncH || encoderFps != activeFps;
                 // A bitrate-only update can keep the current transform and its reference frames.

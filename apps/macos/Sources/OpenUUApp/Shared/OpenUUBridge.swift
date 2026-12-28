@@ -203,8 +203,16 @@ struct RemoteAppSummary: Codable, Identifiable, Hashable, Sendable {
     var cannot_quit: Bool = false
     var zoom_steps: Int32 = 0
     var is_zoomable: Bool = false
+    var multi_display: Bool = false
 
     var id: String { "\(bundle_id)-\(pid)" }
+
+    /// Which apps and windows a list contains, ignoring order, titles and icons.
+    static func membership(of apps: [RemoteAppSummary]) -> Set<[String]> {
+        Set(apps.map { app in
+            [app.bundle_id, String(app.pid), app.name] + app.windows.map { String($0.window_id) }.sorted()
+        })
+    }
 
     init(
         bundle_id: String,
@@ -218,7 +226,8 @@ struct RemoteAppSummary: Codable, Identifiable, Hashable, Sendable {
         english_name: String = "",
         cannot_quit: Bool = false,
         zoom_steps: Int32 = 0,
-        is_zoomable: Bool = false
+        is_zoomable: Bool = false,
+        multi_display: Bool = false
     ) {
         self.bundle_id = bundle_id
         self.name = name
@@ -232,6 +241,7 @@ struct RemoteAppSummary: Codable, Identifiable, Hashable, Sendable {
         self.cannot_quit = cannot_quit
         self.zoom_steps = zoom_steps
         self.is_zoomable = is_zoomable
+        self.multi_display = multi_display
     }
 
     init(from decoder: Decoder) throws {
@@ -248,6 +258,7 @@ struct RemoteAppSummary: Codable, Identifiable, Hashable, Sendable {
         cannot_quit = try c.decodeIfPresent(Bool.self, forKey: .cannot_quit) ?? false
         zoom_steps = try c.decodeIfPresent(Int32.self, forKey: .zoom_steps) ?? 0
         is_zoomable = try c.decodeIfPresent(Bool.self, forKey: .is_zoomable) ?? false
+        multi_display = try c.decodeIfPresent(Bool.self, forKey: .multi_display) ?? false
     }
 }
 
@@ -306,6 +317,7 @@ struct ControlEventMessage: Codable, Sendable {
     let phase: Int32?
     let auto_unlock_available: Bool?
     let include_installed: Bool?
+    let watch: Bool?
     let enabled: Bool?
     let canvas_width_pt: Float?
     let canvas_height_pt: Float?
@@ -798,6 +810,11 @@ final class OpenUUBridge: @unchecked Sendable {
 
     func requestAppList(includeInstalled: Bool = false) {
         _ = openuu_request_app_list_ex(runtime, includeInstalled)
+    }
+
+    /// Asks for the running apps and keeps the list coming whenever something opens or closes.
+    func watchAppList() {
+        _ = openuu_watch_app_list(runtime)
     }
 
     func sendAppList(_ apps: [RemoteAppSummary]) {
