@@ -1871,6 +1871,12 @@ impl HostUiController for HostSessionCoordinator {
         self.push_current_lock_state(None, None);
     }
 
+    fn set_peer_auto_unlock(&self, device_id: &str, allowed: bool) -> bool {
+        let saved = self.bridge.set_peer_auto_unlock(device_id, allowed);
+        self.push_current_lock_state(None, None);
+        saved
+    }
+
     fn save_unlock_secret(&self, password: &str) -> Result<(), String> {
         let res = self.unlocker.verify_and_save_secret(password);
         if res.is_ok() {
@@ -1907,6 +1913,7 @@ impl HostSessionCoordinator {
         let (avail, hint) = self.unlocker.evaluate_eligibility(
             self.auto_unlock_enabled.load(Ordering::Relaxed),
             self.current_unlock_method(),
+            self.bridge.host_active_peer_auto_unlock_allowed(),
             peer_trusted,
         );
         let phase = phase_override.unwrap_or(if locked { 2 } else { 1 });
@@ -1936,6 +1943,7 @@ impl HostSessionCoordinator {
         let (avail, hint) = self.unlocker.evaluate_eligibility(
             self.auto_unlock_enabled.load(Ordering::Relaxed),
             self.current_unlock_method(),
+            self.bridge.host_active_peer_auto_unlock_allowed(),
             peer_trusted,
         );
         if !avail {
@@ -1969,6 +1977,7 @@ impl HostSessionCoordinator {
         let (avail, hint) = self.unlocker.evaluate_eligibility(
             self.auto_unlock_enabled.load(Ordering::Relaxed),
             method,
+            self.bridge.host_active_peer_auto_unlock_allowed(),
             peer_trusted,
         );
         if !avail {

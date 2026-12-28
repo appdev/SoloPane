@@ -67,6 +67,8 @@ struct ManagedRemoteDevice: Codable, Identifiable, Hashable, Sendable {
     var deviceCode: String
     var notes: String
     var lastConnectedMs: UInt64
+    /// 最近一次连接时对方证明过的公钥。nil 是旧版本留下的记录，空串表示连过但对方没能证明身份。
+    var remoteKey: String?
 
     var formattedTarget: String {
         let digits = target.filter(\.isNumber)
@@ -186,10 +188,85 @@ final class DeviceBookStore: ObservableObject {
                 devices.append(imported)
                 changed = true
             }
+            if adoptTrustedKey(tp) {
+                changed = true
+            }
+            if mergeDuplicates(deviceID: tp.device_id, key: tp.endpoint_id, remoteName: tp.device_name) {
+                changed = true
+            }
         }
         if changed {
             persist()
         }
+    }
+
+    /// 旧记录没存公钥。设备码、公钥地址和连接串都绑定在公钥上，目标对得上就能补；只有 IP 的不补。
+    private func adoptTrustedKey(_ tp: TrustedPeerModel) -> Bool {
+        guard !tp.device_id.isEmpty, !tp.endpoint_id.isEmpty else { return false }
+        let code = tp.device_code.filter(\.isNumber)
+        var changed = false
+        for i in devices.indices where devices[i].remoteKey == nil && devices[i].remoteDeviceID == tp.device_id {
+            let target = DeviceCodeFormatter.sanitizeForUse(devices[i].target)
+            guard (code.count == 9 && target == code) || target == tp.endpoint_id
+                    || (!tp.last_ticket.isEmpty && target == tp.last_ticket) else { continue }
+            devices[i].remoteKey = tp.endpoint_id
+            changed = true
+        }
+        return changed
+    }
+
+    /// 把同一台设备的多条记录并成一条。设备 ID 是对方自报的，必须公钥也一致才算同一台；
+    /// 没存过公钥的旧记录只能并入已验证的那条，反过来不行。
+    private func mergeDuplicates(
+        deviceID: String,
+        key: String,
+        remoteName: String,
+        keeping preferredID: String? = nil,
+        preferOtherAlias: Bool = false
+    ) -> Bool {
+        guard !deviceID.isEmpty, !key.isEmpty else { return false }
+        let sameID = devices.filter { $0.remoteDeviceID == deviceID }
+        let verified = sameID.filter { $0.remoteKey == key }
+        guard sameID.count > 1,
+              var kept = verified.first(where: { $0.id == preferredID })
+                ?? verified.max(by: { $0.lastConnectedMs < $1.lastConnectedMs }) else { return false }
+        // 同一个设备 ID 出现过别的公钥时，说不清旧记录属于谁，留着不动。
+        let keyIsUnique = !sameID.contains { !($0.remoteKey ?? "").isEmpty && $0.remoteKey != key }
+        let others = sameID
+            .filter { $0.id != kept.id && ($0.remoteKey == key || ($0.remoteKey == nil && keyIsUnique)) }
+            .sorted { $0.lastConnectedMs > $1.lastConnectedMs }
+        guard !others.isEmpty else { return false }
+
+        let customAlias = others.first { !Self.isPlaceholderAlias($0) && $0.alias != remoteName }?.alias
+        if let customAlias, preferOtherAlias || Self.isPlaceholderAlias(kept) || kept.alias == remoteName {
+            kept.alias = customAlias
+        }
+        for other in others {
+            if kept.savedPassword.isEmpty { kept.savedPassword = other.savedPassword }
+            if kept.groupTag == "常用" { kept.groupTag = other.groupTag }
+            if kept.deviceCode.isEmpty { kept.deviceCode = other.deviceCode }
+            kept.isFavorite = kept.isFavorite || other.isFavorite
+            kept.lastConnectedMs = max(kept.lastConnectedMs, other.lastConnectedMs)
+            // 手填的地址只此一份，放进备注免得丢了；设备码另有字段，连接串会过期。
+            let address = other.target
+            let isAddress = Self.extractNineDigitCode(address).isEmpty && !address.hasPrefix("openuu://") && address != key
+            for line in [other.notes, isAddress && address != kept.target ? other.formattedTarget : ""]
+            where !line.isEmpty && !kept.notes.contains(line) {
+                kept.notes += kept.notes.isEmpty ? line : "\n" + line
+            }
+        }
+
+        let removed = others.map(\.id)
+        devices.removeAll { removed.contains($0.id) }
+        if let idx = devices.firstIndex(where: { $0.id == kept.id }) {
+            devices[idx] = kept
+        }
+        removed.forEach { presenceByID.removeValue(forKey: $0) }
+        return true
+    }
+
+    private static func isPlaceholderAlias(_ d: ManagedRemoteDevice) -> Bool {
+        d.alias.isEmpty || d.alias == d.target || d.alias.hasPrefix("Mac (") || d.alias.hasPrefix("openuu://")
     }
 
     @discardableResult
@@ -211,6 +288,8 @@ final class DeviceBookStore: ObservableObject {
             if !cleanAlias.isEmpty {
                 devices[idx].alias = cleanAlias
             }
+            // 换了地址，对面不一定还是原来那台，等连上重新验证。
+            if devices[idx].target != cleanTarget { devices[idx].remoteKey = "" }
             devices[idx].target = cleanTarget
             devices[idx].port = port
             devices[idx].savedPassword = savedPassword
@@ -231,6 +310,7 @@ final class DeviceBookStore: ObservableObject {
             if !cleanAlias.isEmpty {
                 devices[idx].alias = cleanAlias
             }
+            if devices[idx].target != cleanTarget { devices[idx].remoteKey = "" }
             devices[idx].target = cleanTarget
             devices[idx].port = port
             if !savedPassword.isEmpty {
@@ -269,6 +349,7 @@ final class DeviceBookStore: ObservableObject {
     func recordConnectedHost(
         remoteName: String,
         remoteDeviceID: String,
+        remoteKey: String,
         target: String,
         port: UInt16,
         passwordUsed: String
@@ -277,13 +358,20 @@ final class DeviceBookStore: ObservableObject {
         let cleanTarget = DeviceCodeFormatter.sanitizeForUse(target)
         let normCode = Self.extractNineDigitCode(cleanTarget)
 
-        let idx = devices.firstIndex { d in
-            (!remoteDeviceID.isEmpty && d.remoteDeviceID == remoteDeviceID) ||
-            (!normCode.isEmpty && d.deviceCode == normCode) ||
-            DeviceCodeFormatter.sanitizeForUse(d.target) == cleanTarget
-        }
+        // 先认这次连的地址，再按设备合并，免得改到列表里排在前面的另一条。
+        let idx = devices.firstIndex { DeviceCodeFormatter.sanitizeForUse($0.target) == cleanTarget }
+            ?? devices.firstIndex { !normCode.isEmpty && $0.deviceCode == normCode }
 
         if let idx {
+            let previousID = devices[idx].remoteDeviceID
+            let previousKey = devices[idx].remoteKey ?? ""
+            // 同一个地址后面换了机器，例如路由器重新分配了 IP。
+            let hostChanged = (!previousID.isEmpty && !remoteDeviceID.isEmpty && previousID != remoteDeviceID)
+                || (!previousKey.isEmpty && !remoteKey.isEmpty && previousKey != remoteKey)
+            if hostChanged {
+                devices[idx].deviceCode = ""
+            }
+            devices[idx].remoteKey = remoteKey
             devices[idx].target = cleanTarget
             if !remoteDeviceID.isEmpty {
                 devices[idx].remoteDeviceID = remoteDeviceID
@@ -300,9 +388,13 @@ final class DeviceBookStore: ObservableObject {
                 }
             }
             devices[idx].lastConnectedMs = nowMs
-            let saved = devices[idx]
+            let id = devices[idx].id
+            _ = mergeDuplicates(
+                deviceID: remoteDeviceID, key: remoteKey, remoteName: remoteName,
+                keeping: id, preferOtherAlias: hostChanged
+            )
             persist()
-            return saved
+            return devices.first { $0.id == id }!
         }
 
         let created = ManagedRemoteDevice(
@@ -316,11 +408,13 @@ final class DeviceBookStore: ObservableObject {
             remoteDeviceID: remoteDeviceID,
             deviceCode: normCode,
             notes: "",
-            lastConnectedMs: nowMs
+            lastConnectedMs: nowMs,
+            remoteKey: remoteKey
         )
         devices.append(created)
+        _ = mergeDuplicates(deviceID: remoteDeviceID, key: remoteKey, remoteName: remoteName, keeping: created.id)
         persist()
-        return created
+        return devices.first { $0.id == created.id }!
     }
 
     func toggleFavorite(id: String) {
@@ -352,7 +446,13 @@ final class DeviceBookStore: ObservableObject {
     }
 
     func probeQueries() -> [DeviceProbeQueryModel] {
-        devices.map { DeviceProbeQueryModel(id: $0.id, target: DeviceCodeFormatter.sanitizeForUse($0.target)) }
+        devices.map {
+            DeviceProbeQueryModel(
+                id: $0.id,
+                target: DeviceCodeFormatter.sanitizeForUse($0.target),
+                endpoint_id: $0.remoteKey ?? ""
+            )
+        }
     }
 
     static func extractNineDigitCode(_ raw: String) -> String {

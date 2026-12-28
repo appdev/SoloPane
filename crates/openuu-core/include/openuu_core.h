@@ -120,6 +120,21 @@ int32_t openuu_connect_smart(
     void *user_ctx
 );
 
+/// Connect to a saved device by its verified key (`active_peer_key`). `saved_target` is the target kept in
+/// the device book; an address there is dialed only with the certificate pinned on an earlier connection.
+/// Tailscale addresses keep their route. An empty `endpoint_id` behaves like `openuu_connect_smart`.
+int32_t openuu_connect_device(
+    OpenUURuntime *rt,
+    const char *endpoint_id,
+    const char *saved_target,
+    uint16_t default_port,
+    const char *pin,
+    OpenUUControlCallback on_control,
+    OpenUUVideoCallback on_video,
+    OpenUUStatusCallback on_status,
+    void *user_ctx
+);
+
 /// Notify the runtime that the OS network changed (e.g. Wi-Fi <-> Cellular / VPN switch)
 /// so idle cached client iroh endpoints are invalidated and active endpoints re-probe.
 void openuu_notify_network_change(OpenUURuntime *rt);
@@ -133,6 +148,10 @@ int32_t openuu_set_wan_config_json(OpenUURuntime *rt, const char *wan_json);
 
 /// Removes a trusted peer by `device_id` (revoking passwordless reconnect). Returns 0 if removed.
 int32_t openuu_remove_trusted_peer(OpenUURuntime *rt, const char *device_id);
+
+/// Allows or forbids one trusted inbound peer to trigger lock-screen auto-unlock on this host (off by default).
+/// Returns 0 if saved, 1 if the peer is unknown or was never authorized inbound.
+int32_t openuu_set_peer_auto_unlock(OpenUURuntime *rt, const char *device_id, bool allowed);
 
 /// Generates a fresh pairing code (6-digit numeric if `strong_alphanumeric == false`, 8-char alphanumeric if `true`).
 /// Caller must free with `openuu_free_string`.
@@ -176,6 +195,18 @@ int32_t openuu_diagnose_active_session(
 int32_t openuu_diagnose_target(
     OpenUURuntime *rt,
     const char *target,
+    uint16_t default_port,
+    const char *pin,
+    OpenUUStatusCallback on_progress,
+    OpenUUStatusCallback on_result,
+    void *user_ctx
+);
+
+/// Same link check for a saved device, using the routes of `openuu_connect_device`.
+int32_t openuu_diagnose_device(
+    OpenUURuntime *rt,
+    const char *endpoint_id,
+    const char *saved_target,
     uint16_t default_port,
     const char *pin,
     OpenUUStatusCallback on_progress,
@@ -480,6 +511,10 @@ int32_t openuu_send_mouse_interaction_mode(OpenUURuntime *rt, uint32_t mode);
 /// Returns 1 if the host's active peer was already trusted before this session's handshake,
 /// 0 if it was freshly paired via PIN during this session, or -1 if there is no active host session.
 int32_t openuu_host_active_peer_trusted(OpenUURuntime *rt);
+
+/// Returns 1 if the user allowed the host's active peer to trigger lock-screen auto-unlock, 0 if not,
+/// or -1 if there is no active session. Callers must also require `openuu_host_active_peer_trusted() == 1`.
+int32_t openuu_host_active_peer_auto_unlock_allowed(OpenUURuntime *rt);
 
 /// Returns the compiled OpenUU Core semantic version string (e.g. "0.7.0").
 /// Caller must free with `openuu_free_string`.

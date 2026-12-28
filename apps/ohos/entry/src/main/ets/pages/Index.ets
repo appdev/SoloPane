@@ -406,14 +406,14 @@ struct Index {
     return tr(this.prefLang, key);
   }
 
-  private startConnect(autoOpenDesktop: boolean): void {
+  private startConnect(autoOpenDesktop: boolean, key: string = ''): void {
     const clean = this.targetInput.trim();
     if (clean.length === 0 || this.connecting) {
       return;
     }
     this.autoOpenDesktopAfterConnect = autoOpenDesktop;
     this.mobileSessionMinimized = false;
-    SessionStore.getInstance().connectToTarget(clean, this.pinInput);
+    SessionStore.getInstance().connectToTarget(clean, this.pinInput, key);
   }
 
   private onlineDeviceCount(): number {
@@ -1153,7 +1153,7 @@ struct Index {
                     .onClick(() => {
                       this.targetInput = formatDeviceCodeInput(dev.target);
                       this.pinInput = dev.pin;
-                      this.startConnect(false);
+                      this.startConnect(false, dev.endpoint_id);
                     })
 
                   Button('桌面')
@@ -1164,7 +1164,7 @@ struct Index {
                     .onClick(() => {
                       this.targetInput = formatDeviceCodeInput(dev.target);
                       this.pinInput = dev.pin;
-                      this.startConnect(true);
+                      this.startConnect(true, dev.endpoint_id);
                     })
                 }
               }
@@ -1458,7 +1458,7 @@ struct Index {
                       this.targetInput = formatDeviceCodeInput(dev.target);
                       this.pinInput = dev.pin;
                       this.currentTab = 0;
-                      this.startConnect(false);
+                      this.startConnect(false, dev.endpoint_id);
                     })
 
                   Button('直开桌面')
@@ -1469,7 +1469,7 @@ struct Index {
                       this.targetInput = formatDeviceCodeInput(dev.target);
                       this.pinInput = dev.pin;
                       this.currentTab = 0;
-                      this.startConnect(true);
+                      this.startConnect(true, dev.endpoint_id);
                     })
 
                   // Link Diagnostics (bidirectional sync with Link Diagnostics tab)
@@ -1486,7 +1486,7 @@ struct Index {
                     this.diagTargetInput = formatDeviceCodeInput(dev.target);
                     this.diagPinInput = dev.pin;
                     this.currentTab = 2;
-                    SessionStore.getInstance().runTargetDiagnosis(dev.target, dev.pin);
+                    SessionStore.getInstance().runTargetDiagnosis(dev.target, dev.pin, dev.endpoint_id);
                   })
 
                   Button({ type: ButtonType.Normal }) {
@@ -1573,7 +1573,7 @@ struct Index {
                     this.diagTargetInput = formatDeviceCodeInput(dev.target);
                     this.diagPinInput = dev.pin;
                     if (!this.diagRunning) {
-                      SessionStore.getInstance().runTargetDiagnosis(dev.target, dev.pin);
+                      SessionStore.getInstance().runTargetDiagnosis(dev.target, dev.pin, dev.endpoint_id);
                     }
                   })
                 }, (d: SavedDevice) => `diag_pick_${d.id}_${d.alias}_${d.online}`)

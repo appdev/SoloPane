@@ -29,12 +29,12 @@ export function removeTrustedPeer(deviceId: string): number;
 export function startDiscovery(): number;
 export function listPeersJson(): string;
 
-export function connectSmart(target: string, defaultPort: number, pin: string): number;
+export function connectDevice(key: string, savedTarget: string, defaultPort: number, pin: string): number;
 export function disconnect(): void;
 export function notifyNetworkChange(): void;
 
 export function probeDevicesOnline(queriesJson: string): number;
-export function diagnoseTarget(target: string, defaultPort: number, pin: string): number;
+export function diagnoseDevice(key: string, savedTarget: string, defaultPort: number, pin: string): number;
 export function diagnoseActiveSession(): number;
 export function cancelDiagnosis(): void;
 export function checkUpdate(channel: string): number;

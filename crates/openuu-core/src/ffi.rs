@@ -17,6 +17,9 @@ use serde::{Deserialize, Serialize};
 use tokio::runtime::Runtime;
 use tokio::sync::watch;
 
+mod device_route;
+
+use self::device_route::SavedDial;
 use crate::discovery::DiscoveryService;
 use crate::identity::{
     generate_pairing_pin, generate_strong_access_code, normalize_device_code, now_epoch_ms,
@@ -986,6 +989,8 @@ fn format_nine_digit_code(norm: &str) -> String {
 #[derive(Serialize)]
 struct IdentitySnapshotJson {
     active_peer_id: Option<String>,
+    /// Key the connected host proved on this connection; absent if it proved none.
+    active_peer_key: Option<String>,
     #[cfg(any(target_os = "macos", windows))]
     active_tail_ip: Option<String>,
     device_id: String,
@@ -2067,6 +2072,7 @@ pub unsafe extern "C" fn openuu_get_identity_json(rt: *mut OpenUURuntime) -> *mu
     let active = rt.active_session.current.lock().ok().and_then(|g| g.clone());
     let snap = IdentitySnapshotJson {
         active_peer_id: active.as_ref().map(|s| s.peer_device_id.clone()),
+        active_peer_key: active.as_ref().and_then(|s| s.verified_host_key.get().cloned()),
         #[cfg(any(target_os = "macos", windows))]
         active_tail_ip: active.and_then(|s| {
             let ip = s.link_telemetry().remote_addr.parse::<SocketAddr>().ok()?.ip();
@@ -2153,6 +2159,31 @@ pub unsafe extern "C" fn openuu_remove_trusted_peer(
     }
 }
 
+/// Allows or forbids one trusted inbound peer to trigger lock-screen auto-unlock on this host.
+/// Returns 0 if saved, 1 if the peer is unknown or was never authorized inbound.
+#[no_mangle]
+pub unsafe extern "C" fn openuu_set_peer_auto_unlock(
+    rt: *mut OpenUURuntime,
+    device_id: *const c_char,
+    allowed: bool,
+) -> i32 {
+    if rt.is_null() || device_id.is_null() {
+        return -1;
+    }
+    let rt = &*rt;
+    let Ok(id_str) = CStr::from_ptr(device_id).to_str() else {
+        return -2;
+    };
+    let Ok(mut guard) = rt.identity.lock() else {
+        return -3;
+    };
+    match guard.set_peer_auto_unlock(id_str, allowed) {
+        Ok(true) => 0,
+        Ok(false) => 1,
+        Err(_) => -4,
+    }
+}
+
 #[derive(Deserialize)]
 struct DeviceProbeQuery {
     #[serde(default, deserialize_with = "deserialize_null_default")]
@@ -2230,6 +2261,10 @@ unsafe fn openuu_probe_devices_online_inner(
 
             // 1. Check LAN mDNS cache first (zero cloud request cost)
             if let Some(lp) = lan_peers.iter().find(|p| {
+                // 两边都有密钥就只认密钥，免得把占了旧地址的另一台当成它。
+                if !q.endpoint_id.is_empty() && !p.endpoint_id.is_empty() {
+                    return p.endpoint_id == q.endpoint_id;
+                }
                 p.device_id == raw
                     || (!norm_code.is_empty() && p.device_code == norm_code)
                     || p.addresses.iter().any(|ip| raw.starts_with(&ip.to_string()))
@@ -2506,6 +2541,7 @@ pub unsafe extern "C" fn openuu_start_host(
                                     last_ticket: String::new(),
                                     last_connected_ms: now_epoch_ms(),
                                     allow_inbound: true,
+                                    allow_auto_unlock: false,
                                 });
                             }
                         }
@@ -2992,6 +3028,7 @@ pub unsafe extern "C" fn openuu_start_host(
                                         last_ticket: String::new(),
                                         last_connected_ms: now_epoch_ms(),
                                         allow_inbound: true,
+                                        allow_auto_unlock: false,
                                     });
                                 }
                             }
@@ -3212,6 +3249,7 @@ unsafe fn openuu_connect_client_inner(
                         last_ticket: format!("{host_owned}:{port}"),
                         last_connected_ms: now_epoch_ms(),
                         allow_inbound: false,
+                        allow_auto_unlock: false,
                     });
                 }
                 let conn_msg = format!("connected to host: {}", ack.device_name);
@@ -3258,6 +3296,7 @@ pub unsafe extern "C" fn openuu_connect_smart(
         openuu_connect_smart_inner(
             rt,
             target,
+            None,
             default_port,
             pin,
             on_control,
@@ -3397,9 +3436,47 @@ fn refreshed_retry_route(
     (addr != *original).then_some((ticket, addr))
 }
 
+/// Connect to a saved device by its verified key. `saved_target` is whatever the device book
+/// keeps for it; an address there is only dialed with the certificate pinned earlier.
+/// An empty `endpoint_id` behaves exactly like `openuu_connect_smart(saved_target)`.
+#[no_mangle]
+pub unsafe extern "C" fn openuu_connect_device(
+    rt: *mut OpenUURuntime,
+    endpoint_id: *const c_char,
+    saved_target: *const c_char,
+    default_port: u16,
+    pin: *const c_char,
+    on_control: Option<OpenUUControlCallback>,
+    on_video: Option<OpenUUVideoCallback>,
+    on_status: Option<OpenUUStatusCallback>,
+    user_ctx: *mut c_void,
+) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if endpoint_id.is_null() {
+            return -1;
+        }
+        let Ok(key) = CStr::from_ptr(endpoint_id).to_str() else {
+            return -2;
+        };
+        openuu_connect_smart_inner(
+            rt,
+            saved_target,
+            Some(key),
+            default_port,
+            pin,
+            on_control,
+            on_video,
+            on_status,
+            user_ctx,
+        )
+    }))
+    .unwrap_or(-99)
+}
+
 unsafe fn openuu_connect_smart_inner(
     rt: *mut OpenUURuntime,
     target: *const c_char,
+    device_key: Option<&str>,
     default_port: u16,
     pin: *const c_char,
     on_control: Option<OpenUUControlCallback>,
@@ -3417,7 +3494,11 @@ unsafe fn openuu_connect_smart_inner(
     let Ok(pin_str) = CStr::from_ptr(pin).to_str() else {
         return -3;
     };
-    let raw_target = target_str.trim().to_string();
+    let device_route::DialTarget {
+        target: raw_target,
+        key: device_key,
+        address: saved_address,
+    } = device_route::pick_target(target_str.trim().to_string(), device_key.unwrap_or_default());
     if raw_target.is_empty() {
         return -4;
     }
@@ -3535,26 +3616,30 @@ unsafe fn openuu_connect_smart_inner(
             prewarm_target(&raw_target, &identity_arc, &shared_iroh, lan_peer.is_some());
         }
         if let Some(peer) = lan_peer.filter(|_| !tail_only) {
-            let expected_fp = predecoded_ticket
-                .as_ref()
-                .map(|t| t.cert_fingerprint.clone())
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    cur_id
-                        .trusted_peers
-                        .get(&peer.device_id)
-                        .map(|tp| tp.cert_fingerprint.clone())
-                        .filter(|s| !s.is_empty())
-                });
+            let expected_fp = if let Some(key) = device_key.as_deref() {
+                device_route::pinned_cert(&cur_id, key)
+            } else {
+                predecoded_ticket
+                    .as_ref()
+                    .map(|t| t.cert_fingerprint.clone())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        cur_id
+                            .trusted_peers
+                            .get(&peer.device_id)
+                            .map(|tp| tp.cert_fingerprint.clone())
+                            .filter(|s| !s.is_empty())
+                    })
+            };
             // When connecting via an authenticated ticket that carries an Ed25519 endpoint_id
             // but no TLS cert fingerprint, skip unpinned mDNS LAN fast-path so the ticket's
             // Ed25519 identity is cryptographically enforced over iroh (#22).
-            let allow_lan_fast_path = predecoded_ticket.is_none()
+            // A saved device follows the same rule: the PIN goes out before the host proves its key.
+            let allow_lan_fast_path = (predecoded_ticket.is_none() && device_key.is_none())
                 || expected_fp.is_some()
                 || predecoded_ticket
                     .as_ref()
-                    .map(|t| t.endpoint_id.is_empty())
-                    .unwrap_or(true);
+                    .is_some_and(|t| t.endpoint_id.is_empty());
             if allow_lan_fast_path {
             if let Some(&lan_ip) = peer
                 .addresses
@@ -3588,6 +3673,7 @@ unsafe fn openuu_connect_smart_inner(
                             last_ticket: String::new(),
                             last_connected_ms: now_epoch_ms(),
                             allow_inbound: false,
+                            allow_auto_unlock: false,
                         });
                     }
                     let conn_msg = format!("connected to host: {} (局域网直连)", ack.device_name);
@@ -3625,8 +3711,24 @@ unsafe fn openuu_connect_smart_inner(
         let mut target_ep_addr: Option<EndpointAddr> = None;
         let mut punch_request = None;
         let mut saved_code = norm_code.clone();
+        let mut saved_dial = SavedDial::None;
 
-        if raw_target.starts_with(TICKET_PREFIX) {
+        if let Some(key) = device_key.as_deref() {
+            emit_step("正在按设备身份查找最新地址...");
+            match device_route::find(&cur_id, key, saved_address.as_deref(), fallback_port, &extra_relays).await {
+                Ok(route) => {
+                    target_ep_addr = Some(route.addr);
+                    resolved_ticket = route.ticket;
+                    punch_request = route.punch;
+                    saved_code = route.code;
+                    saved_dial = route.saved;
+                }
+                Err(e) => {
+                    emit_step(&format!("connect failed: {e}"));
+                    return;
+                }
+            }
+        } else if raw_target.starts_with(TICKET_PREFIX) {
             emit_step("正在解析跨网连接串并提取候选路由...");
             match OpenUUTicket::decode(&raw_target) {
                 Ok(t) => {
@@ -3903,6 +4005,7 @@ unsafe fn openuu_connect_smart_inner(
                                         .map(|p| p.last_ticket)).unwrap_or_else(|| format!("{host_part}:{port_part}")),
                                     last_connected_ms: now_epoch_ms(),
                                     allow_inbound: false,
+                                    allow_auto_unlock: false,
                                 });
                             }
                             let conn_msg = format!("connected to host: {}{}", ack.device_name, if tail_only { " (Tailscale)" } else { "" });
@@ -3952,6 +4055,8 @@ unsafe fn openuu_connect_smart_inner(
             resolved_ticket.as_ref(),
             &local_private_ipv4s(),
         );
+        let same_subnet_lan_sa =
+            same_subnet_lan_sa.filter(|(_, fp)| device_key.is_none() || fp.is_some());
 
         // Phase 1: Race QUIC transport establishment ONLY (no `Hello` sent during the race).
         // Once the first transport connects, abort and drain all losing tasks so their
@@ -4022,6 +4127,22 @@ unsafe fn openuu_connect_smart_inner(
                     Err(_) => DialRaceOutcome::DirectFailed(crate::error::OpenUUError::Wan(
                         "lan direct timeout".into(),
                     )),
+                }
+            });
+        }
+
+        // 已保存的地址已经通了，就不必再启动打洞。
+        let saved_ready = saved_dial.is_ready();
+        if !saved_dial.is_none() {
+            race_set.spawn(async move {
+                match saved_dial.wait().await {
+                    Ok(transport) => DialRaceOutcome::DirectReady {
+                        is_lan: transport
+                            .link_telemetry()
+                            .is_some_and(|t| t.mode == crate::wan::LinkMode::Lan),
+                        transport,
+                    },
+                    Err(e) => DialRaceOutcome::DirectFailed(e),
                 }
             });
         }
@@ -4139,7 +4260,7 @@ unsafe fn openuu_connect_smart_inner(
         }
 
         // Launch Iroh (concurrent P2P hole-punching + Relay) in the same JoinSet
-        {
+        if !saved_ready {
             let has_lan_headstart = same_subnet_lan_sa.is_some();
             let id_arc_iroh = Arc::clone(&identity_arc);
             let shared_iroh_dial = Arc::clone(&shared_iroh);
@@ -4288,8 +4409,22 @@ unsafe fn openuu_connect_smart_inner(
                                     last_ticket: ticket_str,
                                     last_connected_ms: now_epoch_ms(),
                                     allow_inbound: false,
+                                    allow_auto_unlock: false,
                                 });
                             }
+                        } else if let Ok(mut guard) = identity_arc.lock() {
+                            let _ = guard.trust_peer(TrustedPeer {
+                                device_id: ack.device_id.clone(),
+                                device_name: ack.device_name.clone(),
+                                cert_fingerprint: cert_fp.unwrap_or_default(),
+                                endpoint_id: verified_pk.unwrap_or_default(),
+                                device_code: saved_code,
+                                last_relay_url: String::new(),
+                                last_ticket: String::new(),
+                                last_connected_ms: now_epoch_ms(),
+                                allow_inbound: false,
+                                allow_auto_unlock: false,
+                            });
                         }
                         #[cfg(feature = "embedded-tsnet")]
                         let overlay = link.remote_addr.parse::<SocketAddr>().is_ok_and(|a| crate::tsnet::is_overlay(a.ip()));
@@ -4517,6 +4652,7 @@ unsafe fn openuu_connect_smart_inner(
                         last_ticket: ticket_str,
                         last_connected_ms: now_epoch_ms(),
                         allow_inbound: false,
+                        allow_auto_unlock: false,
                     });
                 }
 
@@ -4796,6 +4932,41 @@ pub unsafe extern "C" fn openuu_diagnose_target(
     on_result: Option<OpenUUStatusCallback>,
     user_ctx: *mut c_void,
 ) -> i32 {
+    diagnose_inner(rt, target, None, default_port, pin, on_progress, on_result, user_ctx)
+}
+
+/// Link check for a saved device, using the same routes as `openuu_connect_device`.
+#[no_mangle]
+pub unsafe extern "C" fn openuu_diagnose_device(
+    rt: *mut OpenUURuntime,
+    endpoint_id: *const c_char,
+    saved_target: *const c_char,
+    default_port: u16,
+    pin: *const c_char,
+    on_progress: Option<OpenUUStatusCallback>,
+    on_result: Option<OpenUUStatusCallback>,
+    user_ctx: *mut c_void,
+) -> i32 {
+    if endpoint_id.is_null() {
+        return -1;
+    }
+    let Ok(key) = CStr::from_ptr(endpoint_id).to_str() else {
+        return -2;
+    };
+    diagnose_inner(rt, saved_target, Some(key), default_port, pin, on_progress, on_result, user_ctx)
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn diagnose_inner(
+    rt: *mut OpenUURuntime,
+    target: *const c_char,
+    device_key: Option<&str>,
+    default_port: u16,
+    pin: *const c_char,
+    on_progress: Option<OpenUUStatusCallback>,
+    on_result: Option<OpenUUStatusCallback>,
+    user_ctx: *mut c_void,
+) -> i32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if rt.is_null() || target.is_null() || pin.is_null() {
             return -1;
@@ -4807,7 +4978,11 @@ pub unsafe extern "C" fn openuu_diagnose_target(
         let Ok(pin_str) = CStr::from_ptr(pin).to_str() else {
             return -3;
         };
-        let raw_target = target_str.trim().to_string();
+        let device_route::DialTarget {
+            target: raw_target,
+            key: device_key,
+            address: saved_address,
+        } = device_route::pick_target(target_str.trim().to_string(), device_key.unwrap_or_default());
         if raw_target.is_empty() {
             return -4;
         }
@@ -4865,7 +5040,10 @@ pub unsafe extern "C" fn openuu_diagnose_target(
             if !shared_iroh.has_reusable_endpoint() {
                 prewarm_target(&raw_target, &identity_arc, &shared_iroh, lan_peer.is_some());
             }
-            if let Some(peer) = lan_peer.clone() {
+            let lan_dial = lan_peer.clone().filter(|_| {
+                device_key.as_deref().is_none_or(|key| device_route::pinned_cert(&cur_id, key).is_some())
+            });
+            if let Some(peer) = lan_dial {
                 if let Some(&lan_ip) = peer
                     .addresses
                     .iter()
@@ -4873,11 +5051,14 @@ pub unsafe extern "C" fn openuu_diagnose_target(
                     .or_else(|| peer.addresses.first())
                 {
                     let lan_addr = SocketAddr::new(lan_ip, peer.port);
-                    let expected_fp = cur_id
-                        .trusted_peers
-                        .get(&peer.device_id)
-                        .map(|tp| tp.cert_fingerprint.clone())
-                        .filter(|s| !s.is_empty());
+                    let expected_fp = match device_key.as_deref() {
+                        Some(key) => device_route::pinned_cert(&cur_id, key),
+                        None => cur_id
+                            .trusted_peers
+                            .get(&peer.device_id)
+                            .map(|tp| tp.cert_fingerprint.clone())
+                            .filter(|s| !s.is_empty()),
+                    };
                     if let Some((session, _ch, ack, _, _)) = race_lan(
                         connect_to_host_pinned_with_options(
                             &cur_id,
@@ -4944,7 +5125,20 @@ pub unsafe extern "C" fn openuu_diagnose_target(
                 }
             };
 
-            if raw_target.starts_with(TICKET_PREFIX) {
+            let mut saved_dial = SavedDial::None;
+            if let Some(key) = device_key.as_deref() {
+                match device_route::find(&cur_id, key, saved_address.as_deref(), fallback_port, &extra_relays).await {
+                    Ok(route) => {
+                        target_ep_addr = Some(route.addr);
+                        resolved_ticket = route.ticket;
+                        saved_dial = route.saved;
+                    }
+                    Err(e) => {
+                        emit_fail(None, format!("{e}"));
+                        return;
+                    }
+                }
+            } else if raw_target.starts_with(TICKET_PREFIX) {
                 match OpenUUTicket::decode(&raw_target) {
                     Ok(t) => match t.to_endpoint_addr(&extra_relays) {
                         Ok(addr) => {
@@ -5224,6 +5418,8 @@ pub unsafe extern "C" fn openuu_diagnose_target(
             // `192.168.1.x` or `192.168.31.x`) as proof of sharing a physical LAN!
             let proven_same_lan = lan_peer.is_some();
 
+            let same_subnet_lan_sa =
+                same_subnet_lan_sa.filter(|(_, fp)| device_key.is_none() || fp.is_some());
             if let Some((lan_sa, expected_fp)) = same_subnet_lan_sa {
                 if let Ok(Ok((session, _ch, ack, _, _))) = tokio::time::timeout(
                     Duration::from_millis(900),
@@ -5274,6 +5470,11 @@ pub unsafe extern "C" fn openuu_diagnose_target(
                 crate::error::Result<(PendingClientTransport, Option<SharedIrohClientLease>)>,
             > = tokio::task::JoinSet::new();
 
+            let saved_ready = saved_dial.is_ready();
+            if !saved_dial.is_none() {
+                diag_race.spawn(async move { saved_dial.wait().await.map(|t| (t, None)) });
+            }
+
             for (direct_sa, fp) in pinned_direct_candidates {
                 diag_race.spawn(async move {
                     match tokio::time::timeout(
@@ -5291,7 +5492,7 @@ pub unsafe extern "C" fn openuu_diagnose_target(
                 });
             }
 
-            {
+            if !saved_ready {
                 let shared_iroh_diag = Arc::clone(&shared_iroh);
                 let id_arc_diag = Arc::clone(&identity_arc);
                 diag_race.spawn(async move {
@@ -6105,6 +6306,34 @@ pub unsafe extern "C" fn openuu_host_active_peer_trusted(rt: *mut OpenUURuntime)
     }
 }
 
+/// Returns 1 if the user allowed the host's active peer to trigger lock-screen auto-unlock,
+/// 0 if not, or -1 if there is no active session. This only reads the per-device setting:
+/// callers must also require `openuu_host_active_peer_trusted() == 1`, because a peer that
+/// joined with a PIN may merely claim an allowed device's id.
+#[no_mangle]
+pub unsafe extern "C" fn openuu_host_active_peer_auto_unlock_allowed(rt: *mut OpenUURuntime) -> i32 {
+    if rt.is_null() {
+        return -1;
+    }
+    let rt_ref = &*rt;
+    let Some(peer_id) = rt_ref
+        .active_session
+        .current
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|s| s.peer_device_id.clone()))
+    else {
+        return -1;
+    };
+    let Ok(identity) = rt_ref.identity.lock() else {
+        return -1;
+    };
+    identity
+        .trusted_peers
+        .get(&peer_id)
+        .is_some_and(|p| p.allow_inbound && p.allow_auto_unlock) as i32
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn openuu_send_resize_window(
     rt: *mut OpenUURuntime,
@@ -6664,6 +6893,7 @@ mod tests {
             cert_fingerprint: String::new(),
             last_ticket: String::new(),
             allow_inbound: false,
+            allow_auto_unlock: false,
         };
         assert!(recent_relay_peer(&peer, "known", 1050));
         assert!(!recent_relay_peer(&peer, "another", 1050));
@@ -6700,6 +6930,7 @@ mod tests {
             last_ticket: String::new(),
             last_connected_ms: 1000,
             allow_inbound: false,
+            allow_auto_unlock: false,
         };
         identity.trusted_peers.insert(peer.device_id.clone(), peer);
         for target in ["123 456 789", "saved-host", &addr.id.to_string()] {
@@ -7061,6 +7292,8 @@ mod tests {
                 assert!(cached.ticket.is_none());
                 assert_eq!(value["active_tail_ip"], addr.ip().to_string());
                 assert_eq!(value["active_peer_id"], value["trusted_peers"][0]["device_id"]);
+                assert_eq!(value["active_peer_key"], value["trusted_peers"][0]["endpoint_id"]);
+                assert!(value["active_peer_key"].as_str().is_some_and(|k| !k.is_empty()));
                 assert_eq!(openuu_send_mouse_event(rt, 777, 3.0, 4.0, 1, 0, 1, 0), 0);
                 wait("disconnected from host");
             } else {
@@ -8291,6 +8524,185 @@ mod tests {
         }
     }
 
+    /// 等到出现指定开头的状态，返回等待时间和途中所有状态。
+    fn wait_status(rx: &std_mpsc::Receiver<String>, prefix: &str, limit: Duration) -> (Option<Duration>, Vec<String>) {
+        let started = Instant::now();
+        let mut seen = Vec::new();
+        while started.elapsed() < limit {
+            if let Ok(msg) = rx.recv_timeout(Duration::from_millis(50)) {
+                let hit = msg.starts_with(prefix);
+                seen.push(msg);
+                if hit {
+                    return (Some(started.elapsed()), seen);
+                }
+            }
+        }
+        (None, seen)
+    }
+
+    #[test]
+    fn saved_device_connects_by_key_and_never_sends_the_pin_to_a_stranger() {
+        use std::io::{Read, Write};
+        let _guard = FFI_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!("openuu-device-key-{}", uuid::Uuid::new_v4()));
+        let wan = |coord: &str| {
+            CString::new(format!(
+                r#"{{"coord_url":"{coord}","relay_url":"https://127.0.0.1:1","relay_auth_token":"test","enable_public_fallback":false,"allow_insecure_tls":true}}"#
+            ))
+            .unwrap()
+        };
+        unsafe {
+            let open = |name: &str| {
+                let dir = CString::new(root.join(name).to_string_lossy().as_ref()).unwrap();
+                let label = CString::new(name).unwrap();
+                let rt = openuu_runtime_create_with_dir(label.as_ptr(), dir.as_ptr());
+                assert!(!rt.is_null());
+                assert_eq!(openuu_set_wan_config_json(rt, wan("").as_ptr()), 0);
+                let (ctrl_tx, _ctrl_rx) = std_mpsc::channel::<String>();
+                let (status_tx, status_rx) = std_mpsc::channel::<String>();
+                (rt, TestCallback::new(TestEventCtx { ctrl_tx, status_tx }), status_rx)
+            };
+            let serve = |rt, ctx: *mut c_void| {
+                let free = std::net::UdpSocket::bind("0.0.0.0:0").unwrap().local_addr().unwrap().port();
+                let mut pin = [0 as c_char; 16];
+                let port = openuu_start_host(
+                    rt, free, pin.as_mut_ptr(), pin.len(), Some(test_ctx_ctrl_cb), None, Some(test_ctx_status_cb), ctx,
+                );
+                assert!(port > 0);
+                (port, CStr::from_ptr(pin.as_ptr()).to_owned())
+            };
+            let (host, host_ctx, _host_rx) = open("Right-Host");
+            let (other, other_ctx, other_rx) = open("Other-Host");
+            let (client, client_ctx, client_rx) = open("Client");
+            let (host_port, host_pin) = serve(host, host_ctx.as_ptr());
+            let (other_port, _) = serve(other, other_ctx.as_ptr());
+            let host_id = (&*host).snapshot_identity();
+            let key = CString::new(host_id.endpoint_id_str()).unwrap();
+            let host_addr = CString::new(format!("127.0.0.1:{host_port}")).unwrap();
+            let other_addr = CString::new(format!("127.0.0.1:{other_port}")).unwrap();
+            let by_key = |target: &CStr| {
+                while client_rx.try_recv().is_ok() {}
+                let rc = openuu_connect_device(
+                    client, key.as_ptr(), target.as_ptr(), 39481, host_pin.as_ptr(),
+                    Some(test_ctx_ctrl_cb), None, Some(test_ctx_status_cb), client_ctx.as_ptr(),
+                );
+                assert_eq!(rc, 0);
+            };
+            let typed = |target: &CStr| {
+                while client_rx.try_recv().is_ok() {}
+                let rc = openuu_connect_smart(
+                    client, target.as_ptr(), 39481, host_pin.as_ptr(),
+                    Some(test_ctx_ctrl_cb), None, Some(test_ctx_status_cb), client_ctx.as_ptr(),
+                );
+                assert_eq!(rc, 0);
+            };
+
+            // 还没存过证书时，不能拿着密码去试这个地址。
+            by_key(&host_addr);
+            let (hit, seen) = wait_status(&client_rx, "connected to host:", Duration::from_secs(2));
+            assert!(hit.is_none(), "unpinned address must not be dialed: {seen:?}");
+            openuu_disconnect(client);
+
+            // 手动输入地址连一次，记下密钥和证书。
+            typed(&host_addr);
+            let (hit, seen) = wait_status(&client_rx, "connected to host: Right-Host", Duration::from_secs(5));
+            assert!(hit.is_some(), "{seen:?}");
+            openuu_disconnect(client);
+
+            // 没有寻址服务，靠已保存的地址连上。
+            by_key(&host_addr);
+            let (hit, seen) = wait_status(&client_rx, "connected to host: Right-Host", Duration::from_secs(4));
+            assert!(hit.is_some(), "{seen:?}");
+            openuu_disconnect(client);
+
+            // 寻址服务只接连接不回应，也不能拖住已保存的地址。
+            let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", silent.local_addr().unwrap());
+            assert_eq!(openuu_set_wan_config_json(client, wan(&url).as_ptr()), 0);
+            by_key(&host_addr);
+            let (hit, seen) = wait_status(&client_rx, "connected to host: Right-Host", Duration::from_secs(4));
+            assert!(hit.is_some(), "{seen:?}");
+            openuu_disconnect(client);
+
+            // 先确认另一台收到错误密码时会有状态，后面“没有状态”才说明问题。
+            while other_rx.try_recv().is_ok() {}
+            typed(&other_addr);
+            let (hit, seen) = wait_status(&client_rx, "connect failed:", Duration::from_secs(5));
+            assert!(hit.is_some(), "{seen:?}");
+            std::thread::sleep(Duration::from_millis(300));
+            let control: Vec<String> = other_rx.try_iter().collect();
+            assert!(control.iter().any(|m| m.contains(UNIFIED_AUTH_OR_CODE_ERR)), "{control:?}");
+
+            // 地址换成了另一台机器，寻址服务给出正确位置：连到原来那台，另一台收不到密码。
+            let mut host_ep = None;
+            for _ in 0..80 {
+                host_ep = (&*host).shared_iroh.current_live_endpoint();
+                if host_ep.is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let direct_addrs = host_ep
+                .expect("host iroh endpoint must bind")
+                .bound_sockets()
+                .into_iter()
+                .filter(SocketAddr::is_ipv4)
+                .map(|sa| SocketAddr::from(([127, 0, 0, 1], sa.port())))
+                .collect();
+            let ticket = OpenUUTicket {
+                v: 1,
+                endpoint_id: host_id.endpoint_id_str(),
+                device_id: host_id.device_id.clone(),
+                device_name: host_id.device_name.clone(),
+                device_code: host_id.device_code.clone(),
+                relay_urls: Vec::new(),
+                direct_addrs,
+                lan_quic_port: 0,
+                cert_fingerprint: host_id.cert_fingerprint.clone(),
+            };
+            let reply = serde_json::json!({
+                "found": true, "online": true, "device_code": host_id.device_code,
+                "device_id": host_id.device_id, "device_name": host_id.device_name,
+                "endpoint_id": host_id.endpoint_id_str(), "ticket": ticket.encode().unwrap(),
+                "updated_at_ms": now_epoch_ms(),
+            })
+            .to_string();
+            let coord = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", coord.local_addr().unwrap());
+            std::thread::spawn(move || {
+                for stream in coord.incoming().flatten() {
+                    let mut stream = stream;
+                    let _ = stream.read(&mut [0u8; 4096]);
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    );
+                }
+            });
+            assert_eq!(openuu_set_wan_config_json(client, wan(&url).as_ptr()), 0);
+            while other_rx.try_recv().is_ok() {}
+            by_key(&other_addr);
+            let (hit, seen) = wait_status(&client_rx, "connected to host: Right-Host", Duration::from_secs(12));
+            assert!(hit.is_some(), "{seen:?}");
+            std::thread::sleep(Duration::from_millis(300));
+            let leaked: Vec<String> = other_rx.try_iter().collect();
+            assert!(
+                !leaked.iter().any(|m| m.contains(UNIFIED_AUTH_OR_CODE_ERR) || m.contains("connected")),
+                "{leaked:?}"
+            );
+
+            openuu_disconnect(client);
+            for rt in [host, other] {
+                openuu_stop_host(rt);
+            }
+            for rt in [client, host, other] {
+                openuu_runtime_destroy(rt);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     struct TestEventCtx {
         ctrl_tx: std_mpsc::Sender<String>,
         status_tx: std_mpsc::Sender<String>,
@@ -9414,6 +9826,17 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(50));
             }
             assert!(trusted_seen, "previously paired peer must report trusted == 1");
+
+            // Being trusted is not enough to auto-unlock: the host has to allow this device.
+            assert_eq!(openuu_host_active_peer_auto_unlock_allowed(host_rt), 0);
+            let peer_id = CString::new(
+                (*client_rt).identity.lock().unwrap().device_id.clone(),
+            )
+            .unwrap();
+            assert_eq!(openuu_set_peer_auto_unlock(host_rt, peer_id.as_ptr(), true), 0);
+            assert_eq!(openuu_host_active_peer_auto_unlock_allowed(host_rt), 1);
+            assert_eq!(openuu_set_peer_auto_unlock(host_rt, peer_id.as_ptr(), false), 0);
+            assert_eq!(openuu_host_active_peer_auto_unlock_allowed(host_rt), 0);
 
             openuu_disconnect(client_rt);
             openuu_stop_host(host_rt);

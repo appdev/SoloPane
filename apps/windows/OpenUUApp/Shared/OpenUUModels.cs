@@ -213,6 +213,12 @@ public sealed class TrustedPeerModel
     [JsonPropertyName("last_connected_ms")]
     public ulong LastConnectedMs { get; set; }
 
+    [JsonPropertyName("allow_inbound")]
+    public bool AllowInbound { get; set; }
+
+    [JsonPropertyName("allow_auto_unlock")]
+    public bool AllowAutoUnlock { get; set; }
+
     [JsonIgnore]
     public string FormattedCode =>
         DeviceCode.Length == 9
@@ -254,6 +260,10 @@ public sealed class IdentitySnapshotModel
 {
     [JsonPropertyName("active_peer_id")]
     public string? ActivePeerId { get; set; }
+
+    /// <summary>对方在本次连接里证明过的公钥，没能证明时为空。</summary>
+    [JsonPropertyName("active_peer_key")]
+    public string? ActivePeerKey { get; set; }
 
     [JsonPropertyName("active_tail_ip")]
     public string? ActiveTailIp { get; set; }

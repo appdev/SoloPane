@@ -37,6 +37,8 @@ struct TrustedPeerModel: Codable, Identifiable, Hashable, Sendable {
     let last_relay_url: String
     let last_ticket: String
     let last_connected_ms: UInt64
+    let allow_inbound: Bool
+    let allow_auto_unlock: Bool
 
     var id: String { device_id }
     var formattedCode: String {
@@ -141,6 +143,8 @@ struct LinkDiagReportModel: Codable, Equatable, Sendable {
 
 struct IdentitySnapshotModel: Codable, Sendable {
     let active_peer_id: String?
+    /// 对方在本次连接里证明过的公钥，没能证明时为空。
+    let active_peer_key: String?
     let active_tail_ip: String?
     let device_id: String
     let device_name: String
@@ -442,23 +446,20 @@ final class OpenUUBridge: @unchecked Sendable {
         return rc == 0
     }
 
-    func connectSmart(target: String, defaultPort: UInt16 = 39481, pin: String) -> Bool {
+    /// 连接设备簿里的设备：按密钥找，保存的地址只当线索；密钥为空时按目标原样连接。
+    func connectDevice(key: String, savedTarget: String, defaultPort: UInt16 = 39481, pin: String) -> Bool {
         let ctx = Unmanaged.passUnretained(self).toOpaque()
-        let rc = target.withCString { targetPtr in
-            pin.withCString { pinPtr in
-                openuu_connect_smart(
-                    runtime,
-                    targetPtr,
-                    defaultPort,
-                    pinPtr,
-                    openuuControlTrampoline,
-                    openuuVideoTrampoline,
-                    openuuStatusTrampoline,
-                    ctx
-                )
-            }
-        }
-        return rc == 0
+        return openuu_connect_device(
+            runtime,
+            key,
+            savedTarget,
+            defaultPort,
+            pin,
+            openuuControlTrampoline,
+            openuuVideoTrampoline,
+            openuuStatusTrampoline,
+            ctx
+        ) == 0
     }
 
     func getIdentitySnapshot() -> IdentitySnapshotModel? {
@@ -482,6 +483,12 @@ final class OpenUUBridge: @unchecked Sendable {
     func removeTrustedPeer(deviceID: String) -> Bool {
         deviceID.withCString { ptr in
             openuu_remove_trusted_peer(runtime, ptr) == 0
+        }
+    }
+
+    func setPeerAutoUnlock(deviceID: String, allowed: Bool) -> Bool {
+        deviceID.withCString { ptr in
+            openuu_set_peer_auto_unlock(runtime, ptr, allowed) == 0
         }
     }
 
@@ -543,8 +550,9 @@ final class OpenUUBridge: @unchecked Sendable {
         ) == 0
     }
 
-    func diagnoseTarget(
-        target: String,
+    func diagnoseDevice(
+        key: String,
+        savedTarget: String,
         defaultPort: UInt16 = 39481,
         pin: String,
         onProgress: @escaping (String) -> Void,
@@ -553,20 +561,16 @@ final class OpenUUBridge: @unchecked Sendable {
         self.onDiagProgress = onProgress
         self.onDiagResult = onResult
         let ctx = Unmanaged.passUnretained(self).toOpaque()
-        let rc = target.withCString { targetPtr in
-            pin.withCString { pinPtr in
-                openuu_diagnose_target(
-                    runtime,
-                    targetPtr,
-                    defaultPort,
-                    pinPtr,
-                    openuuDiagProgressTrampoline,
-                    openuuDiagResultTrampoline,
-                    ctx
-                )
-            }
-        }
-        return rc == 0
+        return openuu_diagnose_device(
+            runtime,
+            key,
+            savedTarget,
+            defaultPort,
+            pin,
+            openuuDiagProgressTrampoline,
+            openuuDiagResultTrampoline,
+            ctx
+        ) == 0
     }
 
     func stopHost() {
@@ -853,6 +857,10 @@ final class OpenUUBridge: @unchecked Sendable {
 
     func getHostActivePeerTrusted() -> Int32 {
         return openuu_host_active_peer_trusted(runtime)
+    }
+
+    func isHostActivePeerAutoUnlockAllowed() -> Bool {
+        openuu_host_active_peer_auto_unlock_allowed(runtime) == 1
     }
 
     static func cancelIncomingBlob(blobID: String) {

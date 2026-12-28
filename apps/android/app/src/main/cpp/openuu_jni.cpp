@@ -405,21 +405,24 @@ Java_ren_onekb_openuu_OpenUUNativeBridge_nativeListPeersJson(
 }
 
 extern "C" JNIEXPORT jint JNICALL
-Java_ren_onekb_openuu_OpenUUNativeBridge_nativeConnectSmart(
+Java_ren_onekb_openuu_OpenUUNativeBridge_nativeConnectDevice(
     JNIEnv *env,
     jclass /*clazz*/,
     jlong handle,
-    jstring target,
+    jstring key,
+    jstring saved_target,
     jint default_port,
     jstring pin
 ) {
     auto entry = lookup_entry(static_cast<uint64_t>(handle));
     if (!entry || !entry->rt) return -1;
-    std::string target_s = jstring_to_utf8(env, target);
+    std::string key_s = jstring_to_utf8(env, key);
+    std::string target_s = jstring_to_utf8(env, saved_target);
     std::string pin_s = jstring_to_utf8(env, pin);
     void *ctx = reinterpret_cast<void *>(static_cast<uintptr_t>(entry->id));
-    return openuu_connect_smart(
+    return openuu_connect_device(
         entry->rt,
+        key_s.c_str(),
         target_s.c_str(),
         static_cast<uint16_t>(default_port),
         pin_s.c_str(),

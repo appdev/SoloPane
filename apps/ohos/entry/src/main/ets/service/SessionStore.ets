@@ -186,6 +186,7 @@ export class SessionStore {
   connecting: boolean = false;
   connected: boolean = false;
   activeTarget: string = '';
+  private activeKey: string = '';
   activePin: string = '';
   statusText: string = '就绪';
   linkMode: string = '';
@@ -624,6 +625,96 @@ export class SessionStore {
     this.saveDeviceBook();
   }
 
+  // 连上之后记下这条地址背后验证过的公钥，并把同一台设备的其他条目并进来
+  private confirmConnectedIdentity(): void {
+    const target = this.activeTarget.trim();
+    if (target.length === 0) {
+      return;
+    }
+    this.refreshIdentity();
+    this.upsertSavedDevice(target, this.activePin, '');
+    const key = this.identity.active_peer_key ?? '';
+    this.activeKey = key;
+    for (let i = 0; i < this.savedDevices.length; i++) {
+      if (this.savedDevices[i].target === target) {
+        this.savedDevices[i].endpoint_id = key;
+        this.mergeSameKey(key, this.savedDevices[i].id);
+        this.saveDeviceBook();
+        return;
+      }
+    }
+  }
+
+  // 清理旧版本留下的重复项。设备码、公钥地址和连接串都绑定在公钥上，目标对得上就能补公钥；只有 IP 的不补
+  private mergeKnownDuplicates(): void {
+    let changed = false;
+    for (let i = 0; i < this.identity.trusted_peers.length; i++) {
+      const tp = this.identity.trusted_peers[i];
+      if (!tp.endpoint_id || tp.endpoint_id.length === 0) {
+        continue;
+      }
+      const code = normalizeTargetForConnect(tp.device_code ?? '');
+      for (let j = 0; j < this.savedDevices.length; j++) {
+        const dev = this.savedDevices[j];
+        const target = normalizeTargetForConnect(dev.target);
+        const bound = (code.length === 9 && target === code) || target === tp.endpoint_id ||
+          ((tp.last_ticket ?? '').length > 0 && target === tp.last_ticket);
+        if ((dev.endpoint_id ?? '').length === 0 && bound) {
+          dev.endpoint_id = tp.endpoint_id;
+          changed = true;
+        }
+      }
+      if (this.mergeSameKey(tp.endpoint_id, '')) {
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.saveDeviceBook();
+    }
+  }
+
+  // 公钥相同才是同一台设备；名字相同或对方自报的设备 ID 相同都不算
+  private mergeSameKey(key: string, keepId: string): boolean {
+    if (key.length === 0) {
+      return false;
+    }
+    const same = this.savedDevices.filter((d: SavedDevice) => d.endpoint_id === key);
+    if (same.length < 2) {
+      return false;
+    }
+    let kept = same[0];
+    for (let i = 1; i < same.length; i++) {
+      if (kept.id !== keepId && (same[i].id === keepId || same[i].last_connected_ms > kept.last_connected_ms)) {
+        kept = same[i];
+      }
+    }
+    let name = '';
+    for (let i = 0; i < this.identity.trusted_peers.length; i++) {
+      if (this.identity.trusted_peers[i].endpoint_id === key) {
+        name = this.identity.trusted_peers[i].device_name;
+      }
+    }
+    for (let i = 0; i < same.length; i++) {
+      const other = same[i];
+      if (other.id === kept.id) {
+        continue;
+      }
+      const keptIsDefault = this.isAliasPlaceholder(kept.alias, kept.target) || kept.alias === name;
+      if (keptIsDefault && !this.isAliasPlaceholder(other.alias, other.target) && other.alias !== name) {
+        kept.alias = other.alias;
+      }
+      if (kept.pin.length === 0) {
+        kept.pin = other.pin;
+      }
+      if (kept.os.length === 0) {
+        kept.os = other.os;
+      }
+      kept.last_connected_ms = Math.max(kept.last_connected_ms, other.last_connected_ms);
+    }
+    this.savedDevices = this.savedDevices.filter((d: SavedDevice) => d.endpoint_id !== key || d.id === kept.id);
+    return true;
+  }
+
   removeSavedDevice(id: string): void {
     const next: Array<SavedDevice> = [];
     for (let i = 0; i < this.savedDevices.length; i++) {
@@ -723,6 +814,7 @@ export class SessionStore {
         this.identity.trusted_peers = [];
       }
       this.syncSavedDeviceNamesFromKnownSources();
+      this.mergeKnownDuplicates();
     } catch (_) {
       // Ignore parse error
     }
@@ -776,7 +868,8 @@ export class SessionStore {
     }
   }
 
-  connectToTarget(target: string, pin: string): void {
+  // key 只在连接已保存的设备或自动重连时传；手动输入的目标不带公钥，输什么就连什么
+  connectToTarget(target: string, pin: string, key: string = ''): void {
     const cleanTarget = normalizeTargetForConnect(target);
     if (cleanTarget.length === 0 || this.connecting) {
       return;
@@ -790,12 +883,13 @@ export class SessionStore {
     this.linkMode = '';
     this.linkTransport = '';
     this.activeTarget = cleanTarget;
+    this.activeKey = key;
     this.activePin = pin.trim();
     this.statusText = `正在连接 ${cleanTarget}...`;
     this.appendLog(`Smart connect -> ${cleanTarget}`);
     this.bumpRevision();
 
-    OpenUUNative.connectSmart(cleanTarget, 39481, this.activePin);
+    OpenUUNative.connectDevice(key, cleanTarget, 39481, this.activePin);
   }
 
   private scheduleAutoReconnect(): void {
@@ -818,7 +912,7 @@ export class SessionStore {
     this.reconnectTimerId = setTimeout(() => {
       this.reconnectTimerId = -1;
       if (!this.userInitiatedDisconnect && !this.connected && !this.connecting && this.activeTarget.length > 0) {
-        this.connectToTarget(this.activeTarget, this.activePin);
+        this.connectToTarget(this.activeTarget, this.activePin, this.activeKey);
       }
     }, delayMs);
   }
@@ -1523,7 +1617,7 @@ export class SessionStore {
     }
   }
 
-  runTargetDiagnosis(target: string, pin: string): void {
+  runTargetDiagnosis(target: string, pin: string, key: string = ''): void {
     const clean = normalizeTargetForConnect(target);
     if (clean.length === 0) {
       this.toast('请先输入 9 位设备码、IP:端口 或 openuu:// 连接串');
@@ -1535,11 +1629,11 @@ export class SessionStore {
     this.diag.progressStep = '正在探测目标设备（5 层链路竞速）...';
     this.appendLog(`Link diagnosis started -> ${clean}`);
     this.bumpRevision();
-    const rc = OpenUUNative.diagnoseTarget(clean, 39481, pin.trim());
+    const rc = OpenUUNative.diagnoseDevice(key, clean, 39481, pin.trim());
     if (rc !== 0) {
       this.diag.running = false;
       this.diag.ok = false;
-      this.diag.rawJson = `{"ok":false,"error":"diagnoseTarget rc=${rc}"}`;
+      this.diag.rawJson = `{"ok":false,"error":"diagnoseDevice rc=${rc}"}`;
       this.diag.headline = `启动链路检测失败 (code ${rc})`;
       this.bumpRevision();
     }
@@ -1585,6 +1679,10 @@ export class SessionStore {
       this.statusText = translateCoreStatus(this.prefs.language, payload);
       this.appendLog(`[Status] ${payload}`);
       const lower = payload.toLowerCase();
+      // connect_result 在握手完成前就会到，认设备要等这条状态
+      if (lower.startsWith('connected to host:')) {
+        this.confirmConnectedIdentity();
+      }
       if (lower.indexOf('disconnected from host') >= 0 || lower === 'disconnected') {
         const wasConnected = this.connected;
         this.connected = false;

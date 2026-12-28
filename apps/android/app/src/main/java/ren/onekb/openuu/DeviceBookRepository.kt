@@ -62,10 +62,13 @@ class DeviceBookRepository(filesDir: File) {
             current[idx] = normalized.copy(
                 id = prev.id,
                 remoteDeviceId = normalized.remoteDeviceId.ifBlank { prev.remoteDeviceId },
-                lastConnectedMs = maxOf(prev.lastConnectedMs, normalized.lastConnectedMs)
+                lastConnectedMs = maxOf(prev.lastConnectedMs, normalized.lastConnectedMs),
+                // 换了地址，对面不一定还是原来那台，等连上重新验证。
+                remoteKey = if (prev.target == cleanTarget) prev.remoteKey else ""
             )
         } else {
-            current.add(normalized)
+            // 局域网发现带来的设备 ID 只是对方自报的，没验证前不参与合并。
+            current.add(normalized.copy(remoteKey = ""))
         }
         saveAll(current)
     }
@@ -127,8 +130,18 @@ class DeviceBookRepository(filesDir: File) {
                 }
             }
         }
-        if (changed) saveAll(current) else sortEntries(current)
+        var merged: List<DeviceBookEntry> = current
+        for (tp in trustedPeers) {
+            merged = mergeDuplicates(adoptTrustedKey(merged, tp), tp.deviceId, tp.endpointId, tp.deviceName)
+        }
+        if (changed || merged != current) saveAll(merged) else sortEntries(merged)
     }
+
+    /** 连上之后记下对方验证过的身份，并把同一台设备的其他条目并进来。 */
+    fun recordConnected(target: String, deviceId: String, key: String, remoteName: String): List<DeviceBookEntry> =
+        synchronized(lock) {
+            saveAll(applyConnected(loadAll(), target, deviceId, key, remoteName, System.currentTimeMillis()))
+        }
 
     private fun sortEntries(list: List<DeviceBookEntry>): List<DeviceBookEntry> {
         return list.sortedWith(
@@ -139,6 +152,90 @@ class DeviceBookRepository(filesDir: File) {
     }
 
     companion object {
+        internal fun applyConnected(
+            entries: List<DeviceBookEntry>,
+            target: String,
+            deviceId: String,
+            key: String,
+            remoteName: String,
+            nowMs: Long
+        ): List<DeviceBookEntry> {
+            val clean = sanitizeTargetForUse(target)
+            val code = extractNineDigitCode(clean)
+            val prev = entries.firstOrNull {
+                val saved = sanitizeTargetForUse(it.target)
+                saved.equals(clean, ignoreCase = true) || "$saved:${it.port}".equals(clean, ignoreCase = true)
+            } ?: entries.firstOrNull { code.isNotEmpty() && it.deviceCode == code } ?: return entries
+            // 同一个地址后面换了机器，例如路由器重新分配了 IP。
+            val hostChanged = (prev.remoteDeviceId.isNotEmpty() && deviceId.isNotEmpty() && prev.remoteDeviceId != deviceId) ||
+                (!prev.remoteKey.isNullOrEmpty() && key.isNotEmpty() && prev.remoteKey != key)
+            val connected = prev.copy(
+                remoteDeviceId = deviceId.ifEmpty { prev.remoteDeviceId },
+                deviceCode = code.ifEmpty { if (hostChanged) "" else prev.deviceCode },
+                lastConnectedMs = nowMs,
+                remoteKey = key
+            )
+            val updated = entries.map { if (it.id == prev.id) connected else it }
+            return mergeDuplicates(updated, deviceId, key, remoteName, connected.id, hostChanged)
+        }
+
+        /** 旧记录没存公钥。设备码、公钥地址和连接串都绑定在公钥上，目标对得上就能补；只有 IP 的不补。 */
+        internal fun adoptTrustedKey(entries: List<DeviceBookEntry>, tp: TrustedPeer): List<DeviceBookEntry> {
+            if (tp.deviceId.isEmpty() || tp.endpointId.isEmpty()) return entries
+            val code = tp.deviceCode.filter { it.isDigit() }
+            return entries.map {
+                val target = sanitizeTargetForUse(it.target)
+                val bound = (code.length == 9 && target == code) || target == tp.endpointId ||
+                    (tp.lastTicket.isNotEmpty() && target == tp.lastTicket)
+                if (it.remoteKey == null && it.remoteDeviceId == tp.deviceId && bound) it.copy(remoteKey = tp.endpointId) else it
+            }
+        }
+
+        /**
+         * 把同一台设备的多条记录并成一条。设备 ID 是对方自报的，必须公钥也一致才算同一台；
+         * 没存过公钥的旧记录只能并入已验证的那条，反过来不行。
+         */
+        internal fun mergeDuplicates(
+            entries: List<DeviceBookEntry>,
+            deviceId: String,
+            key: String,
+            remoteName: String,
+            preferredId: String? = null,
+            preferOtherAlias: Boolean = false
+        ): List<DeviceBookEntry> {
+            if (deviceId.isEmpty() || key.isEmpty()) return entries
+            val sameId = entries.filter { it.remoteDeviceId == deviceId }
+            val verified = sameId.filter { it.remoteKey == key }
+            var kept = verified.firstOrNull { it.id == preferredId }
+                ?: verified.maxByOrNull { it.lastConnectedMs } ?: return entries
+            // 同一个设备 ID 出现过别的公钥时，说不清旧记录属于谁，留着不动。
+            val keyIsUnique = sameId.all { it.remoteKey.isNullOrEmpty() || it.remoteKey == key }
+            val others = sameId
+                .filter { it.id != kept.id && (it.remoteKey == key || (it.remoteKey == null && keyIsUnique)) }
+                .sortedByDescending { it.lastConnectedMs }
+            if (others.isEmpty()) return entries
+
+            fun isDefaultAlias(e: DeviceBookEntry) = e.alias.isBlank() || e.alias == e.target || e.alias == remoteName
+            val customAlias = others.firstOrNull { !isDefaultAlias(it) }?.alias
+            if (customAlias != null && (preferOtherAlias || isDefaultAlias(kept))) kept = kept.copy(alias = customAlias)
+            for (other in others) {
+                // 手填的地址只此一份，放进备注免得丢了；设备码另有字段，连接串会过期。
+                val isAddress = extractNineDigitCode(other.target).isEmpty() &&
+                    !other.target.startsWith("openuu://") && other.target != key && other.target != kept.target
+                val lines = listOf(other.notes, if (isAddress) other.displayTarget else "")
+                    .filter { it.isNotEmpty() && !kept.notes.contains(it) }
+                kept = kept.copy(
+                    savedPin = kept.savedPin.ifEmpty { other.savedPin },
+                    deviceCode = kept.deviceCode.ifEmpty { other.deviceCode },
+                    favorite = kept.favorite || other.favorite,
+                    lastConnectedMs = maxOf(kept.lastConnectedMs, other.lastConnectedMs),
+                    notes = (listOf(kept.notes).filter { it.isNotEmpty() } + lines).joinToString("\n")
+                )
+            }
+            val removed = others.map { it.id }.toSet()
+            return entries.filterNot { it.id in removed }.map { if (it.id == kept.id) kept else it }
+        }
+
         fun isDeviceCodeLike(raw: String): Boolean {
             val clean = raw.trim()
             return clean.isNotEmpty() && clean.all { (it in '0'..'9') || it.isWhitespace() }

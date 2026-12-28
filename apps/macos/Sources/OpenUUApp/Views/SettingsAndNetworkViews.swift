@@ -188,6 +188,15 @@ struct SecurityAndPermissionsView: View {
                                             .foregroundStyle(.secondary)
                                     }
                                     Spacer()
+                                    if state.autoUnlockEnabled && peer.allow_inbound {
+                                        Toggle(L10n.t("settings.peer_auto_unlock"), isOn: Binding(
+                                            get: { peer.allow_auto_unlock },
+                                            set: { state.setPeerAutoUnlock(peer, allowed: $0) }
+                                        ))
+                                        .font(.system(size: 11.5))
+                                        .toggleStyle(.switch)
+                                        .controlSize(.mini)
+                                    }
                                     Button(L10n.t("settings.revoke_trust")) {
                                         state.revokeTrustedPeer(peer)
                                     }

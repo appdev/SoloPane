@@ -2866,6 +2866,7 @@ private final class HostLockOverlayBannerView: NSView {
         case "no_secret": return L10n.t("lock.hint_no_secret")
         case "needs_helper": return L10n.t("lock.hint_needs_helper")
         case "needs_accessibility": return L10n.t("lock.hint_needs_accessibility")
+        case "peer_not_allowed": return L10n.t("lock.hint_peer_not_allowed")
         case "untrusted_peer": return L10n.t("lock.hint_untrusted")
         case "rate_limited": return L10n.t("lock.hint_rate_limited")
         case "wrong_secret": return L10n.t("lock.hint_wrong_secret")

@@ -26,6 +26,8 @@ export class TrustedPeerModel {
 }
 
 export class IdentitySnapshot {
+  // 对方在本次连接里证明过的公钥，没能证明时为空
+  active_peer_key?: string | null = null;
   device_id: string = '';
   device_name: string = '';
   device_code: string = '';

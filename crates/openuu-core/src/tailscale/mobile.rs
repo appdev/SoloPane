@@ -32,6 +32,10 @@ pub fn enabled() -> bool {
     MODE.load(Ordering::Acquire) != 0
 }
 
+pub fn only() -> bool {
+    MODE.load(Ordering::Acquire) == 2
+}
+
 // CGNAT alone is not evidence of a VPN. Probe route selection without sending
 // a packet and require the source address to belong to a tunnel interface.
 pub fn tunnel_source(destination: IpAddr) -> Option<IpAddr> {

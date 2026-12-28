@@ -68,8 +68,9 @@ export function listPeersJson(): string {
   return hasNative() ? RawNative.listPeersJson() : '[]';
 }
 
-export function connectSmart(target: string, defaultPort: number, pin: string): number {
-  return hasNative() ? RawNative.connectSmart(target, defaultPort, pin) : -1;
+// 有公钥就按公钥找设备，保存的地址只当线索；公钥为空时按目标原样连接
+export function connectDevice(key: string, savedTarget: string, defaultPort: number, pin: string): number {
+  return hasNative() ? RawNative.connectDevice(key, savedTarget, defaultPort, pin) : -1;
 }
 
 export function disconnect(): void {
@@ -80,8 +81,8 @@ export function probeDevicesOnline(queriesJson: string): number {
   return hasNative() ? RawNative.probeDevicesOnline(queriesJson) : 0;
 }
 
-export function diagnoseTarget(target: string, defaultPort: number, pin: string): number {
-  return hasNative() ? RawNative.diagnoseTarget(target, defaultPort, pin) : 0;
+export function diagnoseDevice(key: string, savedTarget: string, defaultPort: number, pin: string): number {
+  return hasNative() ? RawNative.diagnoseDevice(key, savedTarget, defaultPort, pin) : 0;
 }
 
 export function diagnoseActiveSession(): number {

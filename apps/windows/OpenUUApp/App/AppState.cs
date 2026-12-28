@@ -846,7 +846,11 @@ public sealed class AppState : ObservableBase, IDisposable
         HostBridge = new OpenUUBridge(configDir: customConfigDir);
         ProbeBridge = new OpenUUBridge(configDir: customConfigDir);
         DiagBridge = new OpenUUBridge(configDir: customConfigDir);
-        DeviceBook = new DeviceBookStore(appDataDir);
+        DeviceBook = new DeviceBookStore(appDataDir)
+        {
+            IsInUse = id => _sessions.TryGetValue(id, out var s) && (s.IsConnected || s.IsConnecting),
+            OnMerged = HandleMergedDevices
+        };
         SyncHostDiagState();
 
         OpenUULogger.Shared.OnEntryAppended = entry =>
@@ -1467,7 +1471,7 @@ public sealed class AppState : ObservableBase, IDisposable
         sess.Port = port;
         sess.Bridge.SetWanConfig(CurrentWanConfigModel());
         SelectedSessionId = sess.Id;
-        sess.Connect(password, autoOpenDesktop);
+        sess.Connect(password, autoOpenDesktop, asTyped: true);
         RefreshConnectedSessionsList();
         return sess;
     }
@@ -1541,6 +1545,20 @@ public sealed class AppState : ObservableBase, IDisposable
         OnSessionStatsChanged();
     }
 
+    /// <summary>重复条目并掉之后，清掉它们留下的空闲会话，并把选中项指到保留的那条。</summary>
+    private void HandleMergedDevices(IReadOnlyList<string> removed, string kept)
+    {
+        foreach (string id in removed)
+        {
+            if (_sessions.Remove(id, out var sess))
+                sess.Dispose();
+            _activeSessionOrder.Remove(id);
+            if (SelectedSessionId == id)
+                SelectedSessionId = kept;
+            PurgeDiagnosticsCache(id);
+        }
+    }
+
     private RemotePeerSession EnsureSession(ManagedRemoteDevice device)
     {
         if (_sessions.TryGetValue(device.Id, out var existing))
@@ -1564,6 +1582,8 @@ public sealed class AppState : ObservableBase, IDisposable
             ShowDebugHud = _showDebugHud,
             MapCtrlToMacCommandPref = _mapCtrlToMacCommand
         };
+        string savedId = device.Id;
+        sess.SavedKey = () => DeviceBook.Devices.FirstOrDefault(d => d.Id == savedId)?.RemoteKey ?? "";
         sess.ApplyStreamQuality(_defaultQualityMode);
         sess.ApplySingleWindowMouseMode(_defaultSingleWindowMouseMode, notifyOwner: false);
         sess.OnSingleWindowMouseModeChanged = mode => DefaultSingleWindowMouseMode = mode;
@@ -1581,7 +1601,7 @@ public sealed class AppState : ObservableBase, IDisposable
             SelectedSessionId = failedSess.Id;
             OnPropertyChanged(nameof(QuickStatusSession));
         };
-        sess.OnConnected = (connectedSess, remoteName, remoteDevId) =>
+        sess.OnConnected = (connectedSess, remoteName, remoteDevId, remoteKey) =>
         {
             ClipboardSync.Start();
             ClipboardSync.ResetPeerState(connectedSess.Bridge);
@@ -1595,6 +1615,7 @@ public sealed class AppState : ObservableBase, IDisposable
                 connectedSess.Id,
                 remoteName,
                 remoteDevId,
+                remoteKey,
                 connectedSess.Target,
                 connectedSess.Port,
                 QuickConnectPassword
@@ -1740,7 +1761,7 @@ public sealed class AppState : ObservableBase, IDisposable
                 Id = d.Id,
                 Target = DeviceCodeFormatter.SanitizeForUse(d.Target),
                 Pin = d.SavedPassword,
-                EndpointId = matchedTrusted?.EndpointId ?? ""
+                EndpointId = string.IsNullOrEmpty(d.RemoteKey) ? matchedTrusted?.EndpointId ?? "" : d.RemoteKey
             };
         }).ToList();
 
@@ -1948,6 +1969,27 @@ public sealed class AppState : ObservableBase, IDisposable
         RefreshIdentitySnapshot();
         StatusLog = L10n.F("state.trust_revoked", peer.DeviceName);
         StateMutated?.Invoke();
+    }
+
+    /// <summary>Auto-unlock only runs in the service host, so the setting lives in its identity store.</summary>
+    public async Task SetPeerAutoUnlockAsync(TrustedPeerModel peer, bool allowed)
+    {
+        if (!IsServiceModeActive) return;
+        var resp = await ServiceIpcClient.SendAsync(new ServiceIpcRequest
+        {
+            Cmd = "set_peer_auto_unlock",
+            DeviceId = peer.DeviceId,
+            Allowed = allowed,
+            SinceLogId = _lastServiceLogId
+        }, 3000).ConfigureAwait(false);
+        System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
+        {
+            if (resp?.Status != null)
+                ApplyServiceStatus(resp.Status, syncWanFields: false);
+            if (resp?.Ok != true)
+                StatusLog = L10n.F("state.peer_auto_unlock_failed", peer.DeviceName);
+            StateMutated?.Invoke();
+        });
     }
 
     // ========================================================================
@@ -2177,7 +2219,11 @@ public sealed class AppState : ObservableBase, IDisposable
                 if (sSnap == null) continue;
                 foreach (var p in sSnap.TrustedPeers)
                 {
-                    if (!merged.TryGetValue(p.DeviceId, out var ex) || p.LastConnectedMs >= ex.LastConnectedMs)
+                    merged.TryGetValue(p.DeviceId, out var ex);
+                    // Inbound permissions belong to the service host, not to this process.
+                    p.AllowInbound = ex?.AllowInbound ?? false;
+                    p.AllowAutoUnlock = ex?.AllowAutoUnlock ?? false;
+                    if (ex == null || p.LastConnectedMs >= ex.LastConnectedMs)
                         merged[p.DeviceId] = p;
                 }
             }
@@ -2978,8 +3024,9 @@ public sealed class AppState : ObservableBase, IDisposable
 
         string cleanTarget = DeviceCodeFormatter.SanitizeForUse(device.Target);
         string devId = device.Id;
-        bool okStart = DiagBridge.DiagnoseTarget(
-            target: cleanTarget,
+        bool okStart = DiagBridge.DiagnoseDevice(
+            key: device.RemoteKey ?? "",
+            savedTarget: cleanTarget,
             defaultPort: device.Port,
             pin: effectivePin,
             onProgress: step =>

@@ -337,6 +337,7 @@ impl SessionWindowController {
                             "no_secret" => tr("🔒 被控端已锁屏（尚未保存解锁凭据）", "🔒 Remote host locked (no secret saved)"),
                             "needs_helper" => tr("🔒 被控端已锁屏（需在被控端批准解锁助手）", "🔒 Remote host locked (host helper needs approval)"),
                             "needs_accessibility" => tr("🔒 被控端已锁屏（被控端解锁助手缺少辅助功能权限）", "🔒 Remote host locked (host unlock helper lacks Accessibility permission)"),
+                            "peer_not_allowed" => tr("🔒 被控端已锁屏（被控端未允许本设备自动解锁）", "🔒 Remote host locked (this device is not allowed to auto-unlock)"),
                             "untrusted_peer" => tr("🔒 被控端已锁屏（新配对设备重连后生效）", "🔒 Remote host locked (reconnect as trusted peer)"),
                             "rate_limited" => tr("🔒 解锁过于频繁，请稍后重试", "🔒 Unlock rate-limited; retry shortly"),
                             "wrong_secret" => tr("⚠️ 自动解锁失败：被控端凭据无效", "⚠️ Auto-unlock failed: invalid credential"),

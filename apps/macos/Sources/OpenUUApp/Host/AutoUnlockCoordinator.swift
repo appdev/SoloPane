@@ -403,7 +403,7 @@ final class AutoUnlockCoordinator: ObservableObject {
         lastAttemptDate = .distantPast
     }
 
-    func evaluateEligibility(enabledOnHost: Bool, peerTrusted: Bool) -> (Bool, String) {
+    func evaluateEligibility(enabledOnHost: Bool, peerAllowed: Bool, peerTrusted: Bool) -> (Bool, String) {
         if signingKind == .adhoc {
             return (false, "unsupported")
         }
@@ -418,6 +418,9 @@ final class AutoUnlockCoordinator: ObservableObject {
         }
         if !hasPostEventAccess {
             return (false, "needs_accessibility")
+        }
+        if !peerAllowed {
+            return (false, "peer_not_allowed")
         }
         if !peerTrusted {
             return (false, "untrusted_peer")

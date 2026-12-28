@@ -2261,6 +2261,7 @@ public partial class ProxyWindow : Window
             "no_secret" => L10n.T("lock.hint_no_secret"),
             "needs_helper" => L10n.T("lock.hint_needs_helper"),
             "needs_accessibility" => L10n.T("lock.hint_needs_accessibility"),
+            "peer_not_allowed" => L10n.T("lock.hint_peer_not_allowed"),
             "untrusted_peer" => L10n.T("lock.hint_untrusted"),
             "rate_limited" => L10n.T("lock.hint_rate_limited"),
             "wrong_secret" => L10n.T("lock.hint_wrong_secret"),

@@ -1856,14 +1856,35 @@ public partial class MainWindow : Window
             var revokeBtn = new System.Windows.Controls.Button
             {
                 Content = L10n.T("sec.revoke_trust"),
-                HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
                 Padding = new Thickness(10, 3, 10, 3),
                 FontSize = 11,
                 Style = (Style)FindResource("SecondaryButtonStyle")
             };
             var capturedTp = tp;
             revokeBtn.Click += (_, _) => _state.RevokeTrustedPeer(capturedTp);
-            row.Children.Add(revokeBtn);
+
+            var right = new StackPanel
+            {
+                Orientation = System.Windows.Controls.Orientation.Horizontal,
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Right
+            };
+            if (_state.IsServiceModeActive && _state.AutoUnlockEnabled && tp.AllowInbound)
+            {
+                var unlockCheck = new System.Windows.Controls.CheckBox
+                {
+                    Content = L10n.T("sec.peer_auto_unlock"),
+                    IsChecked = tp.AllowAutoUnlock,
+                    FontSize = 11.5,
+                    Foreground = (SolidColorBrush)FindResource("TextSecondary"),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 12, 0)
+                };
+                unlockCheck.Click += async (_, _) =>
+                    await _state.SetPeerAutoUnlockAsync(capturedTp, unlockCheck.IsChecked == true);
+                right.Children.Add(unlockCheck);
+            }
+            right.Children.Add(revokeBtn);
+            row.Children.Add(right);
 
             TrustedPeersListPanel.Children.Add(row);
         }

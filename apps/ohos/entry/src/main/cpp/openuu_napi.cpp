@@ -1194,13 +1194,14 @@ napi_value NapiListPeersJson(napi_env env, napi_callback_info /*info*/) {
     return MakeString(env, TakeRustString(openuu_list_peers_json(g_rt)));
 }
 
-napi_value NapiConnectSmart(napi_env env, napi_callback_info info) {
-    size_t argc = 3;
-    napi_value argv[3] = {};
+napi_value NapiConnectDevice(napi_env env, napi_callback_info info) {
+    size_t argc = 4;
+    napi_value argv[4] = {};
     napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
-    std::string target = (argc > 0) ? NapiGetString(env, argv[0]) : "";
-    uint16_t port = static_cast<uint16_t>((argc > 1) ? NapiGetUint32(env, argv[1], 39481) : 39481);
-    std::string pin = (argc > 2) ? NapiGetString(env, argv[2]) : "";
+    std::string key = (argc > 0) ? NapiGetString(env, argv[0]) : "";
+    std::string target = (argc > 1) ? NapiGetString(env, argv[1]) : "";
+    uint16_t port = static_cast<uint16_t>((argc > 2) ? NapiGetUint32(env, argv[2], 39481) : 39481);
+    std::string pin = (argc > 3) ? NapiGetString(env, argv[3]) : "";
 
     ClearAllWindowDecoders();
 
@@ -1212,9 +1213,10 @@ napi_value NapiConnectSmart(napi_env env, napi_callback_info info) {
     if (!rt) return MakeInt32(env, -1);
 
     // Run blocking smart connect handshake on a detached worker so ArkUI main thread never stalls!
-    std::thread([rt, target, port, pin]() {
-        int32_t rc = openuu_connect_smart(
+    std::thread([rt, key, target, port, pin]() {
+        int32_t rc = openuu_connect_device(
             rt,
+            key.c_str(),
             target.c_str(),
             port,
             pin.c_str(),
@@ -1259,17 +1261,18 @@ napi_value NapiProbeDevicesOnline(napi_env env, napi_callback_info info) {
     return MakeInt32(env, openuu_probe_devices_online(g_rt, q.c_str(), &OnRustProbeResult, nullptr));
 }
 
-napi_value NapiDiagnoseTarget(napi_env env, napi_callback_info info) {
-    size_t argc = 3;
-    napi_value argv[3] = {};
+napi_value NapiDiagnoseDevice(napi_env env, napi_callback_info info) {
+    size_t argc = 4;
+    napi_value argv[4] = {};
     napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
-    std::string target = (argc > 0) ? NapiGetString(env, argv[0]) : "";
-    uint16_t port = static_cast<uint16_t>((argc > 1) ? NapiGetUint32(env, argv[1], 39481) : 39481);
-    std::string pin = (argc > 2) ? NapiGetString(env, argv[2]) : "";
+    std::string key = (argc > 0) ? NapiGetString(env, argv[0]) : "";
+    std::string target = (argc > 1) ? NapiGetString(env, argv[1]) : "";
+    uint16_t port = static_cast<uint16_t>((argc > 2) ? NapiGetUint32(env, argv[2], 39481) : 39481);
+    std::string pin = (argc > 3) ? NapiGetString(env, argv[3]) : "";
     std::lock_guard<std::mutex> lock(g_rt_mu);
     if (!g_rt) return MakeInt32(env, -1);
-    return MakeInt32(env, openuu_diagnose_target(
-        g_rt, target.c_str(), port, pin.c_str(), &OnRustDiagProgress, &OnRustDiagResult, nullptr));
+    return MakeInt32(env, openuu_diagnose_device(
+        g_rt, key.c_str(), target.c_str(), port, pin.c_str(), &OnRustDiagProgress, &OnRustDiagResult, nullptr));
 }
 
 napi_value NapiDiagnoseActiveSession(napi_env env, napi_callback_info /*info*/) {
@@ -1640,11 +1643,11 @@ napi_value InitModule(napi_env env, napi_value exports) {
         {"removeTrustedPeer", nullptr, NapiRemoveTrustedPeer, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"startDiscovery", nullptr, NapiStartDiscovery, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"listPeersJson", nullptr, NapiListPeersJson, nullptr, nullptr, nullptr, napi_default, nullptr},
-        {"connectSmart", nullptr, NapiConnectSmart, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"connectDevice", nullptr, NapiConnectDevice, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"disconnect", nullptr, NapiDisconnect, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"notifyNetworkChange", nullptr, NapiNotifyNetworkChange, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"probeDevicesOnline", nullptr, NapiProbeDevicesOnline, nullptr, nullptr, nullptr, napi_default, nullptr},
-        {"diagnoseTarget", nullptr, NapiDiagnoseTarget, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"diagnoseDevice", nullptr, NapiDiagnoseDevice, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"diagnoseActiveSession", nullptr, NapiDiagnoseActiveSession, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"cancelDiagnosis", nullptr, NapiCancelDiagnosis, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"checkUpdate", nullptr, NapiCheckUpdate, nullptr, nullptr, nullptr, napi_default, nullptr},

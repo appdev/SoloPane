@@ -622,6 +622,13 @@ final class AppState: ObservableObject {
         tailscale.start(endpoint: hostBridge.getIdentitySnapshot()?.endpoint_id ?? "") { json in
             OpenUUBridge.setTailscaleRoutes(json)
         }
+        deviceBook.isInUse = { [weak self] id in
+            guard let phase = self?.sessions[id]?.phase else { return false }
+            return phase.isConnected || phase.isConnecting
+        }
+        deviceBook.onMerged = { [weak self] removed, kept in
+            self?.handleMergedDevices(removed: removed, kept: kept)
+        }
         setupHostCallbacks()
         setupSharedManagers()
     }
@@ -696,6 +703,7 @@ final class AppState: ObservableObject {
         let peerTrusted = hostBridge.getHostActivePeerTrusted() == 1
         let (avail, hint) = autoUnlockCoordinator.evaluateEligibility(
             enabledOnHost: autoUnlockEnabled,
+            peerAllowed: hostBridge.isHostActivePeerAutoUnlockAllowed(),
             peerTrusted: peerTrusted
         )
         let phase: UInt32 = phaseOverride ?? (locked ? (autoUnlockCoordinator.isUnlocking ? 3 : 2) : 1)
@@ -751,6 +759,7 @@ final class AppState: ObservableObject {
         let peerTrusted = hostBridge.getHostActivePeerTrusted() == 1
         let (avail, hint) = autoUnlockCoordinator.evaluateEligibility(
             enabledOnHost: autoUnlockEnabled,
+            peerAllowed: hostBridge.isHostActivePeerAutoUnlockAllowed(),
             peerTrusted: peerTrusted
         )
         if !avail && hint != "needs_accessibility" {
@@ -788,6 +797,7 @@ final class AppState: ObservableObject {
         }
         let (avail, hint) = autoUnlockCoordinator.evaluateEligibility(
             enabledOnHost: autoUnlockEnabled,
+            peerAllowed: hostBridge.isHostActivePeerAutoUnlockAllowed(),
             peerTrusted: peerTrusted
         )
         if !avail && hint == "needs_accessibility" && allowAccessibilityRecheck {
@@ -1652,7 +1662,7 @@ final class AppState: ObservableObject {
         sess.port = port
         sess.bridge.setWanConfig(currentWanConfigModel())
         selectedSessionID = sess.id
-        sess.connect(password: password, autoOpenDesktop: autoOpenDesktop)
+        sess.connect(password: password, autoOpenDesktop: autoOpenDesktop, asTyped: true)
     }
 
     /// Connect directly to a LAN-discovered peer in 1 click.
@@ -1720,6 +1730,18 @@ final class AppState: ObservableObject {
         statusLog = L10n.f("log.deleted_device", device.alias)
     }
 
+    /// 重复条目并掉之后，清掉它们留下的空闲会话，并把选中项指到保留的那条。
+    private func handleMergedDevices(removed: [String], kept: String) {
+        for id in removed {
+            sessions.removeValue(forKey: id)?.disconnect()
+            activeSessionOrder.removeAll { $0 == id }
+            if selectedSessionID == id {
+                selectedSessionID = kept
+            }
+            purgeDiagnosticsCache(for: id)
+        }
+    }
+
     private func ensureSession(for device: ManagedRemoteDevice) -> RemotePeerSession {
         if let existing = sessions[device.id] {
             if !activeSessionOrder.contains(device.id) {
@@ -1737,6 +1759,9 @@ final class AppState: ObservableObject {
             dockProxyManager: dockProxyManager,
             wanConfig: currentWanConfigModel()
         )
+        sess.savedKey = { [weak self, id = device.id] in
+            self?.deviceBook.devices.first { $0.id == id }?.remoteKey ?? ""
+        }
         sess.showDebugHUD = showDebugHUD
         sess.qualityMode = defaultQualityMode
         sess.singleWindowMouseMode = defaultSingleWindowMouseMode
@@ -1764,7 +1789,7 @@ final class AppState: ObservableObject {
         sess.onDisconnected = { [weak self] disconnectedSess in
             self?.notifyClipboardPeerDisconnected(bridge: disconnectedSess.bridge)
         }
-        sess.onConnected = { [weak self] connectedSess, remoteName, remoteDevID in
+        sess.onConnected = { [weak self] connectedSess, remoteName, remoteDevID, remoteKey in
             guard let self else { return }
             self.reconcileClipboardSyncState()
             self.clipboardSync.resetPeerState(connectedSess.bridge)
@@ -1773,6 +1798,7 @@ final class AppState: ObservableObject {
                 existingID: connectedSess.id,
                 remoteName: remoteName,
                 remoteDeviceID: remoteDevID,
+                remoteKey: remoteKey,
                 target: connectedSess.target,
                 port: connectedSess.port,
                 passwordUsed: self.quickConnectPassword
@@ -1960,11 +1986,12 @@ final class AppState: ObservableObject {
                 (!d.remoteDeviceID.isEmpty && tp.device_id == d.remoteDeviceID)
                     || (!d.deviceCode.isEmpty && tp.device_code == d.deviceCode)
             }
+            let savedKey = d.remoteKey ?? ""
             return DeviceProbeQueryModel(
                 id: d.id,
                 target: DeviceCodeFormatter.sanitizeForUse(d.target),
                 pin: d.savedPassword,
-                endpoint_id: matchedTrusted?.endpoint_id ?? ""
+                endpoint_id: savedKey.isEmpty ? matchedTrusted?.endpoint_id ?? "" : savedKey
             )
         }
         guard !queries.isEmpty else { return }
@@ -2628,8 +2655,9 @@ final class AppState: ObservableObject {
 
         let cleanTarget = DeviceCodeFormatter.sanitizeForUse(device.target)
         let targetID = device.id
-        let started = diagBridge.diagnoseTarget(
-            target: cleanTarget,
+        let started = diagBridge.diagnoseDevice(
+            key: device.remoteKey ?? "",
+            savedTarget: cleanTarget,
             defaultPort: device.port,
             pin: effectivePin,
             onProgress: { [weak self] step in
@@ -2766,6 +2794,14 @@ final class AppState: ObservableObject {
         }
         refreshIdentitySnapshot()
         statusLog = L10n.f("log.revoked_trust", peer.device_name)
+    }
+
+    func setPeerAutoUnlock(_ peer: TrustedPeerModel, allowed: Bool) {
+        if !hostBridge.setPeerAutoUnlock(deviceID: peer.device_id, allowed: allowed) {
+            statusLog = L10n.f("log.peer_auto_unlock_failed", peer.device_name)
+        }
+        refreshIdentitySnapshot()
+        pushHostLockStateToClient()
     }
 
     // MARK: - Permissions, Display & Diagnostics

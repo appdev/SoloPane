@@ -123,6 +123,10 @@ pub struct TrustedPeer {
     /// default to `false` so remote hosts we control cannot control our machine back (#22).
     #[serde(default)]
     pub allow_inbound: bool,
+    /// Whether this peer may trigger lock-screen auto-unlock on this Host.
+    /// Off until the user turns it on locally; pairing or reconnecting never sets it.
+    #[serde(default)]
+    pub allow_auto_unlock: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -403,6 +407,7 @@ impl DeviceIdentity {
             if same_key && existing.allow_inbound {
                 peer.allow_inbound = true;
             }
+            peer.allow_auto_unlock = same_key && existing.allow_auto_unlock;
             if peer.cert_fingerprint.is_empty() {
                 peer.cert_fingerprint = existing.cert_fingerprint.clone();
             }
@@ -440,6 +445,30 @@ impl DeviceIdentity {
             write_identity_atomic(&self.config_path, &serialized)?;
         }
         Ok(removed_mem || removed_disk)
+    }
+
+    /// Grants or withdraws lock-screen auto-unlock for one inbound peer.
+    /// Returns `false` if the peer is unknown or was never authorized inbound.
+    pub fn set_peer_auto_unlock(&mut self, device_id: &str, allowed: bool) -> Result<bool> {
+        let Some(peer) = self.trusted_peers.get(device_id).filter(|p| p.allow_inbound) else {
+            return Ok(false);
+        };
+        let mut updated = peer.clone();
+        updated.allow_auto_unlock = allowed;
+        if !self.config_path.as_os_str().is_empty() {
+            let mut cfg = if self.config_path.exists() {
+                serde_json::from_str(&fs::read_to_string(&self.config_path)?)
+                    .map_err(|e| OpenUUError::Crypto(e.to_string()))?
+            } else {
+                self.rebuild_device_config()
+            };
+            cfg.trusted_peers.insert(device_id.to_string(), updated.clone());
+            let serialized = serde_json::to_string_pretty(&cfg)
+                .map_err(|e| OpenUUError::Crypto(e.to_string()))?;
+            write_identity_atomic(&self.config_path, &serialized)?;
+        }
+        self.trusted_peers.insert(device_id.to_string(), updated);
+        Ok(true)
     }
 
     pub fn set_device_code(&mut self, new_code: String) -> Result<()> {
@@ -481,7 +510,12 @@ impl DeviceIdentity {
                     .map(|old| v.last_connected_ms >= old.last_connected_ms)
                     .unwrap_or(true);
                 if should_replace {
-                    cfg.trusted_peers.insert(k.clone(), v.clone());
+                    let mut peer = v.clone();
+                    // Another process may have withdrawn this since we loaded it. Only
+                    // `set_peer_auto_unlock` can grant it, so a stale copy must not.
+                    peer.allow_auto_unlock &=
+                        cfg.trusted_peers.get(k).is_some_and(|old| old.allow_auto_unlock);
+                    cfg.trusted_peers.insert(k.clone(), peer);
                 }
             }
             self.trusted_peers = cfg.trusted_peers.clone();
@@ -703,6 +737,63 @@ mod tests {
         loaded.config_path = dir.join("identity.json").join("invalid");
         assert!(loaded.set_wan_config(cfg).is_err());
         assert!(loaded.wan_config.allow_direct_interface);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn auto_unlock_is_granted_per_peer_and_bound_to_its_key() {
+        let dir = std::env::temp_dir().join(format!("openuu-unlock-{}", Uuid::new_v4()));
+        let load = || DeviceIdentity::load_or_create(Some(&dir), None).unwrap();
+        let peer = |id: &str, key: &str, inbound: bool| TrustedPeer {
+            device_id: id.into(),
+            device_name: id.into(),
+            cert_fingerprint: String::new(),
+            endpoint_id: key.into(),
+            device_code: String::new(),
+            last_relay_url: String::new(),
+            last_ticket: String::new(),
+            last_connected_ms: now_epoch_ms(),
+            allow_inbound: inbound,
+            allow_auto_unlock: false,
+        };
+        // Records written by older versions carry no grant.
+        let old: TrustedPeer =
+            serde_json::from_str(r#"{"device_id":"a","device_name":"a","allow_inbound":true}"#)
+                .unwrap();
+        assert!(!old.allow_auto_unlock);
+
+        let mut id = load();
+        id.trust_peer(peer("a", "key-a", true)).unwrap();
+        id.trust_peer(peer("b", "key-b", true)).unwrap();
+        id.trust_peer(peer("out", "key-out", false)).unwrap();
+        // Pairing and reconnecting never grant it.
+        id.trust_peer(peer("a", "key-a", true)).unwrap();
+        assert!(id.trusted_peers.values().all(|p| !p.allow_auto_unlock));
+        assert!(!id.set_peer_auto_unlock("missing", true).unwrap());
+        assert!(!id.set_peer_auto_unlock("out", true).unwrap());
+
+        assert!(id.set_peer_auto_unlock("a", true).unwrap());
+        id.trust_peer(peer("a", "key-a", true)).unwrap();
+        assert!(load().trusted_peers["a"].allow_auto_unlock);
+        assert!(!load().trusted_peers["b"].allow_auto_unlock);
+
+        // A copy loaded before the grant was withdrawn must not restore it.
+        let mut stale = load();
+        assert!(id.set_peer_auto_unlock("a", false).unwrap());
+        stale.trust_peer(peer("a", "key-a", true)).unwrap();
+        assert!(!stale.trusted_peers["a"].allow_auto_unlock);
+        assert!(!load().trusted_peers["a"].allow_auto_unlock);
+
+        // The same device id with another key has to be granted again.
+        assert!(id.set_peer_auto_unlock("a", true).unwrap());
+        id.trust_peer(peer("a", "other-key", true)).unwrap();
+        assert!(!load().trusted_peers["a"].allow_auto_unlock);
+
+        // Removing and pairing again starts from the default.
+        assert!(id.set_peer_auto_unlock("b", true).unwrap());
+        id.remove_trusted_peer("b").unwrap();
+        id.trust_peer(peer("b", "key-b", true)).unwrap();
+        assert!(!load().trusted_peers["b"].allow_auto_unlock);
         fs::remove_dir_all(dir).unwrap();
     }
 

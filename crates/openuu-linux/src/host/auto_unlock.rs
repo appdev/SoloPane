@@ -103,6 +103,7 @@ impl LinuxAutoUnlocker {
         &self,
         enabled_on_host: bool,
         method: AutoUnlockMethod,
+        peer_allowed: bool,
         peer_trusted: bool,
     ) -> (bool, &'static str) {
         if !enabled_on_host || self.is_circuit_tripped() {
@@ -110,6 +111,9 @@ impl LinuxAutoUnlocker {
         }
         if method == AutoUnlockMethod::KeyInject && !self.has_secret() {
             return (false, "no_secret");
+        }
+        if !peer_allowed {
+            return (false, "peer_not_allowed");
         }
         if !peer_trusted {
             return (false, "untrusted_peer");

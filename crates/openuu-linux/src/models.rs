@@ -174,10 +174,19 @@ pub struct TrustedPeerModel {
     pub last_ticket: String,
     #[serde(default)]
     pub last_connected_ms: u64,
+    #[serde(default)]
+    pub allow_inbound: bool,
+    #[serde(default)]
+    pub allow_auto_unlock: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct IdentitySnapshot {
+    #[serde(default)]
+    pub active_peer_id: Option<String>,
+    /// 对方在本次连接里证明过的公钥，没能证明时为空。
+    #[serde(default)]
+    pub active_peer_key: Option<String>,
     #[serde(default)]
     pub device_id: String,
     #[serde(default)]

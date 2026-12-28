@@ -39,6 +39,7 @@ pub trait HostUiController: Send + Sync {
         method: crate::models::AutoUnlockMethod,
         relock: bool,
     );
+    fn set_peer_auto_unlock(&self, device_id: &str, allowed: bool) -> bool;
     fn save_unlock_secret(&self, password: &str) -> Result<(), String>;
     fn clear_unlock_secret(&self);
     fn has_unlock_secret(&self) -> bool;
@@ -283,6 +284,7 @@ impl MainWindow {
 
         mw.refresh_identity_and_status();
         mw.refresh_lan_peers();
+        mw.device_book.sync_trusted(&mw.core.identity_snapshot().trusted_peers);
         mw.refresh_device_book(None);
         mw.refresh_permissions_and_trusted();
 
@@ -468,7 +470,7 @@ impl MainWindow {
                 let target = te.text().trim().to_string();
                 let pin = pe.text().trim().to_string();
                 if !target.is_empty() {
-                    m.launch_client_session(&target, &pin, "");
+                    m.launch_client_session("", &target, &pin, "");
                 }
             });
         }
@@ -982,8 +984,8 @@ impl MainWindow {
         let (auto_unlock_row, auto_unlock_sw) = make_switch_row(
             tr("启用锁屏自动解锁", "Lock-Screen Auto-Unlock"),
             Some(tr(
-                "仅信任的老设备打开远程应用时触发",
-                "Triggered only by previously trusted controllers",
+                "仅对信任列表中逐台允许的设备生效",
+                "Only for devices you allow individually in the trusted device list",
             )),
             self.prefs.borrow().auto_unlock_enabled,
         );
@@ -1314,15 +1316,16 @@ impl MainWindow {
         scroller
     }
 
-    fn launch_client_session(self: &Rc<Self>, target: &str, pin: &str, alias: &str) {
+    fn launch_client_session(self: &Rc<Self>, key: &str, target: &str, pin: &str, alias: &str) {
         let cfg_dir = app_config_dir();
         let port = self.prefs.borrow().host_port;
         let q_mode = self.prefs.borrow().quality_mode;
 
-        match RemotePeerSession::connect(target, port, pin, Some(&cfg_dir), q_mode) {
+        match RemotePeerSession::connect_device(key, target, port, pin, Some(&cfg_dir), q_mode) {
             Ok(session) => {
                 self.device_book.upsert(target, alias, pin, "", "");
                 self.refresh_device_book(None);
+                self.confirm_identity_when_connected(session.clone());
                 let win_ctrl =
                     SessionWindowController::present(&self.app, session, self.prefs.clone());
                 self.active_sessions.borrow_mut().push(win_ctrl);
@@ -1331,6 +1334,33 @@ impl MainWindow {
                 self.host_status_label.set_text(&err);
             }
         }
+    }
+
+    /// connect_device 在握手完成前就会返回，等核心给出当前对端后再认设备。
+    fn confirm_identity_when_connected(self: &Rc<Self>, session: Arc<RemotePeerSession>) {
+        let m = self.clone();
+        glib::MainContext::default().spawn_local(async move {
+            for _ in 0..120 {
+                glib::timeout_future(std::time::Duration::from_millis(500)).await;
+                if session.is_closed() {
+                    return;
+                }
+                let snap = session.bridge().identity_snapshot();
+                let Some(peer_id) = snap.active_peer_id else {
+                    continue;
+                };
+                let name = snap
+                    .trusted_peers
+                    .iter()
+                    .find(|p| p.device_id == peer_id)
+                    .map(|p| p.device_name.clone())
+                    .unwrap_or_default();
+                let key = snap.active_peer_key.unwrap_or_default();
+                m.device_book.confirm_identity(session.target(), &key, &name);
+                m.refresh_device_book(None);
+                return;
+            }
+        });
     }
 
     fn refresh_identity_and_status(&self) {
@@ -1423,7 +1453,7 @@ impl MainWindow {
             let pe = pin_entry.clone();
             btn.connect_clicked(move |_| {
                 let p = pe.text().trim().to_string();
-                m.launch_client_session(&target, &p, &alias);
+                m.launch_client_session("", &target, &p, &alias);
             });
 
             row.append(&info);
@@ -1482,11 +1512,12 @@ impl MainWindow {
 
             {
                 let m = self.clone();
+                let key = dev.endpoint_id.clone();
                 let t = dev.target.clone();
                 let p = dev.pin.clone();
                 let a = dev.alias.clone();
                 conn_btn.connect_clicked(move |_| {
-                    m.launch_client_session(&t, &p, &a);
+                    m.launch_client_session(&key, &t, &p, &a);
                 });
             }
             {
@@ -1574,6 +1605,25 @@ impl MainWindow {
             });
 
             row.append(&lbl);
+            if peer.allow_inbound {
+                let unlock_lbl = gtk4::Label::new(Some(tr("允许自动解锁", "Allow auto-unlock")));
+                unlock_lbl.add_css_class("dim-label");
+                let unlock_sw = gtk4::Switch::new();
+                unlock_sw.set_valign(gtk4::Align::Center);
+                unlock_sw.set_active(peer.allow_auto_unlock);
+                let hc = self.host_ctrl.clone();
+                let did = peer.device_id.clone();
+                unlock_sw.connect_state_set(move |sw, allowed| {
+                    if !hc.set_peer_auto_unlock(&did, allowed) {
+                        // Not saved: keep showing the stored value.
+                        sw.set_active(sw.state());
+                        return glib::Propagation::Stop;
+                    }
+                    glib::Propagation::Proceed
+                });
+                row.append(&unlock_lbl);
+                row.append(&unlock_sw);
+            }
             row.append(&rev_btn);
             self.trusted_list_box.append(&row);
         }

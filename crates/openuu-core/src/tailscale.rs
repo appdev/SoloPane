@@ -601,6 +601,7 @@ mod tests {
             last_ticket: String::new(),
             last_connected_ms: 1,
             allow_inbound: false,
+            allow_auto_unlock: false,
         };
         let mut net = Network::default();
         assert!(matches!(

@@ -1293,7 +1293,7 @@ private fun buildUnifiedHostRows(
                 trustedPeer = trusted,
                 lanPeer = null,
                 connectAction = { pin ->
-                    viewModel.connectSmart(entry.target, entry.port, pin)
+                    viewModel.connectSmart(entry.target, entry.port, pin, entry.remoteKey.orEmpty())
                 }
             )
         )
@@ -1318,7 +1318,7 @@ private fun buildUnifiedHostRows(
                 trustedPeer = tp,
                 lanPeer = null,
                 connectAction = { pin ->
-                    viewModel.connectSmart(tp.connectTarget, OpenUUConstants.DEFAULT_PORT, pin)
+                    viewModel.connectSmart(tp.connectTarget, OpenUUConstants.DEFAULT_PORT, pin, tp.endpointId)
                 }
             )
         )

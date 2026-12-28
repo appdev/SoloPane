@@ -347,7 +347,7 @@ struct HostsHomeView: View {
                     trustedPeer: trusted,
                     lanPeer: nil,
                     connectAction: { pin in
-                        viewModel.connectSmart(target: entry.target, port: entry.port, pin: pin)
+                        viewModel.connectSmart(target: entry.target, key: entry.remoteKey ?? "", port: entry.port, pin: pin)
                     }
                 )
             )
@@ -369,7 +369,7 @@ struct HostsHomeView: View {
                     trustedPeer: tp,
                     lanPeer: nil,
                     connectAction: { pin in
-                        viewModel.connectSmart(target: tp.preferredTarget, port: OpenUUConstants.defaultPort, pin: pin)
+                        viewModel.connectSmart(target: tp.preferredTarget, key: tp.endpoint_id, port: OpenUUConstants.defaultPort, pin: pin)
                     }
                 )
             )

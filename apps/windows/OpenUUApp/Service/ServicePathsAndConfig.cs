@@ -301,6 +301,7 @@ public sealed class ServiceIpcRequest
     [JsonPropertyName("pin")] public string? Pin { get; set; }
     [JsonPropertyName("strong")] public bool? Strong { get; set; }
     [JsonPropertyName("device_id")] public string? DeviceId { get; set; }
+    [JsonPropertyName("allowed")] public bool? Allowed { get; set; }
     [JsonPropertyName("since_log_id")] public ulong? SinceLogId { get; set; }
     [JsonPropertyName("config")] public ServiceHostConfigPatch? Config { get; set; }
     // Used exclusively by local SYSTEM+Admin named pipe command "set_unlock_secret"; never logged or persisted in JSON.

@@ -241,6 +241,15 @@ impl CoreBridge {
         unsafe { openuu_core::ffi::openuu_remove_trusted_peer(self.rt, c_id.as_ptr()) == 0 }
     }
 
+    pub fn set_peer_auto_unlock(&self, device_id: &str, allowed: bool) -> bool {
+        let Ok(c_id) = CString::new(device_id) else {
+            return false;
+        };
+        unsafe {
+            openuu_core::ffi::openuu_set_peer_auto_unlock(self.rt, c_id.as_ptr(), allowed) == 0
+        }
+    }
+
     pub fn start_discovery(&self) -> bool {
         unsafe { openuu_core::ffi::openuu_start_discovery(self.rt) == 0 }
     }
@@ -307,12 +316,21 @@ impl CoreBridge {
         }
     }
 
-    pub fn connect_smart(&self, target: &str, default_port: u16, pin: &str) -> Result<(), String> {
-        let c_target = CString::new(target.trim()).map_err(|e| e.to_string())?;
+    /// 有公钥就按公钥找设备，保存的地址只当线索；公钥为空时按目标原样连接。
+    pub fn connect_device(
+        &self,
+        key: &str,
+        saved_target: &str,
+        default_port: u16,
+        pin: &str,
+    ) -> Result<(), String> {
+        let c_key = CString::new(key.trim()).map_err(|e| e.to_string())?;
+        let c_target = CString::new(saved_target.trim()).map_err(|e| e.to_string())?;
         let c_pin = CString::new(pin.trim()).map_err(|e| e.to_string())?;
         let rc = unsafe {
-            openuu_core::ffi::openuu_connect_smart(
+            openuu_core::ffi::openuu_connect_device(
                 self.rt,
+                c_key.as_ptr(),
                 c_target.as_ptr(),
                 default_port,
                 c_pin.as_ptr(),
@@ -679,6 +697,10 @@ impl CoreBridge {
 
     pub fn host_active_peer_trusted(&self) -> i32 {
         unsafe { openuu_core::ffi::openuu_host_active_peer_trusted(self.rt) }
+    }
+
+    pub fn host_active_peer_auto_unlock_allowed(&self) -> bool {
+        unsafe { openuu_core::ffi::openuu_host_active_peer_auto_unlock_allowed(self.rt) == 1 }
     }
 
     pub async fn probe_devices_online(&self, queries: &[DeviceProbeQuery]) -> String {

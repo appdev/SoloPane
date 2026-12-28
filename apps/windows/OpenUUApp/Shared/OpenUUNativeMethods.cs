@@ -88,9 +88,10 @@ internal static unsafe class OpenUUNativeMethods
     );
 
     [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern int openuu_connect_smart(
+    internal static extern int openuu_connect_device(
         IntPtr rt,
-        byte* targetUtf8,
+        byte* endpointIdUtf8,
+        byte* savedTargetUtf8,
         ushort defaultPort,
         byte* pinUtf8,
         ControlCallback? onControl,
@@ -107,6 +108,9 @@ internal static unsafe class OpenUUNativeMethods
 
     [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int openuu_remove_trusted_peer(IntPtr rt, byte* deviceIdUtf8);
+
+    [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int openuu_set_peer_auto_unlock(IntPtr rt, byte* deviceIdUtf8, [MarshalAs(UnmanagedType.I1)] bool allowed);
 
     [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
     internal static extern IntPtr openuu_generate_access_code([MarshalAs(UnmanagedType.I1)] bool strongAlphanumeric);
@@ -141,9 +145,10 @@ internal static unsafe class OpenUUNativeMethods
     );
 
     [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern int openuu_diagnose_target(
+    internal static extern int openuu_diagnose_device(
         IntPtr rt,
-        byte* targetUtf8,
+        byte* endpointIdUtf8,
+        byte* savedTargetUtf8,
         ushort defaultPort,
         byte* pinUtf8,
         StatusCallback? onProgress,
@@ -401,6 +406,9 @@ internal static unsafe class OpenUUNativeMethods
 
     [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int openuu_host_active_peer_trusted(IntPtr rt);
+
+    [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int openuu_host_active_peer_auto_unlock_allowed(IntPtr rt);
 
     [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
     internal static extern void openuu_free_string(IntPtr ptr);

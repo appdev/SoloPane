@@ -48,10 +48,12 @@ object OpenUUNativeBridge {
     @JvmStatic
     external fun nativeListPeersJson(handle: Long): String
 
+    /** 有密钥就按密钥找设备，保存的地址只当线索；密钥为空时按目标原样连接。 */
     @JvmStatic
-    external fun nativeConnectSmart(
+    external fun nativeConnectDevice(
         handle: Long,
-        target: String,
+        key: String,
+        savedTarget: String,
         defaultPort: Int,
         pin: String
     ): Int

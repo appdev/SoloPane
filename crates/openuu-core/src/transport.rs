@@ -893,6 +893,9 @@ pub struct PeerSession {
     peer_os: String,
     peer_name: String,
     pub(crate) peer_device_id: String,
+    /// Host key proven on this connection. Unset when the host sent no valid proof, in which
+    /// case `peer_device_id` is only a claim.
+    pub(crate) verified_host_key: std::sync::OnceLock<String>,
     session_epoch: Instant,
     peer_capabilities: u32,
     cursor_sender: std::sync::Mutex<cursor_cache::CursorSlotSender>,
@@ -2448,6 +2451,9 @@ async fn complete_client_handshake(
         ack.device_id.clone(),
         ack.capabilities,
     );
+    if let Some(pk) = &verified_host_pk {
+        let _ = session.verified_host_key.set(pk.clone());
+    }
     Ok((session, channels, ack, verified_host_pk))
 }
 
@@ -3138,6 +3144,7 @@ fn spawn_session_loops(
         peer_os,
         peer_name,
         peer_device_id,
+        verified_host_key: std::sync::OnceLock::new(),
         session_epoch,
         peer_capabilities,
         cursor_sender: std::sync::Mutex::new(cursor_cache::CursorSlotSender::default()),
@@ -3875,6 +3882,7 @@ mod tests {
                 last_ticket: String::new(),
                 last_connected_ms: 1,
                 allow_inbound: false,
+                allow_auto_unlock: false,
             })
             .unwrap();
 
@@ -4356,6 +4364,7 @@ mod tests {
                 last_ticket: String::new(),
                 last_connected_ms: 1,
                 allow_inbound: true,
+                allow_auto_unlock: false,
             })
             .unwrap();
 

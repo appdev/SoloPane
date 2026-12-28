@@ -944,7 +944,13 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
         _deviceBook.value = deviceBookRepo.syncFromTrustedPeers(snap.trustedPeers)
     }
 
-    fun connectSmart(target: String, defaultPort: Int = OpenUUConstants.DEFAULT_PORT, pin: String = "") {
+    /** [key] 只在连接已保存或已信任的设备时传；手动输入的目标不带密钥，输什么就连什么。 */
+    fun connectSmart(
+        target: String,
+        defaultPort: Int = OpenUUConstants.DEFAULT_PORT,
+        pin: String = "",
+        key: String = ""
+    ) {
         val cleanTarget = DeviceBookRepository.sanitizeTargetForUse(target)
         if (cleanTarget.isEmpty() || runtimeHandle == 0L) return
         clearConnectionTracking()
@@ -954,7 +960,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
         _linkBadge.value = L10n.t("vm.handshaking")
         appendLog(L10n.t("vm.log_smart_connect", cleanTarget))
         activeRemoteTargetKey = cleanTarget.trim().lowercase()
-        val rc = OpenUUNativeBridge.nativeConnectSmart(runtimeHandle, cleanTarget, defaultPort, pin.trim())
+        val rc = OpenUUNativeBridge.nativeConnectDevice(runtimeHandle, key, cleanTarget, defaultPort, pin.trim())
         if (rc != 0) {
             _connectionPhase.value = ConnectionPhase.Error(L10n.t("vm.err_invalid_params", rc))
             appendLog(L10n.t("vm.log_smart_err", rc))
@@ -2414,6 +2420,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
             arr.put(JSONObject().apply {
                 put("id", d.id)
                 put("target", d.target)
+                put("endpoint_id", d.remoteKey.orEmpty())
             })
         }
         OpenUUNativeBridge.nativeProbeDevicesOnline(runtimeHandle, arr.toString())
@@ -2750,6 +2757,12 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
                     }
                     syncStreamQualityToHost(force = true)
                     refreshIdentityAndDeviceBook()
+                    val snap = _identity.value
+                    if (activeRemoteTargetKey.isNotEmpty() && snap.activePeerId.isNotEmpty()) {
+                        _deviceBook.value = deviceBookRepo.recordConnected(
+                            activeRemoteTargetKey, snap.activePeerId, snap.activePeerKey, hostName
+                        )
+                    }
                     refreshRemoteApps()
                     _selectedTab.value = MainTab.REMOTE
                     if (e2eConfig != null) {

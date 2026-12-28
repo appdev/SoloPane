@@ -445,7 +445,10 @@ data class IdentitySnapshot(
     val hostTicket: String = "",
     val coordStatus: String = "",
     val wanConfig: WanConfig = WanConfig(),
-    val trustedPeers: List<TrustedPeer> = emptyList()
+    val trustedPeers: List<TrustedPeer> = emptyList(),
+    val activePeerId: String = "",
+    /** 对方在本次连接里证明过的公钥，没能证明时为空。 */
+    val activePeerKey: String = ""
 ) {
     companion object {
         fun parse(json: String): IdentitySnapshot {
@@ -466,7 +469,9 @@ data class IdentitySnapshot(
                     hostTicket = obj.optString("host_ticket", ""),
                     coordStatus = obj.optString("coord_status", ""),
                     wanConfig = WanConfig.fromJson(obj.optJSONObject("wan_config")),
-                    trustedPeers = peers
+                    trustedPeers = peers,
+                    activePeerId = if (obj.isNull("active_peer_id")) "" else obj.optString("active_peer_id", ""),
+                    activePeerKey = if (obj.isNull("active_peer_key")) "" else obj.optString("active_peer_key", "")
                 )
             } catch (_: Throwable) {
                 IdentitySnapshot()
@@ -632,7 +637,9 @@ data class DeviceBookEntry(
     val notes: String = "",
     val remoteDeviceId: String = "",
     val deviceCode: String = "",
-    val lastConnectedMs: Long = 0L
+    val lastConnectedMs: Long = 0L,
+    /** 最近一次连接时对方证明过的公钥。null 是旧版本留下的记录，空串表示对方身份还没验证。 */
+    val remoteKey: String? = null
 ) {
     val displayTarget: String
         get() {
@@ -663,6 +670,7 @@ data class DeviceBookEntry(
         put("remoteDeviceId", remoteDeviceId)
         put("deviceCode", deviceCode)
         put("lastConnectedMs", lastConnectedMs)
+        remoteKey?.let { put("remoteKey", it) }
     }
 
     companion object {
@@ -676,7 +684,8 @@ data class DeviceBookEntry(
             notes = obj.optString("notes", ""),
             remoteDeviceId = obj.optString("remoteDeviceId", ""),
             deviceCode = obj.optString("deviceCode", ""),
-            lastConnectedMs = obj.optLong("lastConnectedMs", 0L)
+            lastConnectedMs = obj.optLong("lastConnectedMs", 0L),
+            remoteKey = if (obj.has("remoteKey")) obj.optString("remoteKey", "") else null
         )
     }
 }

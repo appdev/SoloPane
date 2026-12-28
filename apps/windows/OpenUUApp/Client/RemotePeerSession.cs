@@ -514,7 +514,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
 
     // AppState callbacks
     public Action? OnStateMutated { get; set; }
-    public Action<RemotePeerSession, string, string>? OnConnected { get; set; }
+    public Action<RemotePeerSession, string, string, string>? OnConnected { get; set; }
     public Action<string>? OnStatusLog { get; set; }
     public Action<string, int, string?, string?, string?>? OnRemoteClipboard { get; set; }
     public Action<string>? OnRemoteClipboardFile { get; set; }
@@ -622,8 +622,8 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
                         OpenUULogger.Shared.Info("VIDEO", $"[{Alias}] HEVC decoder unavailable; requested H.264 stream from host");
                     Bridge.RequestAppList();
 
-                    string remoteDevId = Bridge.GetIdentitySnapshot()?.ActivePeerId ?? "";
-                    OnConnected?.Invoke(this, rawName, remoteDevId);
+                    var identity = Bridge.GetIdentitySnapshot();
+                    OnConnected?.Invoke(this, rawName, identity?.ActivePeerId ?? "", identity?.ActivePeerKey ?? "");
 
                     if (AutoOpenFullDesktopOnConnect)
                     {
@@ -923,7 +923,11 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
             pw.MapCtrlToMacCommand = effectiveMap;
     }
 
-    public void Connect(string password, bool autoOpenDesktop = false)
+    /// 设备簿里这台设备当前的密钥，没验证过就是空。
+    public Func<string> SavedKey { get; set; } = () => "";
+
+    /// asTyped 用于用户刚手动输入的目标：输什么就连什么，不按设备簿里的密钥找。
+    public void Connect(string password, bool autoOpenDesktop = false, bool asTyped = false)
     {
         ResetAppIcons();
         AutoOpenFullDesktopOnConnect = autoOpenDesktop;
@@ -934,7 +938,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
         StatusMessage = L10n.F("sess.connecting_to", DeviceCodeFormatter.FormatInput(Target));
         LinkBadge = L10n.T("sess.handshaking");
         OnStateMutated?.Invoke();
-        Bridge.ConnectSmart(Target, Port, password);
+        Bridge.ConnectDevice(asTyped ? "" : SavedKey(), Target, Port, password);
     }
 
     public void Disconnect()

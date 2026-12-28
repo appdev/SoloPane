@@ -95,6 +95,18 @@ impl RemotePeerSession {
         config_dir: Option<&Path>,
         initial_quality_mode: u32,
     ) -> Result<Arc<Self>, String> {
+        Self::connect_device("", target, default_port, pin, config_dir, initial_quality_mode)
+    }
+
+    /// `key` 是设备簿里验证过的公钥，手动输入的目标传空。
+    pub fn connect_device(
+        key: &str,
+        target: &str,
+        default_port: u16,
+        pin: &str,
+        config_dir: Option<&Path>,
+        initial_quality_mode: u32,
+    ) -> Result<Arc<Self>, String> {
         let bridge = CoreBridge::new(None, config_dir)?;
         let (ui_tx, ui_rx) = async_channel::bounded::<SessionUiEvent>(256);
         let audio_player = Arc::new(AudioStreamPlayer::new());
@@ -124,6 +136,7 @@ impl RemotePeerSession {
         });
 
         let sess_worker = session.clone();
+        let key_owned = key.trim().to_string();
         let target_owned = target.trim().to_string();
         let pin_owned = pin.trim().to_string();
 
@@ -136,7 +149,7 @@ impl RemotePeerSession {
             })
             .map_err(|e| e.to_string())?;
 
-        // Run blocking `connect_smart` on a background thread so GTK UI stays 100% responsive
+        // Run blocking `connect_device` on a background thread so GTK UI stays 100% responsive
         thread::Builder::new()
             .name("openuu-client-dial".to_string())
             .spawn(move || {
@@ -147,7 +160,7 @@ impl RemotePeerSession {
                     )));
                 match sess_worker
                     .bridge
-                    .connect_smart(&target_owned, default_port, &pin_owned)
+                    .connect_device(&key_owned, &target_owned, default_port, &pin_owned)
                 {
                     Ok(()) => {
                         sess_worker.connected.store(true, Ordering::Relaxed);
@@ -187,6 +200,10 @@ impl RemotePeerSession {
 
     pub fn is_connected(&self) -> bool {
         self.connected.load(Ordering::Relaxed) && !self.closed.load(Ordering::Relaxed)
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Relaxed)
     }
 
     pub fn peer_os(&self) -> String {

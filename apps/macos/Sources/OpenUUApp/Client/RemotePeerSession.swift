@@ -167,8 +167,10 @@ final class RemotePeerSession: ObservableObject, Identifiable {
         openedBundleIDs.contains(MultiWindowCaptureManager.fullDesktopBundleID)
     }
 
+    /// 设备簿里这台设备当前的密钥，没验证过就是空。
+    var savedKey: () -> String = { "" }
     var onStateMutated: (() -> Void)?
-    var onConnected: ((_ session: RemotePeerSession, _ remoteName: String, _ remoteDeviceID: String) -> Void)?
+    var onConnected: ((_ session: RemotePeerSession, _ remoteName: String, _ remoteDeviceID: String, _ remoteKey: String) -> Void)?
     var onDisconnected: ((_ session: RemotePeerSession) -> Void)?
     var onStatusLog: ((String) -> Void)?
     var onRemoteClipboard: ((_ session: RemotePeerSession, _ hash: String, _ kind: Int32, _ text: String?, _ blobID: String?, _ mime: String?, _ imgB64: String?) -> Void)?
@@ -297,7 +299,7 @@ final class RemotePeerSession: ObservableObject, Identifiable {
                     let remoteDevID = snapshot?.active_peer_id ?? ""
                     self.iconPeerID = remoteDevID
                     self.bridge.requestAppList()
-                    self.onConnected?(self, rawName, remoteDevID)
+                    self.onConnected?(self, rawName, remoteDevID, snapshot?.active_peer_key ?? "")
                     if self.autoOpenFullDesktopOnConnect {
                         self.autoOpenFullDesktopOnConnect = false
                         self.openFullDesktop()
@@ -862,7 +864,8 @@ final class RemotePeerSession: ObservableObject, Identifiable {
 
     // MARK: - Session Connection & App Launch API
 
-    func connect(password: String, autoOpenDesktop: Bool = false) {
+    /// `asTyped` 用于用户刚手动输入的目标：输什么就连什么，不按设备簿里的密钥找。
+    func connect(password: String, autoOpenDesktop: Bool = false, asTyped: Bool = false) {
         resetAppIcons()
         autoOpenFullDesktopOnConnect = autoOpenDesktop
         lastConnectUsedEmptyPassword = password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -871,7 +874,7 @@ final class RemotePeerSession: ObservableObject, Identifiable {
         link = nil
         statusMessage = L10n.f("status.connecting_target", DeviceCodeFormatter.formatInput(target))
         onStateMutated?()
-        _ = bridge.connectSmart(target: target, defaultPort: port, pin: password)
+        _ = bridge.connectDevice(key: asTyped ? "" : savedKey(), savedTarget: target, defaultPort: port, pin: password)
     }
 
     func disconnect() {

@@ -901,6 +901,19 @@ public sealed class ServiceHostWorker : IDisposable
                         Status = BuildStatusDto(req.SinceLogId ?? 0)
                     };
 
+                case "set_peer_auto_unlock":
+                {
+                    bool saved = !string.IsNullOrWhiteSpace(req.DeviceId) && req.Allowed.HasValue
+                        && _hostBridge.SetPeerAutoUnlock(req.DeviceId, req.Allowed.Value);
+                    RefreshIdentitySnapshot();
+                    PushCurrentLockStateToClient();
+                    return new ServiceIpcResponse
+                    {
+                        Ok = saved,
+                        Status = BuildStatusDto(req.SinceLogId ?? 0)
+                    };
+                }
+
                 case "trigger_sas":
                     TriggerSoftwareSas();
                     return new ServiceIpcResponse { Ok = true };
@@ -1186,6 +1199,8 @@ public sealed class ServiceHostWorker : IDisposable
             return (false, "no_secret");
         if (_autoUnlocker.IsCircuitTripped)
             return (false, "disabled_on_host");
+        if (!_hostBridge.IsHostActivePeerAutoUnlockAllowed())
+            return (false, "peer_not_allowed");
         if (_hostBridge.GetHostActivePeerTrusted() != 1)
             return (false, "untrusted_peer");
         return (true, "ok");

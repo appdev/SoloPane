@@ -211,6 +211,7 @@ struct TrustedPeerModel: Codable, Identifiable, Hashable, Sendable {
 struct DeviceProbeQueryModel: Codable, Sendable {
     let id: String
     let target: String
+    let endpoint_id: String
 }
 
 struct DeviceProbeResultModel: Codable, Sendable {
@@ -221,6 +222,9 @@ struct DeviceProbeResultModel: Codable, Sendable {
 }
 
 struct IdentitySnapshotModel: Codable, Sendable {
+    let active_peer_id: String?
+    /// 对方在本次连接里证明过的公钥，没能证明时为空。
+    let active_peer_key: String?
     let device_id: String
     let device_name: String
     let device_code: String
@@ -585,23 +589,20 @@ final class OpenUUBridge: @unchecked Sendable {
     }
 
     @discardableResult
-    func connectSmart(target: String, defaultPort: UInt16 = OpenUUConstants.defaultPort, pin: String) -> Bool {
+    /// 有密钥就按密钥找设备，保存的地址只当线索；密钥为空时按目标原样连接。
+    func connectDevice(key: String, savedTarget: String, defaultPort: UInt16 = OpenUUConstants.defaultPort, pin: String) -> Bool {
         let ctx = Unmanaged.passUnretained(self).toOpaque()
-        let rc = target.withCString { targetPtr in
-            pin.withCString { pinPtr in
-                openuu_connect_smart(
-                    runtime,
-                    targetPtr,
-                    defaultPort,
-                    pinPtr,
-                    openuuControlTrampoline,
-                    openuuVideoTrampoline,
-                    openuuStatusTrampoline,
-                    ctx
-                )
-            }
-        }
-        return rc == 0
+        return openuu_connect_device(
+            runtime,
+            key,
+            savedTarget,
+            defaultPort,
+            pin,
+            openuuControlTrampoline,
+            openuuVideoTrampoline,
+            openuuStatusTrampoline,
+            ctx
+        ) == 0
     }
 
     @discardableResult

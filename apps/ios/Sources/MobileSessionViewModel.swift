@@ -679,7 +679,8 @@ final class MobileSessionViewModel: ObservableObject {
         connectSmart(target: cleanTarget, port: port, pin: pinInput.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    func connectSmart(target: String, port: UInt16 = OpenUUConstants.defaultPort, pin: String = "", autoOpenDesktop: Bool = false) {
+    /// `key` 只在连接已保存或已信任的设备时传；手动输入的目标不带密钥，输什么就连什么。
+    func connectSmart(target: String, key: String = "", port: UInt16 = OpenUUConstants.defaultPort, pin: String = "", autoOpenDesktop: Bool = false) {
         let cleanTarget = DeviceCodeFormatter.sanitizeForUse(target)
         guard !cleanTarget.isEmpty else { return }
         clearWindowTrackingState()
@@ -694,7 +695,7 @@ final class MobileSessionViewModel: ObservableObject {
         statusMessage = L10n.f("vm.connecting_to", pretty)
         linkBadge = L10n.t("vm.handshaking")
         appendLog(L10n.f("vm.log_smart_connect", cleanTarget))
-        let ok = bridge.connectSmart(target: cleanTarget, defaultPort: port, pin: pin)
+        let ok = bridge.connectDevice(key: key, savedTarget: cleanTarget, defaultPort: port, pin: pin)
         if !ok {
             connectingStartedAt = nil
             phase = .error(L10n.t("vm.err_invalid_params"))
@@ -2014,11 +2015,11 @@ final class MobileSessionViewModel: ObservableObject {
             bridge.sendAudioControl(enabled: remoteAudioEnabled, muteHost: muteHostAudio)
             syncStreamQualityToHost(force: true)
             refreshIdentityAndDeviceBook()
-            let remoteDevID = identity?.trusted_peers.first?.device_id ?? ""
             if !lastConnectedTarget.isEmpty {
                 deviceBook.recordConnectedHost(
                     remoteName: hostName,
-                    remoteDeviceID: remoteDevID,
+                    remoteDeviceID: identity?.active_peer_id ?? "",
+                    remoteKey: identity?.active_peer_key ?? "",
                     target: lastConnectedTarget,
                     port: lastConnectedPort,
                     passwordUsed: lastConnectedPin

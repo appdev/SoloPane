@@ -189,6 +189,10 @@ public sealed class ManagedRemoteDevice : ObservableBase
     [JsonPropertyName("lastConnectedMs")]
     public ulong LastConnectedMs { get; set; }
 
+    /// <summary>最近一次连接时对方证明过的公钥。null 是旧版本留下的记录，空串表示连过但对方没能证明身份。</summary>
+    [JsonPropertyName("remoteKey")]
+    public string? RemoteKey { get; set; }
+
     [JsonIgnore]
     public string FormattedTarget
     {
@@ -222,6 +226,12 @@ public sealed class DeviceBookStore : ObservableBase
     private readonly string _filePath;
 
     public event Action? DevicesChanged;
+
+    /// <summary>正在连接或已连接的条目不能被合并掉，否则会话会断。</summary>
+    public Func<string, bool> IsInUse { get; set; } = _ => false;
+
+    /// <summary>参数依次为被合并掉的条目 id、保留的条目 id。</summary>
+    public Action<IReadOnlyList<string>, string>? OnMerged { get; set; }
 
     public DeviceBookStore(string? customDir = null)
     {
@@ -331,6 +341,8 @@ public sealed class DeviceBookStore : ObservableBase
                 });
                 changed = true;
             }
+            changed |= AdoptTrustedKey(list, tp, normCode);
+            changed |= MergeDuplicates(list, tp.DeviceId, tp.EndpointId, tp.DeviceName);
         }
 
         if (changed)
@@ -339,6 +351,87 @@ public sealed class DeviceBookStore : ObservableBase
             Persist();
         }
     }
+
+    /// <summary>旧记录没存公钥。设备码、公钥地址和连接串都绑定在公钥上，目标对得上就能补；只有 IP 的不补。</summary>
+    private static bool AdoptTrustedKey(List<ManagedRemoteDevice> list, TrustedPeerModel tp, string code)
+    {
+        if (string.IsNullOrEmpty(tp.DeviceId) || string.IsNullOrEmpty(tp.EndpointId)) return false;
+        bool changed = false;
+        foreach (var d in list.Where(d => d.RemoteKey == null && d.RemoteDeviceId == tp.DeviceId))
+        {
+            string target = DeviceCodeFormatter.SanitizeForUse(d.Target);
+            if ((code.Length == 9 && target == code) || target == tp.EndpointId ||
+                (!string.IsNullOrEmpty(tp.LastTicket) && target == tp.LastTicket))
+            {
+                d.RemoteKey = tp.EndpointId;
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    /// <summary>
+    /// 把同一台设备的多条记录并成一条。设备 ID 是对方自报的，必须公钥也一致才算同一台；
+    /// 没存过公钥的旧记录只能并入已验证的那条，反过来不行。
+    /// </summary>
+    private bool MergeDuplicates(
+        List<ManagedRemoteDevice> list,
+        string deviceId,
+        string key,
+        string remoteName,
+        string? preferredId = null,
+        bool preferOtherAlias = false)
+    {
+        if (string.IsNullOrEmpty(deviceId) || string.IsNullOrEmpty(key)) return false;
+        var sameId = list.Where(d => d.RemoteDeviceId == deviceId).ToList();
+        var verified = sameId.Where(d => d.RemoteKey == key).ToList();
+        var kept = verified.FirstOrDefault(d => d.Id == preferredId)
+            ?? verified.FirstOrDefault(d => IsInUse(d.Id))
+            ?? verified.OrderByDescending(d => d.LastConnectedMs).FirstOrDefault();
+        if (kept == null) return false;
+
+        // 同一个设备 ID 出现过别的公钥时，说不清旧记录属于谁，留着不动。
+        bool keyIsUnique = sameId.All(d => string.IsNullOrEmpty(d.RemoteKey) || d.RemoteKey == key);
+        var others = sameId
+            .Where(d => d.Id != kept.Id && !IsInUse(d.Id) && (d.RemoteKey == key || (d.RemoteKey == null && keyIsUnique)))
+            .OrderByDescending(d => d.LastConnectedMs)
+            .ToList();
+        if (others.Count == 0) return false;
+
+        string? customAlias = others.FirstOrDefault(d => !IsPlaceholderAlias(d) && d.Alias != remoteName)?.Alias;
+        if (customAlias != null && (preferOtherAlias || IsPlaceholderAlias(kept) || kept.Alias == remoteName))
+            kept.Alias = customAlias;
+        foreach (var other in others)
+        {
+            if (string.IsNullOrEmpty(kept.SavedPassword)) kept.SavedPassword = other.SavedPassword;
+            if (kept.GroupTag == "常用") kept.GroupTag = other.GroupTag;
+            if (string.IsNullOrEmpty(kept.DeviceCode)) kept.DeviceCode = other.DeviceCode;
+            kept.IsFavorite |= other.IsFavorite;
+            kept.LastConnectedMs = Math.Max(kept.LastConnectedMs, other.LastConnectedMs);
+            // 手填的地址只此一份，放进备注免得丢了；设备码另有字段，连接串会过期。
+            bool isAddress = string.IsNullOrEmpty(DeviceCodeFormatter.ExtractNineDigitCode(other.Target)) &&
+                !other.Target.StartsWith("openuu://", StringComparison.OrdinalIgnoreCase) && other.Target != key;
+            foreach (string line in new[] { other.Notes, isAddress && other.Target != kept.Target ? other.FormattedTarget : "" })
+            {
+                if (!string.IsNullOrEmpty(line) && !kept.Notes.Contains(line, StringComparison.Ordinal))
+                    kept.Notes += string.IsNullOrEmpty(kept.Notes) ? line : "\n" + line;
+            }
+        }
+
+        var removed = others.Select(d => d.Id).ToList();
+        list.RemoveAll(d => removed.Contains(d.Id));
+        foreach (string id in removed) _presenceById.Remove(id);
+        OnMerged?.Invoke(removed, kept.Id);
+        return true;
+    }
+
+    private static bool IsPlaceholderAlias(ManagedRemoteDevice d) =>
+        string.IsNullOrEmpty(d.Alias) || d.Alias == d.Target ||
+        d.Alias.StartsWith("远程设备 (", StringComparison.Ordinal) ||
+        d.Alias.StartsWith("遠端裝置 (", StringComparison.Ordinal) ||
+        d.Alias.StartsWith("Remote Device (", StringComparison.Ordinal) ||
+        d.Alias.StartsWith("Mac (", StringComparison.Ordinal) ||
+        d.Alias.StartsWith("openuu://", StringComparison.OrdinalIgnoreCase);
 
     public ManagedRemoteDevice AddOrUpdateDevice(
         string? id = null,
@@ -362,6 +455,8 @@ public sealed class DeviceBookStore : ObservableBase
             {
                 if (!string.IsNullOrWhiteSpace(alias))
                     byId.Alias = alias.Trim();
+                // 换了地址，对面不一定还是原来那台，等连上重新验证。
+                if (byId.Target != cleanTarget) byId.RemoteKey = "";
                 byId.Target = cleanTarget;
                 byId.Port = port;
                 byId.SavedPassword = savedPassword;
@@ -384,6 +479,7 @@ public sealed class DeviceBookStore : ObservableBase
         {
             if (!string.IsNullOrWhiteSpace(alias))
                 byTarget.Alias = alias.Trim();
+            if (byTarget.Target != cleanTarget) byTarget.RemoteKey = "";
             byTarget.Target = cleanTarget;
             byTarget.Port = port;
             if (!string.IsNullOrEmpty(savedPassword))
@@ -425,6 +521,7 @@ public sealed class DeviceBookStore : ObservableBase
         string? existingId,
         string remoteName,
         string remoteDeviceId,
+        string remoteKey,
         string target,
         ushort port,
         string passwordUsed
@@ -435,14 +532,20 @@ public sealed class DeviceBookStore : ObservableBase
         string normCode = DeviceCodeFormatter.ExtractNineDigitCode(cleanTarget);
         var list = Devices.ToList();
 
-        var match = list.FirstOrDefault(d =>
-            (!string.IsNullOrEmpty(existingId) && d.Id == existingId) ||
-            (!string.IsNullOrEmpty(remoteDeviceId) && d.RemoteDeviceId == remoteDeviceId) ||
-            (!string.IsNullOrEmpty(normCode) && d.DeviceCode == normCode) ||
-            DeviceCodeFormatter.SanitizeForUse(d.Target) == cleanTarget);
+        var match = list.FirstOrDefault(d => d.Id == existingId)
+            ?? list.FirstOrDefault(d => !string.IsNullOrEmpty(remoteKey) && d.RemoteKey == remoteKey && d.RemoteDeviceId == remoteDeviceId)
+            ?? list.FirstOrDefault(d => !string.IsNullOrEmpty(normCode) && d.DeviceCode == normCode)
+            ?? list.FirstOrDefault(d => DeviceCodeFormatter.SanitizeForUse(d.Target) == cleanTarget);
 
         if (match != null)
         {
+            // 同一个地址后面换了机器，例如路由器重新分配了 IP。
+            bool hostChanged =
+                (!string.IsNullOrEmpty(match.RemoteDeviceId) && !string.IsNullOrEmpty(remoteDeviceId) && match.RemoteDeviceId != remoteDeviceId) ||
+                (!string.IsNullOrEmpty(match.RemoteKey) && !string.IsNullOrEmpty(remoteKey) && match.RemoteKey != remoteKey);
+            if (hostChanged)
+                match.DeviceCode = "";
+            match.RemoteKey = remoteKey;
             match.Target = cleanTarget;
             if (!string.IsNullOrEmpty(remoteDeviceId))
                 match.RemoteDeviceId = remoteDeviceId;
@@ -450,17 +553,12 @@ public sealed class DeviceBookStore : ObservableBase
                 match.DeviceCode = normCode;
             if (!string.IsNullOrEmpty(passwordUsed))
                 match.SavedPassword = passwordUsed;
-            if ((match.Alias == match.Target ||
-                 match.Alias.StartsWith("远程设备 (", StringComparison.Ordinal) ||
-                 match.Alias.StartsWith("遠端裝置 (", StringComparison.Ordinal) ||
-                 match.Alias.StartsWith("Remote Device (", StringComparison.Ordinal) ||
-                 match.Alias.StartsWith("Mac (", StringComparison.Ordinal) ||
-                 match.Alias.StartsWith("openuu://", StringComparison.OrdinalIgnoreCase)) &&
-                !string.IsNullOrWhiteSpace(remoteName))
+            if (IsPlaceholderAlias(match) && !string.IsNullOrWhiteSpace(remoteName))
             {
                 match.Alias = remoteName;
             }
             match.LastConnectedMs = nowMs;
+            MergeDuplicates(list, remoteDeviceId, remoteKey, remoteName, match.Id, hostChanged);
             ReplaceSorted(list);
             Persist();
             return match;
@@ -478,7 +576,8 @@ public sealed class DeviceBookStore : ObservableBase
             RemoteDeviceId = remoteDeviceId,
             DeviceCode = normCode,
             Notes = "",
-            LastConnectedMs = nowMs
+            LastConnectedMs = nowMs,
+            RemoteKey = remoteKey
         };
         list.Add(created);
         ReplaceSorted(list);

@@ -163,16 +163,20 @@ public sealed unsafe class OpenUUBridge : IDisposable
         }
     }
 
-    public bool ConnectSmart(string target, ushort defaultPort, string pin)
+    /// 有密钥就按密钥找设备，保存的地址只当线索；密钥为空时按目标原样连接。
+    public bool ConnectDevice(string key, string savedTarget, ushort defaultPort, string pin)
     {
         if (_disposed || _runtime == IntPtr.Zero) return false;
-        var targetBytes = ToNullTerminatedUtf8(target);
+        var keyBytes = ToNullTerminatedUtf8(key);
+        var targetBytes = ToNullTerminatedUtf8(savedTarget);
         var pinBytes = ToNullTerminatedUtf8(pin);
+        fixed (byte* pKey = keyBytes)
         fixed (byte* pTarget = targetBytes)
         fixed (byte* pPin = pinBytes)
         {
-            int rc = OpenUUNativeMethods.openuu_connect_smart(
+            int rc = OpenUUNativeMethods.openuu_connect_device(
                 _runtime,
+                pKey,
                 pTarget,
                 defaultPort,
                 pPin,
@@ -223,6 +227,16 @@ public sealed unsafe class OpenUUBridge : IDisposable
         fixed (byte* p = bytes)
         {
             return OpenUUNativeMethods.openuu_remove_trusted_peer(_runtime, p) == 0;
+        }
+    }
+
+    public bool SetPeerAutoUnlock(string deviceId, bool allowed)
+    {
+        if (_disposed || _runtime == IntPtr.Zero || string.IsNullOrEmpty(deviceId)) return false;
+        var bytes = ToNullTerminatedUtf8(deviceId);
+        fixed (byte* p = bytes)
+        {
+            return OpenUUNativeMethods.openuu_set_peer_auto_unlock(_runtime, p, allowed) == 0;
         }
     }
 
@@ -302,8 +316,9 @@ public sealed unsafe class OpenUUBridge : IDisposable
         return rc == 0;
     }
 
-    public bool DiagnoseTarget(
-        string target,
+    public bool DiagnoseDevice(
+        string key,
+        string savedTarget,
         ushort defaultPort,
         string pin,
         Action<string> onProgress,
@@ -313,13 +328,16 @@ public sealed unsafe class OpenUUBridge : IDisposable
         if (_disposed || _runtime == IntPtr.Zero) return false;
         OnDiagProgress = onProgress;
         OnDiagResult = onResult;
-        var targetBytes = ToNullTerminatedUtf8(target);
+        var keyBytes = ToNullTerminatedUtf8(key);
+        var targetBytes = ToNullTerminatedUtf8(savedTarget);
         var pinBytes = ToNullTerminatedUtf8(pin);
+        fixed (byte* pKey = keyBytes)
         fixed (byte* pTarget = targetBytes)
         fixed (byte* pPin = pinBytes)
         {
-            int rc = OpenUUNativeMethods.openuu_diagnose_target(
+            int rc = OpenUUNativeMethods.openuu_diagnose_device(
                 _runtime,
+                pKey,
                 pTarget,
                 defaultPort,
                 pPin,
@@ -679,6 +697,12 @@ public sealed unsafe class OpenUUBridge : IDisposable
     {
         if (_disposed || _runtime == IntPtr.Zero) return -1;
         return OpenUUNativeMethods.openuu_host_active_peer_trusted(_runtime);
+    }
+
+    public bool IsHostActivePeerAutoUnlockAllowed()
+    {
+        if (_disposed || _runtime == IntPtr.Zero) return false;
+        return OpenUUNativeMethods.openuu_host_active_peer_auto_unlock_allowed(_runtime) == 1;
     }
 
     public static void CancelIncomingBlob(string blobId)
