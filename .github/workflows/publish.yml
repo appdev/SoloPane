@@ -21,7 +21,17 @@ permissions:
   contents: write
 
 jobs:
+  android:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/build-android.yml
+    permissions:
+      contents: read
+    secrets:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_STORE_PASS: ${{ secrets.ANDROID_STORE_PASS }}
+
   publish:
+    needs: android
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
@@ -35,6 +45,7 @@ jobs:
           CHECKSUMS: ${{ inputs.checksums }}
           LINUX_RUN: ${{ inputs.linux_run }}
           WINDOWS_RUN: ${{ inputs.windows_run }}
+          ANDROID_SIGNER_SHA256: ${{ vars.ANDROID_SIGNER_SHA256 }}
         run: |
           set -euo pipefail
           export LC_ALL=C
@@ -44,6 +55,10 @@ jobs:
           api="repos/$GITHUB_REPOSITORY/releases"
           gh api "$api" | jq -e --arg tag "$tag" --arg sha "$GITHUB_SHA" \
             '.[] | select(.draft and .tag_name == $tag and .target_commitish == $sha)' > draft.json
+          if ! jq -e 'all(.assets[]; .name | test("tailscale"; "i") | not)' draft.json > /dev/null; then
+            echo "::error::Remove Tailscale assets from the release draft and review its checksums again."
+            exit 1
+          fi
           digests() {
             jq -r '.assets[] | [(.digest | ltrimstr("sha256:")), .name] | join("  ")' | sort -k2
           }
@@ -67,6 +82,11 @@ jobs:
             test "$sha" = "$GITHUB_SHA"
           done
           mkdir dist
+          gh run download "$GITHUB_RUN_ID" -n solopane-android-arm64 -D android
+          (cd android && sha256sum -c SHA256SUMS-android.txt)
+          apk="SoloPane-$tag-Android-arm64.apk"
+          bash scripts/verify-android-release.sh "android/$apk"
+          mv "android/$apk" dist/
           for arch in amd64 arm64; do
             gh run download "$LINUX_RUN" -n "openuu-linux-$arch" -D linux
             (cd linux && sha256sum -c "SHA256SUMS-linux-$arch.txt")
@@ -76,7 +96,7 @@ jobs:
           (cd windows && sha256sum -c SHA256SUMS-windows.txt)
           unzip -tq windows/OpenUU-Windows-x64.zip
           for file in linux/SoloPane-Linux-{amd64.deb,arm64.deb,x86_64.tar.gz,arm64.tar.gz} \
-                      windows/OpenUU-Windows-x64{.zip,-Setup.exe} windows/OpenUU-Tailscale-win-x64{.exe,-notices.txt}; do
+                      windows/OpenUU-Windows-x64{.zip,-Setup.exe}; do
             mv "$file" "dist/SoloPane-$tag-${file#*-}"
           done
           (cd dist && sha256sum SoloPane-*) >> SHA256SUMS.txt

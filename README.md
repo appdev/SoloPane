@@ -124,7 +124,7 @@ On iOS, Android, and touch-capable mobile browsers, SoloPane defaults to a **Snu
 - **60 FPS hardware video & crisp static text.** H.264 / HEVC hardware encode and decode up to **60 FPS** with no paid tiers (including Windows D3D11VA hardware decode + AVX2 `NV12 → BGRA`). Hosts run 6-pass progressive residual text refinement after scrolling/dragging stops — then drop to `0 fps` idle — and use ultra-long GOP intervals to eliminate periodic keyframe pulsing.
 - **Multi-path racing & WAN WebRTC video.** Native clients race LAN QUIC (BBR congestion control), public IPv6/IPv4, and UDP hole punching, upgrading from relay to P2P in the background. Desktop WAN sessions prefer WebRTC RTP video and can stay alive even if the QUIC control stream closes. Opt-in **cross-subnet private IP direct probing** is also available for multi-VLAN and Site-to-Site VPN networks.
 - **No account or server required.** Works over the internet out of the box using default public coordination and relay nodes, or switch entirely to your own [self-hosted nodes](#self-hosting).
-- **Optional Tailscale networking.** Available on **macOS**, **Windows x64** (system Tailscale client or standalone `tsnet` plugin), and **Android / iOS / HarmonyOS NEXT** (system Tailscale app with MagicDNS). Connect using the usual 9-digit SoloPane code and password (or tailnet IPv4 / MagicDNS name), optionally restrict new outbound sessions to **Tailscale only**, and keep Tailscale sessions pinned to that route without switching to a separate WebRTC path. See [`docs/tailscale.md`](./docs/tailscale.md) for full setup and routing details.
+- **Optional Tailscale networking.** Available on **macOS**, **Windows x64** (system Tailscale client in release builds, optional `tsnet` plugin in local builds), and **Android / iOS / HarmonyOS NEXT** (system Tailscale app with MagicDNS). Connect using the usual 9-digit SoloPane code and password (or tailnet IPv4 / MagicDNS name), optionally restrict new outbound sessions to **Tailscale only**, and keep Tailscale sessions pinned to that route without switching to a separate WebRTC path. See [`docs/tailscale.md`](./docs/tailscale.md) for full setup and routing details.
 
 <details>
 <summary><b>Advanced networking &amp; video quality behavior (STUN, VPN/proxy bypass, P2P upgrades, Locked Original, relay ramp)</b></summary>
@@ -309,6 +309,9 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1
 ```
 
 **Android Client & Host (and Google Play controller profile)**
+
+The **Publish SoloPane release** workflow builds and signs the standalone ARM64 APK from the same commit. Use `./scripts/package-release.sh --desktop` for the initial draft and leave the APK to Actions. **Build Android Release** can also run separately on `main` without publishing. Configure repository secrets `ANDROID_KEYSTORE_BASE64` (keystore with alias `openuu-release`) and `ANDROID_STORE_PASS` (same password for the store and key), plus the repository variable `ANDROID_SIGNER_SHA256` (lowercase certificate digest without colons). Keep the same key for updates.
+
 ```bash
 ./scripts/build-android.sh
 # Output: ./build/OpenUU-Android.apk (pass --all-abis for arm64-v8a + x86_64)

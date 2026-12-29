@@ -1,0 +1,64 @@
+name: Build Android Release
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    secrets:
+      ANDROID_KEYSTORE_BASE64:
+        required: true
+      ANDROID_STORE_PASS:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-android:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.2'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: Install Android SDK components
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
+      - name: Build standalone ARM64 release
+        run: ANDROID_ABIS=arm64-v8a ./scripts/build-android.sh --unsigned-release
+      - name: Sign and verify APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_STORE_PASS: ${{ secrets.ANDROID_STORE_PASS }}
+          ANDROID_SIGNER_SHA256: ${{ vars.ANDROID_SIGNER_SHA256 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key="$(mktemp)"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "${ANDROID_KEYSTORE_BASE64:?}" | base64 --decode > "$key"
+          unset ANDROID_KEYSTORE_BASE64
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          mkdir -p build/release-android
+          apk="build/release-android/SoloPane-v$(cat VERSION)-Android-arm64.apk"
+          "$tools/zipalign" -P 16 -f 4 apps/android/app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/aligned.apk"
+          "$tools/apksigner" sign --ks "$key" --ks-key-alias openuu-release \
+            --ks-pass env:ANDROID_STORE_PASS --key-pass env:ANDROID_STORE_PASS \
+            --v4-signing-enabled false --out "$apk" "$RUNNER_TEMP/aligned.apk"
+          unset ANDROID_STORE_PASS
+          bash scripts/verify-android-release.sh "$apk"
+          (cd build/release-android && sha256sum "${apk##*/}" > SHA256SUMS-android.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: solopane-android-arm64
+          path: build/release-android/
+          retention-days: 7
+          if-no-files-found: error

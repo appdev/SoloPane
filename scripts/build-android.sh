@@ -9,7 +9,12 @@ export ANDROID_SDK_ROOT="$ANDROID_HOME"
 
 NDK_VERSION="${ANDROID_NDK_VERSION:-28.2.13676358}"
 NDK_DIR="$ANDROID_HOME/ndk/$NDK_VERSION"
-TOOLCHAIN_BIN="$NDK_DIR/toolchains/llvm/prebuilt/darwin-x86_64/bin"
+case "$(uname -s)" in
+  Darwin) NDK_HOST=darwin-x86_64 ;;
+  Linux) NDK_HOST=linux-x86_64 ;;
+  *) echo "Unsupported Android build host" >&2; exit 1 ;;
+esac
+TOOLCHAIN_BIN="$NDK_DIR/toolchains/llvm/prebuilt/$NDK_HOST/bin"
 GRADLE_BIN="${GRADLE_BIN:-$HOME/.gradle/wrapper/dists/gradle-8.14-all/c2qonpi39x1mddn7hk5gh9iqj/gradle-8.14/bin/gradle}"
 
 if [ -f "$ROOT_DIR/.env.local" ]; then
@@ -21,6 +26,7 @@ fi
 
 ALL_ABIS=false
 FORCE_DEBUG=false
+UNSIGNED_RELEASE=false
 PLAY=false
 for arg in "$@"; do
   case "$arg" in
@@ -33,12 +39,20 @@ for arg in "$@"; do
     --debug)
       FORCE_DEBUG=true
       ;;
+    --unsigned-release)
+      UNSIGNED_RELEASE=true
+      ;;
     *)
-      echo "Unknown build flag: $arg. Expected --play, --debug or --all-abis." >&2
+      echo "Unknown build flag: $arg. Expected --play, --debug, --unsigned-release or --all-abis." >&2
       exit 2
       ;;
   esac
 done
+
+if [ "$UNSIGNED_RELEASE" = true ] && { [ "$PLAY" = true ] || [ "$FORCE_DEBUG" = true ]; }; then
+  echo "ERROR: --unsigned-release cannot be combined with --play or --debug" >&2
+  exit 2
+fi
 
 if [ "$PLAY" = true ]; then
   if [ "$FORCE_DEBUG" = true ]; then
@@ -52,7 +66,8 @@ if [ "$PLAY" = true ]; then
   export OPENUU_STUN_MODE=self-hosted
   # Ensure rust-objcopy can load libLLVM on macOS when stripping build scripts.
   if [ "$(uname -s)" = Darwin ] && [ -f "$(rustc --print sysroot)/lib/libLLVM.dylib" ]; then
-    export DYLD_FALLBACK_LIBRARY_PATH="$(rustc --print sysroot)/lib:${DYLD_FALLBACK_LIBRARY_PATH:-$HOME/lib:/usr/local/lib:/usr/lib}"
+    DYLD_FALLBACK_LIBRARY_PATH="$(rustc --print sysroot)/lib:${DYLD_FALLBACK_LIBRARY_PATH:-$HOME/lib:/usr/local/lib:/usr/lib}"
+    export DYLD_FALLBACK_LIBRARY_PATH
   fi
 elif [ -n "${ANDROID_ABIS:-}" ]; then
   IFS=',' read -r -a ABIS <<< "$ANDROID_ABIS"
@@ -119,7 +134,7 @@ for abi in "${ABIS[@]}"; do
   if [ "$PLAY" = true ]; then
     cargo build --manifest-path "$ROOT_DIR/Cargo.toml" -p openuu-core --release --target "$TRIPLE" --features google-play
   else
-    cargo build --manifest-path "$ROOT_DIR/Cargo.toml" -p openuu-core --release --target "$TRIPLE"
+    cargo build --locked --manifest-path "$ROOT_DIR/Cargo.toml" -p openuu-core --release --target "$TRIPLE"
   fi
 
   SRC_LIB="$ROOT_DIR/target/$TRIPLE/release/libopenuu_core.a"
@@ -140,7 +155,7 @@ for abi in "${ABIS[@]}"; do
 done
 
 USE_RELEASE_SIGNING=false
-if [ "$FORCE_DEBUG" != true ] && [ -n "${OPENUU_ANDROID_KEYSTORE:-}" ] && [ -f "$OPENUU_ANDROID_KEYSTORE" ]; then
+if [ "$UNSIGNED_RELEASE" = false ] && [ "$FORCE_DEBUG" != true ] && [ -n "${OPENUU_ANDROID_KEYSTORE:-}" ] && [ -f "$OPENUU_ANDROID_KEYSTORE" ]; then
   USE_RELEASE_SIGNING=true
 fi
 
@@ -198,7 +213,7 @@ echo "==> 2/3 Building Android APK via Gradle (ABIs: $ABI_CSV, release_signing=$
 APK_DST="$ROOT_DIR/build/OpenUU-Android.apk"
 mkdir -p "$ROOT_DIR/build"
 
-if [ "$USE_RELEASE_SIGNING" = true ]; then
+if [ "$USE_RELEASE_SIGNING" = true ] || [ "$UNSIGNED_RELEASE" = true ]; then
   if [ -z "$APKSIGNER_BIN" ] || [ ! -x "$APKSIGNER_BIN" ] || [ -z "$ZIPALIGN_BIN" ] || [ ! -x "$ZIPALIGN_BIN" ]; then
     echo "ERROR: Android build-tools (apksigner/zipalign) not found under $ANDROID_HOME/build-tools" >&2
     exit 1
@@ -215,6 +230,11 @@ if [ "$USE_RELEASE_SIGNING" = true ]; then
   if [ ! -f "$APK_UNSIGNED" ]; then
     echo "ERROR: Expected unsigned release APK not found at $APK_UNSIGNED" >&2
     exit 1
+  fi
+
+  if [ "$UNSIGNED_RELEASE" = true ]; then
+    echo "==> Release APK ready for separate signing: $APK_UNSIGNED"
+    exit 0
   fi
 
   echo "==> 3/3 Aligning & signing Release APK -> $APK_DST ..."

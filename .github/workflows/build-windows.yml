@@ -187,7 +187,6 @@ jobs:
           }
 
           Copy-Item -Force "build\OpenUU-Windows-x64.zip" "build\release-win-x64\OpenUU-Windows-x64.zip"
-          Copy-Item -Force "build\plugins\OpenUU-Tailscale-win-x64*" "build\release-win-x64\"
           Get-FileHash build\release-win-x64\* -Algorithm SHA256 |
             ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path -Leaf $_.Path)" } |
             Set-Content -Encoding ascii build\release-win-x64\SHA256SUMS-windows.txt

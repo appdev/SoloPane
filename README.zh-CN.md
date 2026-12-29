@@ -124,7 +124,7 @@ macOS、Windows 与 Linux 桌面端同时包含控制端与被控端，内置 **
 - **60 FPS 硬件视频与清晰文字。** H.264 / HEVC 硬件编解码最高 **60 FPS** 且无付费档位（Windows 端支持 D3D11VA GPU 硬解与 AVX2 `NV12 → BGRA`）。滚动或拖拽停止后自动执行最多 6 轮渐进残差补画质，随后降至 `0 fps` 静默；采用超长 GOP 消除周期性关键帧闪烁。
 - **多路竞速与跨网 WebRTC 视频。** 原生端并发竞速局域网 QUIC（BBR 拥塞控制）、公网 IPv6/IPv4 与 UDP 打洞，并在中继期间后台尝试升级直连。跨网桌面会话优先通过 WebRTC RTP 传输视频，即便 QUIC 控制流断开仍可继续操作；支持按需开启**跨子网私网直连探测**（适配多 VLAN / Site-to-Site VPN）。
 - **免账号、免自建服务器。** 默认通过公共寻址与中继节点即可跨公网使用，也可随时切换为[自建私有节点](#自建私有节点)。
-- **可选 Tailscale 组网。** 支持 **macOS**、**Windows x64**（本机系统客户端或独立 `tsnet` 插件）以及 **Android / iOS / HarmonyOS NEXT**（系统 Tailscale 应用 + MagicDNS）。直接输入 9 位设备码与访问密码（或私网 IPv4 / MagicDNS 名称）即可连接，可选**仅用 Tailscale**；通过 Tailscale 建立的会话会稳定保持在原路径，不会自动切到独立 WebRTC 连接。完整接入与路由说明见 [`docs/tailscale.md`](./docs/tailscale.md)。
+- **可选 Tailscale 组网。** 支持 **macOS**、**Windows x64**（发布版使用系统 Tailscale 客户端，本地构建可选独立 `tsnet` 插件）以及 **Android / iOS / HarmonyOS NEXT**（系统 Tailscale 应用 + MagicDNS）。直接输入 9 位设备码与访问密码（或私网 IPv4 / MagicDNS 名称）即可连接，可选**仅用 Tailscale**；通过 Tailscale 建立的会话会稳定保持在原路径，不会自动切到独立 WebRTC 连接。完整接入与路由说明见 [`docs/tailscale.md`](./docs/tailscale.md)。
 
 <details>
 <summary><b>网络与画质进阶机制（STUN 选优、代理/VPN 物理网卡直连、自动切 P2P、锁原画、中继码率自适应）</b></summary>
@@ -309,6 +309,9 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1
 ```
 
 **Android 控制端 & 被控端（含 Google Play 纯控制端配置）**
+
+**Publish SoloPane release** 工作流会从同一提交构建并签名 ARM64 独立版 APK。请使用 `./scripts/package-release.sh --desktop` 准备发布草稿，APK 由 Actions 添加。也可以在 `main` 单独运行 **Build Android Release**，只构建不发布。请配置仓库 Secrets `ANDROID_KEYSTORE_BASE64`（密钥别名为 `openuu-release` 的签名库）和 `ANDROID_STORE_PASS`（签名库与密钥使用同一密码），以及仓库变量 `ANDROID_SIGNER_SHA256`（证书摘要，小写、不含冒号）。后续升级须沿用同一密钥。
+
 ```bash
 ./scripts/build-android.sh
 # 产物：./build/OpenUU-Android.apk（传入 --all-abis 同时编译 arm64-v8a + x86_64）

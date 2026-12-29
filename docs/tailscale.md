@@ -17,7 +17,7 @@ Tailscale 默认关闭。切换到本地开发构建前，请先退出已安装�
 | --- | --- | --- |
 | 继续使用原有路径 | 关闭 | 不启动插件，不读取 Tailscale 设备列表 |
 | 已安装 Tailscale | 系统客户端 | 使用本机已登录的节点，不重复注册 |
-| 未安装 Tailscale | 下载并安装（或从文件安装对应版本和架构的插件） → 独立插件 → 登录 Tailscale | 在官方页面授权一个新节点 |
+| 本地构建了独立插件 | 从文件安装同次构建的插件 → 独立插件 → 登录 Tailscale | 在官方页面授权一个新节点 |
 
 两端可各自选择不同方式。首次使用插件时，需要登录并按照所在网络的要求批准节点。无需手填授权密钥、部署 Headscale 或创建系统网卡。macOS 插件目录为 `~/Library/Application Support/OpenUU/Plugins/Tailscale`。关闭插件会停止进程。卸载只移除可执行文件，保留节点状态。需要撤销授权时请先退出插件账号，并在官方管理页核实。
 
@@ -31,7 +31,7 @@ Tailscale 默认关闭。切换到本地开发构建前，请先退出已安装�
 
 系统客户端模式读取 `%ProgramFiles%\Tailscale\tailscale.exe status --json`，请先在系统 Tailscale 中登录。独立插件保存在 `%LOCALAPPDATA%\OpenUU\Plugins\Tailscale`，由当前用户的 OpenUU 进程管理，通过限制为当前用户的本地命名管道传输数据。插件随桌面程序退出。Windows 服务接管被控时，插件仅用于发起连接，无人值守被控请使用系统 Tailscale。系统客户端与插件可在两端混用。
 
-开发分支请从同一次 Windows 构建中取出插件文件并在设置里选择「从文件安装」。正式分发时客户端按版本依次尝试 R2、Cloudflare CDN 和 GitHub。安装及启动时均核对内置 SHA-256。卸载插件保留节点数据，如需移除授权，请先退出插件账号。
+GitHub Releases 不再分发 Windows 和 macOS 独立插件。发布版请使用系统 Tailscale 客户端。本地构建可在设置里选择「从文件安装」加载同次构建的插件。安装及启动时均核对内置 SHA-256。卸载插件保留节点数据，如需移除授权，请先退出插件账号。
 
 ## English
 
@@ -48,7 +48,7 @@ Quit the regular app before opening the local build. Both use the same bundle id
 
 - **Off** keeps normal networking and does not start a helper or enumerate Tailscale peers.
 - **System client** reads the signed-in client’s status using the Tailscale CLI in Program Files on Windows or the app bundle or standard Homebrew paths on macOS. This uses the existing OS route and node. Tailscale and OpenUU can use different providers at either end.
-- **Plugin** uses a standalone [tsnet](https://tailscale.com/docs/features/tsnet) process and a separate node. In Settings → Tailscale choose **Download and install** or **Install from file** with the matching helper. Enable Plugin, then sign in via the official site. Approve the node if required. No self-hosted controller, system tunnel or manual auth key is needed.
+- **Plugin** uses a standalone [tsnet](https://tailscale.com/docs/features/tsnet) process and a separate node. GitHub Releases no longer ships Windows or macOS plugins. Use the system client with release builds. For local builds, choose **Install from file** in Settings → Tailscale with the matching helper. Enable Plugin, then sign in via the official site. Approve the node if required. No self-hosted controller, system tunnel or manual auth key is needed.
 
 Enter the 9-digit OpenUU code, select a peer in Settings (also available on the Mac home screen), or enter its tailnet IPv4 address, machine name or [MagicDNS](https://tailscale.com/docs/features/magicdns) name. Enable OpenUU hosting on the remote device, permit its UDP port (default 39481) and use the normal OpenUU password. Visible nodes may not run OpenUU. After a successful session, the local binding uses the stable Tailscale node ID and that session’s OpenUU device ID. Revoke trust to clear the binding. For complete tickets, a matching binding or derived plugin hostname can add a certificate-pinned route to the normal connection race.
 
@@ -67,9 +67,9 @@ Sign in through the system Tailscale app before using its CLI. The standalone pl
 .\scripts\test-tailscale-plugin.ps1
 ```
 
-For a development build, choose **Install from file** with the matching Windows helper. Published builds try R2, Cloudflare CDN and GitHub. The app checks its embedded SHA-256 during installation and startup. Ship the matching plugin and notices alongside the Windows installer and ZIP. The tests use two helpers, local coordination and disposable network state.
+The app checks the helper against its embedded SHA-256 during installation and startup. The tests use two helpers, local coordination and disposable network state.
 
-Windows 测试覆盖插件安装校验、系统状态解析、命名管道及本地双节点会话。分发时从同一次构建取出 Windows 安装程序、便携包、插件和许可声明。
+Windows 测试覆盖插件安装校验、系统状态解析、命名管道及本地双节点会话。
 
 ### macOS
 
@@ -81,9 +81,9 @@ OPENUU_ENABLE_TS_PLUGIN=1 MACOS_ARCH=arm64 ./scripts/build-macos.sh
 ./scripts/test-tailscale-plugin.sh
 ```
 
-The helper and its SHA-256 manifest are built separately under `build/plugins/`. The app contains only the manifest. The local build uses file installation. To enable downloading in a distribution build, set `OPENUU_TS_PLUGIN_URL` to the exact HTTPS asset URL when building the helper. Use the final signed binary unchanged. Generate each architecture’s manifest before packaging that architecture. The app checks the digest on installation and launch. Do not publish the local ad-hoc build.
+The helper and its SHA-256 manifest are built separately under `build/plugins/`. Leave `OPENUU_TS_PLUGIN_URL` unset for file installation. Generate each architecture’s manifest before building the app. The app checks the digest on installation and launch.
 
-本地构建使用文件安装。分发构建可在编译插件时设置 `OPENUU_TS_PLUGIN_URL` 指向对应架构的 HTTPS 下载地址。主程序只携带清单，在安装和启动时核验摘要。签名后的文件必须与清单匹配。本次没有发布网络下载资源。
+本地构建在 `build/plugins/` 下生成插件和 SHA-256 清单。使用文件安装时请将 `OPENUU_TS_PLUGIN_URL` 留空。构建主程序前请先生成对应架构的清单，主程序会在安装和启动时核验摘要。
 
 The Swift tests use a CLI fixture and temporary preferences. Add `--login-url` to the provider test for a live request to the official login service. It never opens the URL. Integration tests run two real helpers and the OpenUU coordinator locally with disposable Tailscale control, DERP and STUN. They check registration, wrong-password rejection, first contact by a 9-digit code, offline matching from local trust, strict-mode rejection, events and video. The earlier [NAT lab](../tools/nat-lab/README.md) uses a separate static experiment and does not measure this plugin against the official service.
 
