@@ -570,6 +570,12 @@ public sealed class ServiceHostWorker : IDisposable
         _captureManager.SetAudioPreferences(effectiveEnabled, effectiveMuteHost);
     }
 
+    private void ApplyLanDiscoverable()
+    {
+        if (!_hostBridge.SetLanDiscoverable(_cfg.LanDiscoverable))
+            OpenUULogger.Shared.Warn("SERVICE", "Could not apply the LAN discoverability setting");
+    }
+
     private bool StartHostInternal(ushort port, string? pin)
     {
         if (_isHostRunning) return true;
@@ -578,6 +584,7 @@ public sealed class ServiceHostWorker : IDisposable
         string preferredPin = !string.IsNullOrWhiteSpace(pin) ? pin.Trim() : _cfg.HostPin.Trim();
         if (_cfg.WanConfig != null)
             _hostBridge.SetWanConfig(_cfg.WanConfig);
+        ApplyLanDiscoverable();
 
         var res = _hostBridge.StartHost(targetPort, string.IsNullOrEmpty(preferredPin) ? null : preferredPin);
         if (res == null)
@@ -1127,6 +1134,11 @@ public sealed class ServiceHostWorker : IDisposable
         {
             _cfg.LockScreenOnDisconnect = p.LockScreenOnDisconnect.Value;
         }
+        if (p.LanDiscoverable.HasValue)
+        {
+            _cfg.LanDiscoverable = p.LanDiscoverable.Value;
+            ApplyLanDiscoverable();
+        }
         if (p.AutoUnlockEnabled.HasValue)
         {
             // Cannot enable auto-unlock unless a secret is stored.
@@ -1210,6 +1222,7 @@ public sealed class ServiceHostWorker : IDisposable
             RecentLogs = recent,
             AutoUnlockEnabled = _cfg.AutoUnlockEnabled,
             RelockAfterAutoUnlock = _cfg.RelockAfterAutoUnlock,
+            LanDiscoverable = _cfg.LanDiscoverable,
             UnlockCredentialKind = _cfg.UnlockCredentialKind,
             UnlockHasSecret = _unlockSecretStore.HasSecret(),
             UnlockSecretVerifiedAt = _cfg.UnlockSecretVerifiedAt,

@@ -26,6 +26,7 @@ public sealed class UserPrefsModel
     public bool HoverCursor { get; set; } = true;
     public bool PreventSleep { get; set; } = true;
     public bool LockOnDisconnect { get; set; } = false;
+    public bool LanDiscoverable { get; set; } = true;
     public bool ClipboardSync { get; set; } = true;
     public bool NotificationSync { get; set; } = true;
     public bool RemoteAudioSync { get; set; } = true;
@@ -425,6 +426,23 @@ public sealed class AppState : ObservableBase, IDisposable
                 _prefs.LockOnDisconnect = value;
                 SavePrefs();
                 PushServicePatchIfActive(new ServiceHostConfigPatch { LockScreenOnDisconnect = value });
+            }
+        }
+    }
+
+    private bool _lanDiscoverable = true;
+    public bool LanDiscoverable
+    {
+        get => _lanDiscoverable;
+        set
+        {
+            if (SetField(ref _lanDiscoverable, value))
+            {
+                _prefs.LanDiscoverable = value;
+                SavePrefs();
+                if (!HostBridge.SetLanDiscoverable(value))
+                    StatusLog = L10n.T("state.lan_discoverable_failed");
+                PushServicePatchIfActive(new ServiceHostConfigPatch { LanDiscoverable = value });
             }
         }
     }
@@ -932,6 +950,7 @@ public sealed class AppState : ObservableBase, IDisposable
         _hoverCursorSync = _prefs.HoverCursor;
         _preventDisplaySleep = _prefs.PreventSleep;
         _lockScreenOnDisconnect = _prefs.LockOnDisconnect;
+        _lanDiscoverable = _prefs.LanDiscoverable;
         _clipboardSyncEnabled = _prefs.ClipboardSync;
         _notificationSyncEnabled = _prefs.NotificationSync;
         _remoteAudioEnabled = _prefs.RemoteAudioSync;
@@ -1863,6 +1882,8 @@ public sealed class AppState : ObservableBase, IDisposable
 
         string preferred = HostPin.Trim();
         HostBridge.SetWanConfig(CurrentWanConfigModel());
+        if (!HostBridge.SetLanDiscoverable(_lanDiscoverable))
+            OpenUULogger.Shared.Warn("HOST", "Could not apply the LAN discoverability setting");
         var res = HostBridge.StartHost(HostPort, string.IsNullOrEmpty(preferred) ? null : preferred);
         if (res == null)
         {
@@ -2030,6 +2051,7 @@ public sealed class AppState : ObservableBase, IDisposable
         HoverCursorSync = _hoverCursorSync,
         PreventDisplaySleep = _preventDisplaySleep,
         LockScreenOnDisconnect = _lockScreenOnDisconnect,
+        LanDiscoverable = _lanDiscoverable,
         AutoUnlockEnabled = _autoUnlockEnabled,
         RelockAfterAutoUnlock = _relockAfterAutoUnlock,
         UnlockCredentialKind = _unlockCredentialKind,
@@ -2206,6 +2228,9 @@ public sealed class AppState : ObservableBase, IDisposable
             }
 
             HostLinkBadge = st.HostLinkBadge ?? "";
+            // Older services do not report this field.
+            if (st.LanDiscoverable is { } discoverable)
+                LanDiscoverable = discoverable;
             AutoUnlockEnabled = st.AutoUnlockEnabled;
             RelockAfterAutoUnlock = st.RelockAfterAutoUnlock;
             UnlockCredentialKind = string.IsNullOrWhiteSpace(st.UnlockCredentialKind) ? "password" : st.UnlockCredentialKind;
@@ -2318,6 +2343,7 @@ public sealed class AppState : ObservableBase, IDisposable
             seededCfg.HoverCursorSync = _hoverCursorSync;
             seededCfg.PreventDisplaySleep = _preventDisplaySleep;
             seededCfg.LockScreenOnDisconnect = _lockScreenOnDisconnect;
+            seededCfg.LanDiscoverable = _lanDiscoverable;
             seededCfg.AppLanguage = L10n.Selection.ToCode();
             seededCfg.WanConfig = CurrentWanConfigModel();
             ServiceHostConfigStore.Save(OpenUUServiceConstants.ServiceHostConfigPath, seededCfg);

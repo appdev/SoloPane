@@ -1187,6 +1187,14 @@ private struct SoloPaneThisMachineCanvas: View {
 
                 // Quiet Host Preferences & Permissions List
                 VStack(spacing: 0) {
+                    Toggle(L10n.t("settings.lan_discoverable"), isOn: Binding(
+                        get: { state.lanDiscoverable },
+                        set: { state.setLanDiscoverable($0) }
+                    ))
+                        .help(L10n.t("settings.lan_discoverable_desc"))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 11)
+                    Divider()
                     Toggle(L10n.t("settings.allow_privacy_black_screen"), isOn: $state.allowPrivacyBlackScreen)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 11)

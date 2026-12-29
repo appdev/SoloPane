@@ -516,6 +516,18 @@ Java_ren_onekb_openuu_OpenUUNativeBridge_nativeSetWanConfigJson(
 }
 
 extern "C" JNIEXPORT jint JNICALL
+Java_ren_onekb_openuu_OpenUUNativeBridge_nativeSetLanDiscoverable(
+    JNIEnv * /*env*/,
+    jclass /*clazz*/,
+    jlong handle,
+    jboolean enabled
+) {
+    auto entry = lookup_entry(static_cast<uint64_t>(handle));
+    if (!entry || !entry->rt) return -1;
+    return openuu_set_lan_discoverable(entry->rt, enabled == JNI_TRUE);
+}
+
+extern "C" JNIEXPORT jint JNICALL
 Java_ren_onekb_openuu_OpenUUNativeBridge_nativeRemoveTrustedPeer(
     JNIEnv *env,
     jclass /*clazz*/,

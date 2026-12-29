@@ -148,6 +148,15 @@ struct SecurityAndPermissionsView: View {
                 SettingsSectionCard(title: L10n.t("settings.privacy_lock_group")) {
                     VStack(spacing: 0) {
                         SettingsToggleRow(
+                            title: L10n.t("settings.lan_discoverable"),
+                            subtitle: L10n.t("settings.lan_discoverable_desc"),
+                            isOn: Binding(
+                                get: { state.lanDiscoverable },
+                                set: { state.setLanDiscoverable($0) }
+                            )
+                        )
+                        SettingsRowDivider()
+                        SettingsToggleRow(
                             title: L10n.t("settings.allow_privacy_black_screen"),
                             isOn: $state.allowPrivacyBlackScreen
                         )
@@ -533,6 +542,15 @@ struct GeneralSettingsView: View {
                 if scope == .all {
                     SettingsSectionCard(title: L10n.t("settings.privacy_lock_group")) {
                         VStack(spacing: 0) {
+                            SettingsToggleRow(
+                                title: L10n.t("settings.lan_discoverable"),
+                                subtitle: L10n.t("settings.lan_discoverable_desc"),
+                                isOn: Binding(
+                                    get: { state.lanDiscoverable },
+                                    set: { state.setLanDiscoverable($0) }
+                                )
+                            )
+                            SettingsRowDivider()
                             SettingsToggleRow(
                                 title: L10n.t("settings.allow_privacy_black_screen"),
                                 isOn: $state.allowPrivacyBlackScreen

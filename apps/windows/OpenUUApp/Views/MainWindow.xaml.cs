@@ -414,6 +414,7 @@ public partial class MainWindow : Window
             HoverCursorCheck.IsChecked = _state.HoverCursorSync;
             PreventSleepCheck.IsChecked = _state.PreventDisplaySleep;
             LockOnDisconnectCheck.IsChecked = _state.LockScreenOnDisconnect;
+            LanDiscoverableCheck.IsChecked = _state.LanDiscoverable;
 
             bool svcReady = _state.IsServiceModeActive;
             UnlockServiceRequiredHint.Visibility = svcReady ? Visibility.Collapsed : Visibility.Visible;
@@ -2332,6 +2333,7 @@ public partial class MainWindow : Window
         _state.HoverCursorSync = HoverCursorCheck.IsChecked == true;
         _state.PreventDisplaySleep = PreventSleepCheck.IsChecked == true;
         _state.LockScreenOnDisconnect = LockOnDisconnectCheck.IsChecked == true;
+        _state.LanDiscoverable = LanDiscoverableCheck.IsChecked == true;
     }
 
     private void AutoUnlockCheck_Changed(object sender, RoutedEventArgs e)

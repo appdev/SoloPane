@@ -82,6 +82,9 @@ object OpenUUNativeBridge {
     external fun nativeSetWanConfigJson(handle: Long, wanJson: String): Int
 
     @JvmStatic
+    external fun nativeSetLanDiscoverable(handle: Long, enabled: Boolean): Int
+
+    @JvmStatic
     external fun nativeRemoveTrustedPeer(handle: Long, deviceId: String): Int
 
     @JvmStatic

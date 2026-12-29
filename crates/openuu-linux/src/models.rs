@@ -223,6 +223,8 @@ pub struct IdentitySnapshot {
     pub wan_config: WanConfigModel,
     #[serde(default)]
     pub trusted_peers: Vec<TrustedPeerModel>,
+    #[serde(default)]
+    pub lan_discoverable: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

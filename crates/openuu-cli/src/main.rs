@@ -511,14 +511,16 @@ async fn async_main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
             let bound_port = endpoint.local_addr()?.port();
 
             let discovery = DiscoveryService::new()?;
-            discovery.advertise_ext(
-                &identity.device_id,
-                &identity.device_name,
-                std::env::consts::OS,
-                bound_port,
-                &identity.device_code,
-                &identity.endpoint_id_str(),
-            )?;
+            if identity.lan_discoverable {
+                discovery.advertise_ext(
+                    &identity.device_id,
+                    &identity.device_name,
+                    std::env::consts::OS,
+                    bound_port,
+                    &identity.device_code,
+                    &identity.endpoint_id_str(),
+                )?;
+            }
 
             println!("OpenUU Host listening on UDP port {bound_port}");
             println!("9-Digit Device Code: {}", identity.formatted_device_code());

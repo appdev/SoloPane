@@ -250,6 +250,10 @@ impl CoreBridge {
         }
     }
 
+    pub fn set_lan_discoverable(&self, enabled: bool) -> bool {
+        unsafe { openuu_core::ffi::openuu_set_lan_discoverable(self.rt, enabled) == 0 }
+    }
+
     pub fn start_discovery(&self) -> bool {
         unsafe { openuu_core::ffi::openuu_start_discovery(self.rt) == 0 }
     }

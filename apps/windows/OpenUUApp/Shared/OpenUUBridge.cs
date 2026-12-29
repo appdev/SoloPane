@@ -115,6 +115,12 @@ public sealed unsafe class OpenUUBridge : IDisposable
         return (bound, pin);
     }
 
+    public bool SetLanDiscoverable(bool enabled)
+    {
+        if (_disposed || _runtime == IntPtr.Zero) return false;
+        return OpenUUNativeMethods.openuu_set_lan_discoverable(_runtime, enabled) == 0;
+    }
+
     public void StartDiscovery()
     {
         if (_disposed || _runtime == IntPtr.Zero) return;

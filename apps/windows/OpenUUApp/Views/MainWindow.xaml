@@ -1435,6 +1435,13 @@
                                           Checked="QualityCheck_Changed"
                                           Unchecked="QualityCheck_Changed" />
                                 <Border Style="{StaticResource SettingsRowDividerStyle}" />
+                                <CheckBox x:Name="LanDiscoverableCheck"
+                                          Style="{StaticResource RightAlignedToggleSwitchStyle}"
+                                          Content="{DynamicResource L_sec_lan_discoverable}"
+                                          ToolTip="{DynamicResource L_sec_lan_discoverable_desc}"
+                                          Checked="QualityCheck_Changed"
+                                          Unchecked="QualityCheck_Changed" />
+                                <Border Style="{StaticResource SettingsRowDividerStyle}" />
                                 <CheckBox x:Name="PreventSleepCheck"
                                           Style="{StaticResource RightAlignedToggleSwitchStyle}"
                                           Content="{DynamicResource L_sec_prevent_sleep}"

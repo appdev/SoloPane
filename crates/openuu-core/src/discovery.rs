@@ -174,6 +174,18 @@ impl DiscoveryService {
         Ok(())
     }
 
+    /// Withdraw the Host advertisement (peers get an mDNS goodbye). Browsing is unaffected.
+    pub fn stop_advertising(&self) -> Result<()> {
+        let mut registered = self.registered_fullname.lock().unwrap();
+        if let Some(fullname) = registered.as_ref() {
+            self.daemon
+                .unregister(fullname)
+                .map_err(|e| OpenUUError::Discovery(format!("mdns unregister failed: {e}")))?;
+            *registered = None;
+        }
+        Ok(())
+    }
+
     /// Start browsing for OpenUU Hosts on the LAN in a background thread (idempotent).
     pub fn start_browsing(&self, self_device_id: Option<String>) -> Result<()> {
         self.refresh_interface_filters();

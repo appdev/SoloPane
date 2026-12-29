@@ -74,6 +74,11 @@ uint16_t openuu_start_host(
     void *user_ctx
 );
 
+/// Saves whether this Host announces itself on the LAN via mDNS (on by default) and applies it
+/// to a running Host immediately. Connecting by address or device code is unaffected.
+/// Returns 0 on success, -3 if saving failed, -4 if saved but the mDNS update failed.
+int32_t openuu_set_lan_discoverable(OpenUURuntime *rt, bool enabled);
+
 /// Start browsing for OpenUU Hosts on the LAN via mDNS.
 int32_t openuu_start_discovery(OpenUURuntime *rt);
 

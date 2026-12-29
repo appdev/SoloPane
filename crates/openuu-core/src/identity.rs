@@ -100,6 +100,9 @@ pub struct DeviceConfig {
     pub wan_config: WanConfig,
     #[serde(default)]
     pub trusted_peers: HashMap<String, TrustedPeer>,
+    /// Whether this Host announces itself over mDNS so nearby devices can list it.
+    #[serde(default = "default_true")]
+    pub lan_discoverable: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -141,6 +144,7 @@ pub struct DeviceIdentity {
     pub wan_config: WanConfig,
     pub config_path: PathBuf,
     pub trusted_peers: HashMap<String, TrustedPeer>,
+    pub lan_discoverable: bool,
 }
 
 static GLOBAL_CONFIG_DIR: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
@@ -248,6 +252,7 @@ impl DeviceIdentity {
             device_code: device_code.clone(),
             wan_config: wan_config.clone(),
             trusted_peers: HashMap::new(),
+            lan_discoverable: true,
         };
         let serialized = serde_json::to_string_pretty(&cfg)
             .map_err(|e| OpenUUError::Crypto(e.to_string()))?;
@@ -264,6 +269,7 @@ impl DeviceIdentity {
             wan_config,
             config_path,
             trusted_peers: HashMap::new(),
+            lan_discoverable: true,
         })
     }
 
@@ -339,6 +345,7 @@ impl DeviceIdentity {
             wan_config: cfg.wan_config,
             config_path: config_path.to_path_buf(),
             trusted_peers: cfg.trusted_peers,
+            lan_discoverable: cfg.lan_discoverable,
         })
     }
 
@@ -360,6 +367,7 @@ impl DeviceIdentity {
             wan_config: WanConfig::default(),
             config_path: PathBuf::new(),
             trusted_peers: HashMap::new(),
+            lan_discoverable: true,
         })
     }
 
@@ -471,6 +479,25 @@ impl DeviceIdentity {
         Ok(true)
     }
 
+    /// Saves whether this Host may be discovered on the LAN. The in-memory value only
+    /// changes once the file is written.
+    pub fn set_lan_discoverable(&mut self, enabled: bool) -> Result<()> {
+        if !self.config_path.as_os_str().is_empty() {
+            let mut cfg = if self.config_path.exists() {
+                serde_json::from_str(&fs::read_to_string(&self.config_path)?)
+                    .map_err(|e| OpenUUError::Crypto(e.to_string()))?
+            } else {
+                self.rebuild_device_config()
+            };
+            cfg.lan_discoverable = enabled;
+            let serialized = serde_json::to_string_pretty(&cfg)
+                .map_err(|e| OpenUUError::Crypto(e.to_string()))?;
+            write_identity_atomic(&self.config_path, &serialized)?;
+        }
+        self.lan_discoverable = enabled;
+        Ok(())
+    }
+
     pub fn set_device_code(&mut self, new_code: String) -> Result<()> {
         let norm = normalize_device_code(&new_code);
         if norm.len() == 9 && norm != self.device_code {
@@ -536,6 +563,7 @@ impl DeviceIdentity {
             device_code: self.device_code.clone(),
             wan_config: self.wan_config.clone(),
             trusted_peers: self.trusted_peers.clone(),
+            lan_discoverable: self.lan_discoverable,
         }
     }
 }

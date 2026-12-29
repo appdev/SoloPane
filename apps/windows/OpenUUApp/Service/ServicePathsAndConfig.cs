@@ -134,6 +134,8 @@ public static class OpenUUServiceConstants
                     cfg.PreventDisplaySleep = ps.GetBoolean();
                 if (root.TryGetProperty("LockOnDisconnect", out var lod) && (lod.ValueKind == JsonValueKind.True || lod.ValueKind == JsonValueKind.False))
                     cfg.LockScreenOnDisconnect = lod.GetBoolean();
+                if (root.TryGetProperty("LanDiscoverable", out var ld) && (ld.ValueKind == JsonValueKind.True || ld.ValueKind == JsonValueKind.False))
+                    cfg.LanDiscoverable = ld.GetBoolean();
                 if (root.TryGetProperty("AppLanguage", out var lang) && lang.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(lang.GetString()))
                     cfg.AppLanguage = lang.GetString()!.Trim();
 
@@ -175,6 +177,7 @@ public sealed class ServiceHostConfigModel
     public bool HoverCursorSync { get; set; } = true;
     public bool PreventDisplaySleep { get; set; } = true;
     public bool LockScreenOnDisconnect { get; set; } = false;
+    public bool LanDiscoverable { get; set; } = true;
     public bool AutoUnlockEnabled { get; set; } = false;
     public bool RelockAfterAutoUnlock { get; set; } = true;
     public string UnlockCredentialKind { get; set; } = "password"; // "password" | "pin"
@@ -250,6 +253,7 @@ public sealed class ServiceHostConfigPatch
     [JsonPropertyName("hover_cursor")] public bool? HoverCursorSync { get; set; }
     [JsonPropertyName("prevent_sleep")] public bool? PreventDisplaySleep { get; set; }
     [JsonPropertyName("lock_on_disconnect")] public bool? LockScreenOnDisconnect { get; set; }
+    [JsonPropertyName("lan_discoverable")] public bool? LanDiscoverable { get; set; }
     [JsonPropertyName("auto_unlock_enabled")] public bool? AutoUnlockEnabled { get; set; }
     [JsonPropertyName("relock_after_auto_unlock")] public bool? RelockAfterAutoUnlock { get; set; }
     [JsonPropertyName("unlock_credential_kind")] public string? UnlockCredentialKind { get; set; }
@@ -286,6 +290,7 @@ public sealed class ServiceHostStatusDto
     [JsonPropertyName("recent_logs")] public List<ServiceLogEntryDto> RecentLogs { get; set; } = new();
     [JsonPropertyName("auto_unlock_enabled")] public bool AutoUnlockEnabled { get; set; }
     [JsonPropertyName("relock_after_auto_unlock")] public bool RelockAfterAutoUnlock { get; set; } = true;
+    [JsonPropertyName("lan_discoverable")] public bool? LanDiscoverable { get; set; }
     [JsonPropertyName("unlock_credential_kind")] public string UnlockCredentialKind { get; set; } = "password";
     [JsonPropertyName("unlock_has_secret")] public bool UnlockHasSecret { get; set; }
     [JsonPropertyName("unlock_secret_verified_at")] public string UnlockSecretVerifiedAt { get; set; } = "";

@@ -472,6 +472,31 @@ fun LocalAndroidHostCard(
                     }
                 }
 
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                    ) {
+                        Text(
+                            text = tr("host.lan_discoverable_title"),
+                            fontSize = 11.sp,
+                            color = SecondaryText
+                        )
+                        Text(
+                            text = tr("host.lan_discoverable_desc"),
+                            fontSize = 9.5.sp,
+                            color = MutedText
+                        )
+                    }
+                    OnOffPill(identity.lanDiscoverable, viewModel::setLanDiscoverable)
+                }
+
                 // Row 4: Virtual Window Content Scale (Enhanced Mode) + Active Host Telemetry / Hint
                 if (effectiveMode == AndroidHostMode.ENHANCED_MULTI_WINDOW) {
                     Row(
@@ -570,37 +595,7 @@ fun LocalAndroidHostCard(
                                 }
                             }
 
-                            Surface(
-                                color = ElevatedBg,
-                                shape = RoundedCornerShape(7.dp),
-                                border = BorderStroke(0.5.dp, BorderCol)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(2.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    listOf(false to tr("common.off"), true to tr("common.on")).forEach { (enabledVal, label) ->
-                                        val selected = allowLanScreenOff == enabledVal
-                                        Surface(
-                                            onClick = { viewModel.setAllowLanScreenOff(enabledVal) },
-                                            color = if (selected) PillSelectedBg else Color.Transparent,
-                                            shape = RoundedCornerShape(5.dp)
-                                        ) {
-                                            Text(
-                                                text = label,
-                                                fontSize = 10.5.sp,
-                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                                color = if (selected) {
-                                                    if (enabledVal) GreenActive else PrimaryText
-                                                } else {
-                                                    SecondaryText
-                                                },
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                            OnOffPill(allowLanScreenOff, viewModel::setAllowLanScreenOff)
                         }
                     }
                 }
@@ -1134,4 +1129,39 @@ private fun HostSafetyConfirmDialog(
             }
         }
     )
+}
+
+@Composable
+private fun OnOffPill(enabled: Boolean, onChange: (Boolean) -> Unit) {
+    Surface(
+        color = ElevatedBg,
+        shape = RoundedCornerShape(7.dp),
+        border = BorderStroke(0.5.dp, BorderCol)
+    ) {
+        Row(
+            modifier = Modifier.padding(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            listOf(false to tr("common.off"), true to tr("common.on")).forEach { (enabledVal, label) ->
+                val selected = enabled == enabledVal
+                Surface(
+                    onClick = { onChange(enabledVal) },
+                    color = if (selected) PillSelectedBg else Color.Transparent,
+                    shape = RoundedCornerShape(5.dp)
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 10.5.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) {
+                            if (enabledVal) GreenActive else PrimaryText
+                        } else {
+                            SecondaryText
+                        },
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+        }
+    }
 }

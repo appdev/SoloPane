@@ -448,7 +448,8 @@ data class IdentitySnapshot(
     val trustedPeers: List<TrustedPeer> = emptyList(),
     val activePeerId: String = "",
     /** 对方在本次连接里证明过的公钥，没能证明时为空。 */
-    val activePeerKey: String = ""
+    val activePeerKey: String = "",
+    val lanDiscoverable: Boolean = true
 ) {
     companion object {
         fun parse(json: String): IdentitySnapshot {
@@ -471,7 +472,8 @@ data class IdentitySnapshot(
                     wanConfig = WanConfig.fromJson(obj.optJSONObject("wan_config")),
                     trustedPeers = peers,
                     activePeerId = if (obj.isNull("active_peer_id")) "" else obj.optString("active_peer_id", ""),
-                    activePeerKey = if (obj.isNull("active_peer_key")) "" else obj.optString("active_peer_key", "")
+                    activePeerKey = if (obj.isNull("active_peer_key")) "" else obj.optString("active_peer_key", ""),
+                    lanDiscoverable = obj.optBoolean("lan_discoverable", true)
                 )
             } catch (_: Throwable) {
                 IdentitySnapshot()

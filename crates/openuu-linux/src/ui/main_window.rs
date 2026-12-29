@@ -962,6 +962,26 @@ impl MainWindow {
         // 3. Privacy & Lock-Screen Group
         let (privacy_group, privacy_list) = make_group(tr("隐私与锁屏", "Privacy & Lock Screen"));
 
+        let (discover_row, discover_sw) = make_switch_row(
+            tr("允许被局域网内的其他设备发现", "Discoverable on Local Network"),
+            Some(tr(
+                "关闭后不再出现在附近设备列表中，仍可通过设备码或 IP 连接",
+                "When off, nearby devices won't list this PC. Device code and IP still work",
+            )),
+            self.core.identity_snapshot().lan_discoverable,
+        );
+        {
+            let core = self.core.clone();
+            discover_sw.connect_state_set(move |sw, active| {
+                if !core.set_lan_discoverable(active) {
+                    // Not applied: keep showing the previous value.
+                    sw.set_active(sw.state());
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+        }
+
         let (lock_row, lock_sw) = make_switch_row(
             tr("断开远程连接后自动锁屏", "Auto-Lock on Disconnect"),
             Some(tr(
@@ -1131,6 +1151,7 @@ impl MainWindow {
             });
         }
 
+        privacy_list.append(&discover_row);
         privacy_list.append(&lock_row);
         privacy_list.append(&auto_unlock_row);
         privacy_list.append(&relock_auto_row);

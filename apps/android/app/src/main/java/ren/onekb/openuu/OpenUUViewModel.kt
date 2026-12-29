@@ -560,6 +560,15 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
         }
     }
 
+    fun setLanDiscoverable(enabled: Boolean) {
+        if (runtimeHandle == 0L) return
+        // 核心库按设备身份共享状态，用界面的 runtime 也能即时作用于正在运行的被控服务。
+        if (OpenUUNativeBridge.nativeSetLanDiscoverable(runtimeHandle, enabled) != 0) {
+            appendLog(L10n.t("vm.log_lan_discoverable_err"))
+        }
+        refreshIdentityAndDeviceBook()
+    }
+
     fun setAllowLanScreenOff(allowed: Boolean) {
         hostPrefs.edit().putBoolean("allow_lan_screen_off", allowed).apply()
         standalone._allowLanScreenOff.value = allowed

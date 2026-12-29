@@ -5,7 +5,7 @@ use std::os::raw::{c_char, c_void};
 use std::path::PathBuf;
 use std::slice;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -235,6 +235,9 @@ struct SharedIrohState {
     client_leases: AtomicUsize,
     runtime_refs: AtomicUsize,
     background_idle: AtomicBool,
+    /// LAN port of the running Host, 0 when stopped. Shared because the UI may flip
+    /// discoverability from a different runtime than the one hosting.
+    lan_host_port: AtomicU16,
     idle_sleep_abort: Mutex<Option<tokio::task::AbortHandle>>,
     #[cfg(feature = "embedded-tsnet")]
     tsnet_warm: Mutex<Option<tokio::task::JoinHandle<std::io::Result<quinn::Endpoint>>>>,
@@ -250,6 +253,7 @@ impl SharedIrohState {
             client_leases: AtomicUsize::new(0),
             runtime_refs: AtomicUsize::new(0),
             background_idle: AtomicBool::new(false),
+            lan_host_port: AtomicU16::new(0),
             idle_sleep_abort: Mutex::new(None),
             #[cfg(feature = "embedded-tsnet")]
             tsnet_warm: Mutex::new(None),
@@ -1002,6 +1006,7 @@ struct IdentitySnapshotJson {
     coord_status: String,
     wan_config: WanConfig,
     trusted_peers: Vec<TrustedPeer>,
+    lan_discoverable: bool,
 }
 
 fn deserialize_null_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
@@ -2030,7 +2035,9 @@ pub unsafe extern "C" fn openuu_runtime_destroy(rt: *mut OpenUURuntime) {
         let boxed = Box::from_raw(rt);
         boxed.cancel_in_flight_connect();
         boxed.cancel_in_flight_diag();
-        boxed.host_running.store(false, Ordering::SeqCst);
+        if boxed.host_running.swap(false, Ordering::SeqCst) {
+            boxed.shared_iroh.lan_host_port.store(0, Ordering::SeqCst);
+        }
         boxed.active_session.disconnect(None);
         boxed.stop_host_wan_signal_and_release_lease();
         let prev_refs = boxed.shared_iroh.runtime_refs.fetch_sub(1, Ordering::SeqCst);
@@ -2092,6 +2099,7 @@ pub unsafe extern "C" fn openuu_get_identity_json(rt: *mut OpenUURuntime) -> *mu
         coord_status,
         wan_config: id.wan_config,
         trusted_peers: trusted,
+        lan_discoverable: id.lan_discoverable,
     };
     let json = serde_json::to_string(&snap).unwrap_or_else(|_| "{}".to_string());
     CString::new(json)
@@ -2426,23 +2434,8 @@ pub unsafe extern "C" fn openuu_start_host(
     rt.host_running.store(true, Ordering::SeqCst);
 
     // Advertise over LAN mDNS including 9-digit device code + EndpointId for same-LAN auto-acceleration
-    if let Ok(mut disc_guard) = rt.discovery.lock() {
-        if disc_guard.is_none() {
-            if let Ok(d) = DiscoveryService::new() {
-                *disc_guard = Some(d);
-            }
-        }
-        if let Some(d) = disc_guard.as_ref() {
-            let _ = d.advertise_ext(
-                &id_snap.device_id,
-                &id_snap.device_name,
-                std::env::consts::OS,
-                local_port,
-                &id_snap.device_code,
-                &id_snap.endpoint_id_str(),
-            );
-        }
-    }
+    rt.shared_iroh.lan_host_port.store(local_port, Ordering::SeqCst);
+    let _ = sync_lan_advertisement(rt);
 
     let ctx = SendPtr::new(user_ctx);
     emit_status(
@@ -3085,6 +3078,56 @@ pub unsafe extern "C" fn openuu_start_host(
     }
 
     local_port
+}
+
+/// Makes the mDNS advertisement match the saved preference and the running Host.
+fn sync_lan_advertisement(rt: &OpenUURuntime) -> crate::error::Result<()> {
+    let mut guard = rt.discovery.lock().unwrap_or_else(|e| e.into_inner());
+    // Read under the discovery lock so concurrent toggles settle on the last saved value.
+    let id = rt.snapshot_identity();
+    let port = rt.shared_iroh.lan_host_port.load(Ordering::SeqCst);
+    if !id.lan_discoverable {
+        return guard.as_ref().map_or(Ok(()), DiscoveryService::stop_advertising);
+    }
+    if port == 0 {
+        return Ok(());
+    }
+    if guard.is_none() {
+        *guard = Some(DiscoveryService::new()?);
+    }
+    let Some(d) = guard.as_ref() else { return Ok(()) };
+    d.advertise_ext(
+        &id.device_id,
+        &id.device_name,
+        std::env::consts::OS,
+        port,
+        &id.device_code,
+        &id.endpoint_id_str(),
+    )
+}
+
+/// Saves whether this Host may be discovered on the LAN and applies it to a running Host
+/// immediately. Returns 0 on success, -3 if saving failed, -4 if saved but mDNS refused.
+#[no_mangle]
+pub unsafe extern "C" fn openuu_set_lan_discoverable(rt: *mut OpenUURuntime, enabled: bool) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if rt.is_null() {
+            return -1;
+        }
+        let rt = &*rt;
+        let saved = rt
+            .identity
+            .lock()
+            .is_ok_and(|mut id| id.set_lan_discoverable(enabled).is_ok());
+        if !saved {
+            return -3;
+        }
+        if sync_lan_advertisement(rt).is_err() {
+            return -4;
+        }
+        0
+    }))
+    .unwrap_or(-99)
 }
 
 #[no_mangle]
@@ -5657,7 +5700,9 @@ pub unsafe extern "C" fn openuu_stop_host(rt: *mut OpenUURuntime) {
         return;
     }
     let rt = &*rt;
-    rt.host_running.store(false, Ordering::SeqCst);
+    if rt.host_running.swap(false, Ordering::SeqCst) {
+        rt.shared_iroh.lan_host_port.store(0, Ordering::SeqCst);
+    }
     rt.active_session.disconnect(None);
     rt.stop_host_wan_signal_and_release_lease();
     if let Ok(mut ep_guard) = rt.host_endpoint.lock() {
@@ -9870,6 +9915,68 @@ mod tests {
             openuu_runtime_destroy(host_rt);
             let _ = std::fs::remove_dir_all(&tmp_h);
             let _ = std::fs::remove_dir_all(&tmp_c);
+        }
+    }
+
+    #[test]
+    fn ffi_lan_discoverable_toggles_live_host_and_persists() {
+        let _guard = FFI_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp_dir = std::env::temp_dir().join(format!("openuu-lan-disc-{}", now_epoch_ms()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        unsafe {
+            let dir_c = CString::new(tmp_dir.to_string_lossy().as_ref()).unwrap();
+            let h_name = CString::new("Disc-Host").unwrap();
+            let host_rt = openuu_runtime_create_with_dir(h_name.as_ptr(), dir_c.as_ptr());
+            let ui_rt = openuu_runtime_create_with_dir(h_name.as_ptr(), dir_c.as_ptr());
+            assert!(!host_rt.is_null() && !ui_rt.is_null());
+            let offline_wan = CString::new(
+                r#"{"coord_url":"","relay_url":"https://127.0.0.1:1","relay_auth_token":"test","enable_public_fallback":false,"allow_insecure_tls":false}"#,
+            )
+            .unwrap();
+            assert_eq!(openuu_set_wan_config_json(host_rt, offline_wan.as_ptr()), 0);
+
+            let advertising = || {
+                (*host_rt)
+                    .discovery
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|d| d.is_advertising())
+            };
+            let start = || {
+                openuu_start_host(host_rt, 0, std::ptr::null_mut(), 0, None, None, None, std::ptr::null_mut())
+            };
+
+            // Turned off before hosting: the host runs but is never announced.
+            assert_eq!(openuu_set_lan_discoverable(ui_rt, false), 0);
+            assert!(start() > 0);
+            assert!(!advertising());
+
+            // Flipped from another runtime while hosting. Browsing keeps working when off.
+            assert_eq!(openuu_set_lan_discoverable(ui_rt, true), 0);
+            assert!(advertising());
+            assert_eq!(openuu_start_discovery(ui_rt), 0);
+            assert_eq!(openuu_set_lan_discoverable(ui_rt, false), 0);
+            assert!(!advertising());
+            assert!((*ui_rt).discovery.lock().unwrap().as_ref().unwrap().is_browsing());
+
+            // Unrelated saves must not flip it back.
+            let other_wan = CString::new(
+                r#"{"coord_url":"","relay_url":"https://127.0.0.1:2","relay_auth_token":"test","enable_public_fallback":false,"allow_insecure_tls":false}"#,
+            )
+            .unwrap();
+            assert_eq!(openuu_set_wan_config_json(host_rt, other_wan.as_ptr()), 0);
+            assert!(!DeviceIdentity::load_or_create(Some(&tmp_dir), None).unwrap().lan_discoverable);
+
+            // A stopped host is not announced by switching the preference on.
+            openuu_stop_host(host_rt);
+            assert_eq!(openuu_set_lan_discoverable(ui_rt, true), 0);
+            assert!(!advertising());
+
+            openuu_runtime_destroy(ui_rt);
+            openuu_runtime_destroy(host_rt);
+            let _ = std::fs::remove_dir_all(&tmp_dir);
         }
     }
 

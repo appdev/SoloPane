@@ -155,6 +155,7 @@ struct IdentitySnapshotModel: Codable, Sendable {
     let coord_status: String
     let wan_config: WanConfigModel
     let trusted_peers: [TrustedPeerModel]
+    let lan_discoverable: Bool
 }
 
 struct RemoteAppWindowBrief: Codable, Identifiable, Hashable, Sendable {
@@ -502,6 +503,10 @@ final class OpenUUBridge: @unchecked Sendable {
         deviceID.withCString { ptr in
             openuu_set_peer_auto_unlock(runtime, ptr, allowed) == 0
         }
+    }
+
+    func setLanDiscoverable(_ enabled: Bool) -> Bool {
+        openuu_set_lan_discoverable(runtime, enabled) == 0
     }
 
     func generateAccessCode(strongAlphanumeric: Bool) -> String {

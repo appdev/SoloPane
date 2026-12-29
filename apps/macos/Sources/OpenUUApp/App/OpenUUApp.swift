@@ -253,6 +253,8 @@ final class AppState: ObservableObject {
         }
     }
     @Published var isPrivacyBlackScreenActive: Bool = false
+    /// 由核心库保存在设备身份文件里，这里只跟随快照刷新。
+    @Published private(set) var lanDiscoverable: Bool = true
     @Published var lockScreenOnDisconnect: Bool = UserDefaults.standard.object(forKey: PrefKey.lockScreenOnDisconnect) as? Bool ?? false {
         didSet {
             UserDefaults.standard.set(lockScreenOnDisconnect, forKey: PrefKey.lockScreenOnDisconnect)
@@ -1956,6 +1958,9 @@ final class AppState: ObservableObject {
                 coordStatusText = translated
             }
         }
+        if lanDiscoverable != snap.lan_discoverable {
+            lanDiscoverable = snap.lan_discoverable
+        }
         // `SHARED_IDENTITIES` in openuu-core shares the same `DeviceIdentity` across `hostBridge`
         // and all `RemotePeerSession` bridges, so `snap.trusted_peers` is already authoritative.
         let mergedTrusted = snap.trusted_peers.sorted { $0.last_connected_ms > $1.last_connected_ms }
@@ -2811,6 +2816,13 @@ final class AppState: ObservableObject {
         }
         refreshIdentitySnapshot()
         statusLog = L10n.f("log.revoked_trust", peer.device_name)
+    }
+
+    func setLanDiscoverable(_ enabled: Bool) {
+        if !hostBridge.setLanDiscoverable(enabled) {
+            statusLog = L10n.t("log.lan_discoverable_failed")
+        }
+        refreshIdentitySnapshot()
     }
 
     func setPeerAutoUnlock(_ peer: TrustedPeerModel, allowed: Bool) {
