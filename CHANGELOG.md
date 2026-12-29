@@ -13,7 +13,9 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 - The remote app list refreshes when apps open or close on the host. Both ends need the new version for live updates and simultaneous displays.
 - Fixed a macOS keyboard issue that could prevent Command-C and Command-X from working.
 
-**Downloads** include macOS (Apple Silicon and Intel), Windows x64, Linux (x86_64 and arm64) and the web client. **The Windows installer and portable build are unsigned.** The macOS apps are self-signed and have not been notarized by Apple. Verify your downloads against `SHA256SUMS.txt`.
+**Downloads** include macOS (Apple Silicon and Intel), Windows x64, Linux (x86_64 and arm64), Android (ARM64) and the web client. **The Windows installer and portable build are unsigned.** The macOS apps are self-signed and have not been notarized by Apple. Verify your downloads against `SHA256SUMS.txt`.
+
+**Android** · The standalone APK was added after the initial release from the same `v0.15.0` tag. Its built-in updater still checks the upstream project. For SoloPane updates, download the APK from [this repository’s releases](https://github.com/appdev/SoloPane/releases). Android cannot install it over a build signed with a different key. Back up your data before uninstalling an existing build.
 
 ### 简体中文
 
@@ -22,7 +24,9 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 - 被控端打开或关闭应用时，远程应用列表会自动刷新。实时刷新和多屏同时显示都需要两端升级到新版。
 - 修复了 macOS 上可能导致 Command-C 复制和 Command-X 剪切失效的键盘问题。
 
-**下载说明**　本次提供 macOS（Apple Silicon 和 Intel）、Windows x64、Linux（x86_64 和 arm64）及网页端。**Windows 安装包和便携版均未签名。** macOS 应用使用自签名证书，未经 Apple 公证。下载后可使用 `SHA256SUMS.txt` 校验文件。
+**下载说明**　本次提供 macOS（Apple Silicon 和 Intel）、Windows x64、Linux（x86_64 和 arm64）、Android（ARM64）及网页端。**Windows 安装包和便携版均未签名。** macOS 应用使用自签名证书，未经 Apple 公证。下载后可使用 `SHA256SUMS.txt` 校验文件。
+
+**Android**　补发的独立版 APK 使用原 `v0.15.0` 标签构建。此版本内置更新仍指向上游项目，请从[本仓库的发布页](https://github.com/appdev/SoloPane/releases)下载后续版本。签名不同的安装包无法直接覆盖，卸载旧版前请先备份数据。
 
 ## [v0.14.0] - 2026-12-19
 
