@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.IO;
-using System.Net.Http;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -12,7 +11,6 @@ public enum TailMode { Off, SystemClient, Plugin }
 internal sealed class TailscaleProvider : IDisposable
 {
     private const int MaxBytes = 64 * 1024 * 1024;
-    private static readonly HttpClient Http = new() { MaxResponseContentBufferSize = MaxBytes, Timeout = TimeSpan.FromSeconds(50) };
     private static readonly string? Digest = typeof(TailscaleProvider).Assembly
         .GetCustomAttributes<AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == "TailscalePluginHash")?.Value;
 
@@ -237,30 +235,14 @@ internal sealed class TailscaleProvider : IDisposable
         finally { Terminate(process); Busy = false; Changed?.Invoke(); }
     }
 
-    private async Task<byte[]> DownloadAsync()
-    {
-        var tag = AppVersion.Display;
-        var asset = $"SoloPane-{tag}-Tailscale-win-x64.exe";
-        foreach (var prefix in new[] { "https://openuu.1kb.ren/v1/r2/", "https://openuu.1kb.ren/v1/download/",
-                     "https://github.com/appdev/SoloPane/releases/download/" }) {
-            try {
-                var bytes = await Http.GetByteArrayAsync($"{prefix}{tag}/{asset}", _lifetime.Token);
-                if (TailStatus.Verified(bytes, Digest)) return bytes;
-            }
-            catch (Exception e) when (e is HttpRequestException or TaskCanceledException) { }
-            _lifetime.Token.ThrowIfCancellationRequested();
-        }
-        throw new IOException();
-    }
-
-    public async Task InstallAsync(string? source)
+    public async Task InstallAsync(string source)
     {
         if (Busy || !Available) return;
         Busy = true;
         Changed?.Invoke();
         try {
-            if (source != null && new FileInfo(source).Length > MaxBytes) throw new InvalidDataException();
-            var bytes = source == null ? await DownloadAsync() : await File.ReadAllBytesAsync(source, _lifetime.Token);
+            if (new FileInfo(source).Length > MaxBytes) throw new InvalidDataException();
+            var bytes = await File.ReadAllBytesAsync(source, _lifetime.Token);
             if (!TailStatus.Verified(bytes, Digest)) throw new InvalidDataException();
             Directory.CreateDirectory(_root);
             var tmp = Executable + "." + Guid.NewGuid().ToString("N");

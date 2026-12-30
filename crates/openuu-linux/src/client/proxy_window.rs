@@ -1,6 +1,6 @@
-//! GTK4 Remote Session App Library & `ProxyWindow` multi-window / popup renderer.
+//! Controller of one remote session and its `ProxyWindow` multi-window / popup renderer.
+//! The page embedded in the main window lives in `session_page`.
 //! Supports:
-//! - App Library launcher (Full Desktop + running apps + installed apps + search + quit/launch)
 //! - Native GTK4 top-level `ProxyWindow` per `MAIN` remote window (and standalone `POPUP` dialogs)
 //! - Pixel-accurate `gtk4::Fixed` child `POPUP` / `MENU` overlay composited over parent windows
 //!   at scaled `(rel_x, rel_y)` with popup hit-testing (solving Wayland's lack of global window positioning!)
@@ -13,8 +13,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use base64::engine::general_purpose::STANDARD as BASE64_STD;
-use base64::Engine;
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -24,6 +22,7 @@ use crate::client::key_router::{
     KeyInputRouter, KeyPressPlan, KeyReleasePlan, KeyWireEvent, LocalModifierState,
 };
 use crate::client::session::{RemotePeerSession, SessionUiEvent};
+use crate::client::session_page::{DrawnPage, SessionPage};
 use crate::i18n::tr;
 use crate::keycode::{build_client_modifiers, MOD_CMD, MOD_CTRL};
 use crate::models::{
@@ -37,9 +36,20 @@ struct ChildOverlayEntry {
     picture: gtk4::Picture,
 }
 
-struct ActiveProxyWindow {
-    window_id: u32,
-    gtk_win: gtk4::Window,
+/// Where the session is, as far as the workspace is concerned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionPhase {
+    Connecting,
+    Connected,
+    /// Ended by the remote side or never established, with the reason to show.
+    Failed(String),
+    /// Ended by the user.
+    Closed,
+}
+
+pub(super) struct ActiveProxyWindow {
+    pub(super) window_id: u32,
+    pub(super) gtk_win: gtk4::Window,
     main_picture: gtk4::Picture,
     popup_fixed: gtk4::Fixed,
     telemetry_label: gtk4::Label,
@@ -52,6 +62,8 @@ struct ActiveProxyWindow {
     updating_kb_btn: Rc<Cell<bool>>,
     mouse_mode_btn: gtk4::ToggleButton,
     updating_mouse_btn: Rc<Cell<bool>>,
+    audio_btn: gtk4::ToggleButton,
+    mute_host_btn: gtk4::ToggleButton,
     key_router: Rc<RefCell<KeyInputRouter>>,
     im_ctx: gtk4::IMMulticontext,
     logical_size: Rc<Cell<(f32, f32)>>,
@@ -61,20 +73,25 @@ struct ActiveProxyWindow {
 
 pub struct SessionWindowController {
     app: gtk4::Application,
-    session: Arc<RemotePeerSession>,
+    pub(super) session: Arc<RemotePeerSession>,
     clipboard: ClipboardSyncManager,
-    prefs: Rc<RefCell<LinuxPrefs>>,
-    library_win: gtk4::Window,
-    apps_list_box: gtk4::ListBox,
-    apps_scroller: gtk4::ScrolledWindow,
-    search_entry: gtk4::SearchEntry,
-    status_banner: gtk4::Label,
+    pub(super) prefs: Rc<RefCell<LinuxPrefs>>,
+    pub(super) page: SessionPage,
+    pub(super) drawn: RefCell<DrawnPage>,
+    pub(super) refresh_queued: Cell<bool>,
+    pub(super) icons: RefCell<HashMap<String, (usize, gdk::Texture)>>,
+    pub(super) app_order: RefCell<Vec<String>>,
+    pub(super) just_opened: RefCell<HashSet<String>>,
+    phase: RefCell<SessionPhase>,
+    /// Open the full desktop as soon as the session is up.
+    desktop_wanted: Cell<bool>,
+    on_changed: Box<dyn Fn()>,
     status_before_lock: RefCell<Option<String>>,
-    unlock_retry_btn: gtk4::Button,
-    proxy_windows: RefCell<HashMap<u32, ActiveProxyWindow>>,
-    last_visibility: RefCell<Option<(u32, Vec<u32>)>>,
-    visibility_path: RefCell<(String, String)>,
-    cached_apps: RefCell<Vec<RemoteAppSummary>>,
+    status_serial: Cell<u32>,
+    pub(super) proxy_windows: RefCell<HashMap<u32, ActiveProxyWindow>>,
+    pub(super) last_visibility: RefCell<Option<(u32, Vec<u32>)>>,
+    pub(super) visibility_path: RefCell<(String, String)>,
+    pub(super) cached_apps: RefCell<Vec<RemoteAppSummary>>,
     /// Display shown in the main desktop window, by its ID in the app list.
     main_display: Cell<u32>,
     /// Extra desktop windows closed here that the host may still list for a moment.
@@ -83,139 +100,51 @@ pub struct SessionWindowController {
 }
 
 impl SessionWindowController {
-    pub fn present(
+    /// `on_changed` runs whenever something the workspace shows about this session may have changed.
+    pub fn open(
         app: &gtk4::Application,
         session: Arc<RemotePeerSession>,
         prefs: Rc<RefCell<LinuxPrefs>>,
+        open_desktop: bool,
+        on_changed: impl Fn() + 'static,
     ) -> Rc<Self> {
-        let library_win = gtk4::Window::builder()
-            .application(app)
-            .title(format!("SoloPane — {}", session.target()))
-            .default_width(680)
-            .default_height(560)
-            .build();
-
-        let header = gtk4::HeaderBar::new();
-        let refresh_btn = gtk4::Button::with_label(tr("刷新列表", "Refresh"));
-        let full_desktop_btn = gtk4::Button::with_label(tr("进入整屏桌面", "Full Desktop"));
-        full_desktop_btn.add_css_class("suggested-action");
-        let disconnect_btn = gtk4::Button::with_label(tr("断开连接", "Disconnect"));
-        disconnect_btn.add_css_class("destructive-action");
-
-        header.pack_start(&refresh_btn);
-        header.pack_end(&disconnect_btn);
-        header.pack_end(&full_desktop_btn);
-        library_win.set_titlebar(Some(&header));
-
-        let root_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
-        root_box.set_margin_top(14);
-        root_box.set_margin_bottom(14);
-        root_box.set_margin_start(16);
-        root_box.set_margin_end(16);
-
-        let status_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        let status_banner = gtk4::Label::new(Some(tr(
-            "正在握手并获取远程应用列表...",
-            "Handshaking & fetching remote applications...",
-        )));
-        status_banner.set_xalign(0.0);
-        status_banner.set_hexpand(true);
-        status_banner.set_wrap(true);
-        status_banner.add_css_class("dim-label");
-
-        let unlock_retry_btn = gtk4::Button::with_label(tr("尝试解锁", "Try Unlock"));
-        unlock_retry_btn.add_css_class("suggested-action");
-        unlock_retry_btn.set_visible(false);
-        {
-            let br = session.bridge().clone();
-            unlock_retry_btn.connect_clicked(move |_| {
-                let _ = br.send_host_unlock_req();
-            });
-        }
-        status_row.append(&status_banner);
-        status_row.append(&unlock_retry_btn);
-
-        let search_entry = gtk4::SearchEntry::new();
-        search_entry.set_placeholder_text(Some(tr(
-            "搜索运行中或已安装的远程应用（单击启动单应用独立窗口）...",
-            "Search running or installed remote apps (click to stream single app window)...",
-        )));
-
-        let scroller = gtk4::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk4::PolicyType::Never)
-            .vexpand(true)
-            .build();
-        let apps_list_box = gtk4::ListBox::new();
-        apps_list_box.set_selection_mode(gtk4::SelectionMode::None);
-        apps_list_box.add_css_class("boxed-list");
-        scroller.set_child(Some(&apps_list_box));
-
-        root_box.append(&status_row);
-        root_box.append(&search_entry);
-        root_box.append(&scroller);
-        library_win.set_child(Some(&root_box));
-
         let init_mouse_mode = prefs.borrow().single_window_mouse_mode;
         session.set_single_window_mouse_mode(init_mouse_mode);
+        let page = SessionPage::new();
+        page.status_label.set_text(tr("正在连接…", "Connecting…"));
         let ctrl = Rc::new(Self {
             app: app.clone(),
             session: session.clone(),
             clipboard: ClipboardSyncManager::new(),
             prefs,
-            library_win: library_win.clone(),
-            apps_list_box,
-            apps_scroller: scroller,
-            search_entry: search_entry.clone(),
-            status_banner,
+            page,
+            drawn: RefCell::default(),
+            refresh_queued: Cell::new(false),
+            icons: RefCell::default(),
+            app_order: RefCell::default(),
+            just_opened: RefCell::default(),
+            phase: RefCell::new(SessionPhase::Connecting),
+            desktop_wanted: Cell::new(open_desktop),
+            on_changed: Box::new(on_changed),
             status_before_lock: RefCell::default(),
-            unlock_retry_btn,
+            status_serial: Cell::new(0),
             proxy_windows: RefCell::new(HashMap::new()),
             last_visibility: RefCell::new(None),
             visibility_path: RefCell::default(),
             cached_apps: RefCell::new(Vec::new()),
             main_display: Cell::new(FULL_DESKTOP_WINDOW_ID),
             closed_extras: RefCell::default(),
-            link_badge_text: RefCell::new("LAN".to_string()),
+            link_badge_text: RefCell::default(),
         });
-
-        {
-            let sess = session.clone();
-            refresh_btn.connect_clicked(move |_| {
-                sess.refresh_apps(true);
-            });
-        }
-        {
-            let c = ctrl.clone();
-            full_desktop_btn.connect_clicked(move |_| {
-                if !c.present_window(FULL_DESKTOP_WINDOW_ID) {
-                    c.open_display(c.main_display.get());
-                }
-            });
-        }
-        {
-            let c = ctrl.clone();
-            disconnect_btn.connect_clicked(move |_| {
-                c.close_all();
-            });
-        }
-        {
-            let c = ctrl.clone();
-            search_entry.connect_search_changed(move |_| {
-                c.rebuild_apps_list();
-            });
-        }
-        {
-            let c = ctrl.clone();
-            library_win.connect_close_request(move |_| {
-                c.close_all();
-                glib::Propagation::Proceed
-            });
-        }
+        ctrl.connect_page_actions();
 
         // Periodic local->remote clipboard sync timer while session is connected
         {
-            let c = ctrl.clone();
+            let weak = Rc::downgrade(&ctrl);
             glib::timeout_add_local(Duration::from_millis(900), move || {
+                let Some(c) = weak.upgrade().filter(|c| !c.session.is_closed()) else {
+                    return glib::ControlFlow::Break;
+                };
                 if !c.session.is_connected() {
                     return glib::ControlFlow::Continue;
                 }
@@ -234,45 +163,128 @@ impl SessionWindowController {
             glib::MainContext::default().spawn_local(async move {
                 while let Ok(evt) = rx.recv().await {
                     c.handle_ui_event(evt);
+                    if matches!(c.phase(), SessionPhase::Failed(_) | SessionPhase::Closed) {
+                        break;
+                    }
                 }
             });
         }
 
-        library_win.present();
+        ctrl.queue_page_refresh();
         ctrl
+    }
+
+    pub fn page(&self) -> &gtk4::Box {
+        &self.page.root
+    }
+
+    pub fn phase(&self) -> SessionPhase {
+        self.phase.borrow().clone()
+    }
+
+    pub fn is_active(&self) -> bool {
+        matches!(*self.phase.borrow(), SessionPhase::Connecting | SessionPhase::Connected)
+    }
+
+    pub fn target(&self) -> &str {
+        self.session.target()
+    }
+
+    /// Route and latency, empty until the first measurement arrives.
+    pub fn link_badge(&self) -> String {
+        self.link_badge_text.borrow().clone()
+    }
+
+    pub fn open_window_count(&self) -> usize {
+        self.proxy_windows.borrow().len()
+    }
+
+    /// Opens or fronts the full desktop, right away or as soon as the session is up.
+    pub fn show_desktop(self: &Rc<Self>) {
+        if self.phase() == SessionPhase::Connected {
+            self.open_display(self.main_display.get());
+        } else {
+            self.desktop_wanted.set(true);
+        }
+    }
+
+    pub fn reload_apps(&self) {
+        self.session.refresh_apps(true);
+    }
+
+    pub(super) fn notify_changed(&self) {
+        (self.on_changed)();
+    }
+
+    fn set_phase(self: &Rc<Self>, phase: SessionPhase) {
+        self.phase.replace(phase);
+        self.queue_page_refresh();
+    }
+
+    fn note_connected(self: &Rc<Self>) {
+        if self.phase() != SessionPhase::Connecting || !self.session.is_connected() {
+            return;
+        }
+        // A lock notice that arrived first stays on screen.
+        if self.status_before_lock.borrow().is_some() {
+            *self.status_before_lock.borrow_mut() = Some(String::new());
+        } else {
+            self.page.status_label.set_text("");
+        }
+        self.set_phase(SessionPhase::Connected);
+        if self.desktop_wanted.take() {
+            self.open_display(self.main_display.get());
+        }
+    }
+
+    /// Shows a short notice that clears itself.
+    fn flash_status(self: &Rc<Self>, message: String) {
+        self.set_status(message);
+        let serial = self.status_serial.get().wrapping_add(1);
+        self.status_serial.set(serial);
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(Duration::from_secs(6), move || {
+            if let Some(c) = weak.upgrade().filter(|c| c.status_serial.get() == serial) {
+                c.set_status(String::new());
+                c.queue_page_refresh();
+            }
+        });
+        self.queue_page_refresh();
     }
 
     fn set_status(&self, message: String) {
         if let Some(saved) = self.status_before_lock.borrow_mut().as_mut() {
             *saved = message;
         } else {
-            self.status_banner.set_text(&message);
+            self.page.status_label.set_text(&message);
         }
     }
 
     fn handle_ui_event(self: &Rc<Self>, evt: SessionUiEvent) {
+        if self.phase() == SessionPhase::Closed {
+            return;
+        }
+        self.note_connected();
         match evt {
             SessionUiEvent::StatusChanged(msg) => {
-                self.set_status(msg);
+                // Once connected these are transport details, not something to act on.
+                if self.phase() == SessionPhase::Connecting {
+                    self.set_status(msg);
+                    self.queue_page_refresh();
+                }
             }
             SessionUiEvent::AppsUpdated(apps) => {
-                let running_cnt = apps.iter().filter(|a| !a.is_installed_only).count();
-                self.set_status(format!(
-                    "{}: {} ({}: {})",
-                    tr("已连接至", "Connected to"),
-                    self.session.target(),
-                    tr("运行中应用", "Running apps"),
-                    running_cnt
-                ));
                 if *self.cached_apps.borrow() != apps {
+                    self.note_app_changes(&apps);
                     *self.cached_apps.borrow_mut() = apps;
                     self.sync_display_picker();
-                    self.rebuild_apps_list();
+                    self.queue_page_refresh();
                 }
             }
             SessionUiEvent::TopologyUpdated(items) => {
                 self.reconcile_topology(&items);
                 self.queue_visibility();
+                self.queue_page_refresh();
             }
             SessionUiEvent::VideoWindowDiscovered(wid) => {
                 // Extra desktop windows open once the host lists them, so a late frame cannot bring one back.
@@ -314,6 +326,7 @@ impl SessionWindowController {
                 };
                 *self.link_badge_text.borrow_mut() = format!("{tag} · {rtt_ms}ms");
                 self.refresh_telemetry_labels();
+                self.queue_page_refresh();
             }
             SessionUiEvent::HostScreenPowerUpdated {
                 supported,
@@ -363,22 +376,23 @@ impl SessionWindowController {
                             "unsupported" => tr("🔒 被控端已锁屏（当前模式不支持自动解锁）", "🔒 Remote host locked (auto-unlock unavailable)"),
                             _ => tr("🔒 被控端已锁屏", "🔒 Remote host is locked"),
                         };
-                        format!("{detail} · {}", tr("点击「进入整屏桌面」手动解锁", "Click Full Desktop to unlock manually"))
+                        format!("{detail} · {}", tr("打开整屏桌面可手动解锁", "Open the full desktop to unlock manually"))
                     }
                     _ => String::new(),
                 };
                 if text.is_empty() {
                     if let Some(saved) = self.status_before_lock.take() {
-                        self.status_banner.set_text(&saved);
+                        self.page.status_label.set_text(&saved);
                     }
                 } else {
                     self.status_before_lock
                         .borrow_mut()
-                        .get_or_insert_with(|| self.status_banner.text().to_string());
-                    self.status_banner.set_text(&text);
+                        .get_or_insert_with(|| self.page.status_label.text().to_string());
+                    self.page.status_label.set_text(&text);
                 }
-                self.unlock_retry_btn
+                self.page.unlock_btn
                     .set_visible((phase == 2 || phase == 4) && auto_unlock_available);
+                self.queue_page_refresh();
             }
             SessionUiEvent::CursorUpdated { kind } => {
                 let css_cursor = match kind.as_str() {
@@ -423,19 +437,24 @@ impl SessionWindowController {
                     3 => format!("{} {filename}", tr("文件传输失败：", "File transfer failed:")),
                     _ => format!("{} {filename} ({pct}%)", tr("正在发送文件：", "Sending file:")),
                 };
-                self.set_status(msg);
+                self.flash_status(msg);
             }
             SessionUiEvent::Disconnected(reason) => {
                 *self.status_before_lock.borrow_mut() = None;
-                self.unlock_retry_btn.set_visible(false);
-                self.status_banner
-                    .set_text(&format!("{}: {reason}", tr("连接已断开", "Disconnected")));
+                self.page.unlock_btn.set_visible(false);
                 self.shutdown_proxy_windows(false);
+                self.session.disconnect();
+                let what = if self.phase() == SessionPhase::Connecting {
+                    tr("连接失败", "Could not connect")
+                } else {
+                    tr("连接已断开", "Disconnected")
+                };
+                self.set_phase(SessionPhase::Failed(format!("{what}: {reason}")));
             }
         }
     }
 
-    fn present_window(&self, window_id: u32) -> bool {
+    pub(super) fn present_window(&self, window_id: u32) -> bool {
         let win = self.proxy_windows.borrow().get(&window_id).map(|pw| pw.gtk_win.clone());
         if let Some(win) = &win {
             win.present();
@@ -453,7 +472,7 @@ impl SessionWindowController {
             .unwrap_or_default()
     }
 
-    fn window_showing(&self, display: u32) -> Option<u32> {
+    pub(super) fn window_showing(&self, display: u32) -> Option<u32> {
         let windows = self.proxy_windows.borrow();
         if self.main_display.get() == display && windows.contains_key(&FULL_DESKTOP_WINDOW_ID) {
             return Some(FULL_DESKTOP_WINDOW_ID);
@@ -461,7 +480,7 @@ impl SessionWindowController {
         extra_window_for(display).filter(|id| windows.contains_key(id))
     }
 
-    fn open_display(self: &Rc<Self>, display: u32) {
+    pub(super) fn open_display(self: &Rc<Self>, display: u32) {
         if let Some(window_id) = self.window_showing(display) {
             self.present_window(window_id);
             return;
@@ -478,6 +497,19 @@ impl SessionWindowController {
                 self.session.start_desktop(extra);
             }
             _ => self.show_in_main_window(display),
+        }
+    }
+
+    pub(super) fn close_display(&self, display: u32) {
+        if let Some(window_id) = self.window_showing(display) {
+            self.close_window(window_id);
+        }
+    }
+
+    pub(super) fn close_window(&self, window_id: u32) {
+        let win = self.proxy_windows.borrow().get(&window_id).map(|pw| pw.gtk_win.clone());
+        if let Some(win) = win {
+            win.close();
         }
     }
 
@@ -511,178 +543,6 @@ impl SessionWindowController {
         pw.display_dd.set_selected(shown.unwrap_or(0) as u32);
         pw.updating_display_dd.set(false);
         pw.display_dd.set_visible(!titles.is_empty());
-    }
-
-    fn append_display_rows(self: &Rc<Self>, displays: &[RemoteAppWindowBrief]) {
-        for display in displays {
-            let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
-            row.set_margin_top(6);
-            row.set_margin_bottom(6);
-            row.set_margin_start(60);
-            row.set_margin_end(12);
-
-            let kind = match display.location_hint.as_str() {
-                "主屏" => format!(" · {}", tr("主屏", "Primary")),
-                "副屏" => format!(" · {}", tr("副屏", "Secondary")),
-                _ => String::new(),
-            };
-            let label = gtk4::Label::new(Some(&format!("{}{kind}", display.title)));
-            label.set_xalign(0.0);
-            label.set_hexpand(true);
-            label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-
-            let is_open = self.window_showing(display.window_id).is_some();
-            let open_btn = gtk4::Button::with_label(if is_open {
-                tr("已打开 · 转到窗口", "Open · Go to Window")
-            } else {
-                tr("打开此屏", "Open Display")
-            });
-            if !is_open {
-                open_btn.add_css_class("suggested-action");
-            }
-            let c = self.clone();
-            let id = display.window_id;
-            open_btn.connect_clicked(move |_| c.open_display(id));
-
-            row.append(&label);
-            row.append(&open_btn);
-            self.apps_list_box.append(&row);
-        }
-    }
-
-    fn rebuild_apps_list(self: &Rc<Self>) {
-        let scrolled = self.apps_scroller.vadjustment();
-        let position = scrolled.value();
-        // The list gets its new height on the next layout pass.
-        glib::idle_add_local_once(move || scrolled.set_value(position));
-
-        while let Some(child) = self.apps_list_box.first_child() {
-            self.apps_list_box.remove(&child);
-        }
-
-        let query = self.search_entry.text().to_ascii_lowercase();
-        let apps = self.cached_apps.borrow().clone();
-
-        for app_info in apps {
-            if !query.is_empty() {
-                let hay = format!(
-                    "{} {} {}",
-                    app_info.name.to_ascii_lowercase(),
-                    app_info.english_name.to_ascii_lowercase(),
-                    app_info.bundle_id.to_ascii_lowercase()
-                );
-                if !hay.contains(&query) {
-                    continue;
-                }
-            }
-
-            let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
-            row.set_margin_top(8);
-            row.set_margin_bottom(8);
-            row.set_margin_start(12);
-            row.set_margin_end(12);
-
-            let icon_img = if !app_info.icon_png_b64.is_empty() {
-                if let Ok(png) = BASE64_STD.decode(&app_info.icon_png_b64) {
-                    let gbytes = glib::Bytes::from_owned(png);
-                    if let Ok(tex) = gdk::Texture::from_bytes(&gbytes) {
-                        let img = gtk4::Image::from_paintable(Some(&tex));
-                        img.set_pixel_size(36);
-                        img
-                    } else {
-                        let img = gtk4::Image::from_icon_name("application-x-executable");
-                        img.set_pixel_size(36);
-                        img
-                    }
-                } else {
-                    let img = gtk4::Image::from_icon_name("application-x-executable");
-                    img.set_pixel_size(36);
-                    img
-                }
-            } else {
-                let img = gtk4::Image::from_icon_name("application-x-executable");
-                img.set_pixel_size(36);
-                img
-            };
-
-            let title_box = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
-            title_box.set_hexpand(true);
-            let name_lbl = gtk4::Label::new(Some(&app_info.name));
-            name_lbl.set_xalign(0.0);
-            name_lbl.add_css_class("heading");
-
-            let sub_text = if app_info.is_installed_only {
-                tr("已安装 · 点击远程启动", "Installed · Click to launch").to_string()
-            } else if let Some(first_win) = app_info.windows.first() {
-                if !first_win.title.is_empty() {
-                    format!("{} ({} {})", first_win.title, app_info.window_count, tr("个窗口", "windows"))
-                } else {
-                    format!("{} {}", app_info.window_count, tr("个活动窗口", "active windows"))
-                }
-            } else {
-                app_info.bundle_id.clone()
-            };
-            let sub_lbl = gtk4::Label::new(Some(&sub_text));
-            sub_lbl.set_xalign(0.0);
-            sub_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-            sub_lbl.add_css_class("dim-label");
-
-            title_box.append(&name_lbl);
-            title_box.append(&sub_lbl);
-
-            let open_btn = gtk4::Button::with_label(if app_info.is_installed_only {
-                tr("启动并远控", "Launch")
-            } else {
-                tr("单窗远控", "Open Window")
-            });
-            open_btn.add_css_class("suggested-action");
-
-            let bundle_id = app_info.bundle_id.clone();
-            let primary_wid = app_info
-                .windows
-                .first()
-                .map(|w| w.window_id)
-                .unwrap_or(0);
-            let is_installed = app_info.is_installed_only;
-            let is_desktop = app_info.bundle_id == FULL_DESKTOP_BUNDLE_ID;
-            let c = self.clone();
-
-            open_btn.connect_clicked(move |_| {
-                if is_desktop {
-                    if !c.present_window(FULL_DESKTOP_WINDOW_ID) {
-                        c.open_display(c.main_display.get());
-                    }
-                    return;
-                }
-                if is_installed {
-                    let _ = c.session.bridge().send_app_action(0, &bundle_id, 0, 0);
-                }
-                c.session.start_app_window(&bundle_id, primary_wid);
-            });
-
-            row.append(&icon_img);
-            row.append(&title_box);
-            let has_display_rows = is_desktop && app_info.windows.len() > 1;
-            if !has_display_rows {
-                row.append(&open_btn);
-            }
-
-            if !app_info.is_installed_only && !app_info.cannot_quit && app_info.pid > 0 {
-                let quit_btn = gtk4::Button::with_label(tr("退出", "Quit"));
-                let bid = app_info.bundle_id.clone();
-                let pid = app_info.pid;
-                let br = self.session.bridge().clone();
-                quit_btn.connect_clicked(move |_| {
-                    let _ = br.send_app_action(3, &bid, pid, primary_wid);
-                });
-                row.append(&quit_btn);
-            }
-
-            self.apps_list_box.append(&row);
-            if has_display_rows {
-                self.append_display_rows(&app_info.windows);
-            }
-        }
     }
 
     fn reconcile_topology(self: &Rc<Self>, items: &[WindowTopologyItem]) {
@@ -831,12 +691,12 @@ impl SessionWindowController {
         glib::idle_add_local_once(move || {
             if let Some(c) = weak.upgrade() {
                 c.sync_display_picker();
-                c.rebuild_apps_list();
+                c.queue_page_refresh();
             }
         });
     }
 
-    fn report_visibility(&self, force: bool) {
+    fn report_visibility(self: &Rc<Self>, force: bool) {
         if !self.session.is_connected() {
             return;
         }
@@ -885,6 +745,8 @@ impl SessionWindowController {
             == 0
         {
             *self.last_visibility.borrow_mut() = Some(snapshot);
+            // The displays show which one runs at a reduced frame rate.
+            self.queue_page_refresh();
         }
     }
 
@@ -1016,18 +878,13 @@ impl SessionWindowController {
                 }
             });
         }
-        {
-            let sess = self.session.clone();
-            let mh = mute_host_btn.clone();
-            audio_btn.connect_toggled(move |ab| {
-                sess.set_audio_preferences(ab.is_active(), mh.is_active());
-            });
-        }
-        {
-            let sess = self.session.clone();
-            let ab = audio_btn.clone();
-            mute_host_btn.connect_toggled(move |mh| {
-                sess.set_audio_preferences(ab.is_active(), mh.is_active());
+        for btn in [&audio_btn, &mute_host_btn] {
+            let weak = Rc::downgrade(self);
+            let (ab, mh) = (audio_btn.downgrade(), mute_host_btn.downgrade());
+            btn.connect_toggled(move |_| {
+                if let (Some(c), Some(ab), Some(mh)) = (weak.upgrade(), ab.upgrade(), mh.upgrade()) {
+                    c.set_audio(ab.is_active(), mh.is_active());
+                }
             });
         }
 
@@ -1219,6 +1076,7 @@ impl SessionWindowController {
                     removed.im_ctx.set_client_widget(None::<&gtk4::Widget>);
                 }
                 c.queue_visibility();
+                c.queue_page_refresh();
                 c.session.stop_window(window_id);
                 if is_desktop_window(window_id) {
                     if extra_desktop_index(window_id).is_some() {
@@ -1247,6 +1105,8 @@ impl SessionWindowController {
                 updating_kb_btn,
                 mouse_mode_btn,
                 updating_mouse_btn,
+                audio_btn,
+                mute_host_btn,
                 key_router,
                 im_ctx,
                 logical_size,
@@ -1274,10 +1134,24 @@ impl SessionWindowController {
             });
         }
         self.queue_visibility();
+        self.queue_page_refresh();
         if is_desktop_window(window_id) {
             self.queue_display_refresh();
         }
         overlay.grab_focus();
+    }
+
+    /// The page and every remote window show the same two settings.
+    pub(super) fn set_audio(self: &Rc<Self>, enabled: bool, mute_host: bool) {
+        if self.session.audio_preferences() == (enabled, mute_host) {
+            return;
+        }
+        self.session.set_audio_preferences(enabled, mute_host);
+        for pw in self.proxy_windows.borrow().values() {
+            pw.audio_btn.set_active(enabled);
+            pw.mute_host_btn.set_active(mute_host);
+        }
+        self.sync_switches();
     }
 
     fn apply_keyboard_mode(&self, mode: KeyboardInputMode) {
@@ -1712,10 +1586,11 @@ impl SessionWindowController {
         }
     }
 
-    fn close_all(&self) {
+    /// Ends the session at the user's request.
+    pub fn close_all(self: &Rc<Self>) {
         self.shutdown_proxy_windows(true);
         self.session.disconnect();
-        self.library_win.close();
+        self.set_phase(SessionPhase::Closed);
     }
 }
 

@@ -6,7 +6,7 @@
 <p align="center"><sub>基于 OpenUU 演进</sub></p>
 
 <p align="center">
-  <a href="./README.md">English</a> · <b>简体中文</b> · <a href="https://openuu.1kb.ren">官网</a>
+  <a href="./README.md">English</a> · <b>简体中文</b>
 </p>
 
 <p align="center">
@@ -21,7 +21,6 @@
 
 <p align="center">
   <b><a href="https://github.com/appdev/SoloPane/releases/latest">下载客户端</a></b> ·
-  <b><a href="https://openuu.1kb.ren/web/">在浏览器中打开 →</a></b> ·
   <a href="#窗口独立远程">窗口独立远程</a> ·
   <a href="#桌面工作区">桌面端</a> ·
   <a href="#手机端snug-风格触控工作台">手机端</a> ·
@@ -43,7 +42,7 @@
 
 大多数远程桌面工具会把对方电脑的整块屏幕装进一个窗口里：多出一条菜单栏、多出一个程序坞或任务栏，文字被缩小，想用某个软件还得先点进远控框再去翻找。
 
-串门（SoloPane）可以直接传输单个软件窗口。它按原尺寸出现在你的桌面上，摆在本地软件旁边，用起来和其他本地窗口几乎没有区别。需要整块屏幕时，一键切到**整屏桌面**；macOS 与 Windows 被控端支持多显示器实时切换（工具栏选屏、按设备记忆上次显示器、热插拔自动回退主屏，以及桌面端 `⌃⌥←/→` / `Ctrl+Alt+←/→` 快捷切屏）。用 macOS 或 Linux 端控制 macOS、Windows 或 Linux 时，还可以同时打开多块屏幕，每块屏一个独立窗口；手机上屏幕小，保留单屏切换。macOS、Windows 或 Linux 被控端打开、关闭应用后，各控制端的列表会自动更新。两端都需要新版。
+串门（SoloPane）可以直接传输单个软件窗口。它按原尺寸出现在你的桌面上，摆在本地软件旁边，用起来和其他本地窗口几乎没有区别。需要整块屏幕时，一键切到**整屏桌面**；macOS 与 Windows 被控端支持多显示器实时切换（工具栏选屏、按设备记忆上次显示器、热插拔自动回退主屏，以及桌面端 `⌃⌥←/→` / `Ctrl+Alt+←/→` 快捷切屏）。用 macOS、Windows 或 Linux 端控制 macOS、Windows 或 Linux 时，还可以同时打开多块屏幕，每块屏一个独立窗口；手机上屏幕小，保留单屏切换。macOS、Windows 或 Linux 被控端打开、关闭应用后，各控制端的列表会自动更新。两端都需要新版。
 
 | | 传统远程桌面 | 串门 窗口独立远程 |
 | :--- | :--- | :--- |
@@ -69,7 +68,7 @@
 
 macOS、Windows 与 Linux 桌面端同时包含控制端与被控端，内置 **10 种界面语言**（切换无需重启），并提供 **稳定版** 与 **测试版（Beta）** 更新通道。
 
-- **以设备为中心的工作区。** 重新设计的桌面工作区将设备列表与活动远程会话置于核心位置；在 macOS 端，可以直接在工作区中切换已打开的远程应用窗口与完整桌面，设置、安全、网络和诊断收纳至偏好面板。同一台设备用设备码、IP 或 Tailscale 连接时，密钥验证一致就只保留一条记录；之后按设备身份连接，IP 变化后通常也能找到它。
+- **以设备为中心的工作区。** 重新设计的桌面工作区将设备列表与活动远程会话置于核心位置；在 macOS、Windows 与 Linux 端，都可以直接在工作区中切换已打开的远程应用窗口与完整桌面，设置、安全、网络和诊断收纳至偏好面板。同一台设备用设备码、IP 或 Tailscale 连接时，密钥验证一致就只保留一条记录；之后按设备身份连接，IP 变化后通常也能找到它。
 - **无人值守与后台驻留。** 开启**开机自启**与**启动后自动开启被控**后，无人值守电脑重启即可连接。
   - **macOS**：通过 `SMAppService` 注册登录项，支持顶部菜单栏常驻并隐藏后台 Dock 图标；关闭所有窗口后自动进入低功耗空闲态（暂停后台 mDNS/动态轮询，同时保持被控监听在线）。
   - **Windows**：可选安装 `OpenUUService`（`NT AUTHORITY\SYSTEM`）后台系统服务，开机即运行并自动跟随 `Win+L` 锁屏与 UAC 安全桌面；便携模式支持最高权限登录计划任务。
@@ -113,7 +112,7 @@ macOS、Windows 与 Linux 桌面端同时包含控制端与被控端，内置 **
   <img src="./docs/images/web-client-zh.png" alt="串门 浏览器网页客户端：WebRTC P2P 直连会话与弹出的独立软件窗口" width="100%" />
 </p>
 
-- **控制端零安装。** 在借来的电脑、受管控的办公机或 ChromeOS 上打开 [openuu.1kb.ren/web](https://openuu.1kb.ren/web/) 即可远控，关闭标签页即断开（被控电脑仍需运行原生 串门）。
+- **网页控制端。** 从 [GitHub Releases](https://github.com/appdev/SoloPane/releases/latest) 下载 `SoloPane-*-Web-Client.zip`，按包内 README 在本机预览或部署到 HTTPS 站点。被控电脑仍需运行原生客户端。
 - **WebRTC P2P 直连与快速恢复。** 经信令/中继完成鉴权后自动升级至 WebRTC UDP 直连（局域网、IPv6 及多数家庭宽带下零中继流量），支持乱序媒体分片重组与丢包超时自动请求新关键帧。
 - **独立弹出窗口、画中画与 PWA。** 任意软件或整屏桌面都能拆分为 1:1 独立系统窗口并实时拖边缩放，支持 Document Picture-in-Picture 置顶（Chrome / Edge 116+）及 PWA 桌面安装。
 - **硬件解码与 WebGL2 文字锐化。** 支持 WebCodecs H.264 / HEVC 硬解，内置零带宽 WebGL2 防振铃三次插值放大与仅亮度 CAS 自适应锐化（`关闭` / `标准` / `强`），完整支持立体声音频、中文输入法、剪贴板同步、文件拖拽和快捷键栏。
@@ -122,6 +121,7 @@ macOS、Windows 与 Linux 桌面端同时包含控制端与被控端，内置 **
 
 ## 网络传输、画质与 Tailscale
 
+- **WebRTC 直连自动画质。** 自动模式根据扣除传输开销后每个窗口可用的视频码率调节画质。预算为 8～10 Mbps 时，长边最高 2560 像素、帧率最高 45 FPS。预算持续至少 5 秒达到 20 Mbps 时，桌面被控端可升至 4K。实际画质还受控制端、硬件和延迟限制，无需单独测速。
 - **60 FPS 硬件视频与清晰文字。** H.264 / HEVC 硬件编解码最高 **60 FPS** 且无付费档位（Windows 端支持 D3D11VA GPU 硬解与 AVX2 `NV12 → BGRA`）。滚动或拖拽停止后自动执行最多 6 轮渐进残差补画质，随后降至 `0 fps` 静默；采用超长 GOP 消除周期性关键帧闪烁。
 - **多路竞速与跨网 WebRTC 视频。** 原生端并发竞速局域网 QUIC（BBR 拥塞控制）、公网 IPv6/IPv4 与 UDP 打洞，并在中继期间后台尝试升级直连。跨网桌面会话优先通过 WebRTC RTP 传输视频，即便 QUIC 控制流断开仍可继续操作；支持按需开启**跨子网私网直连探测**（适配多 VLAN / Site-to-Site VPN）。
 - **免账号、免自建服务器。** 默认通过公共寻址与中继节点即可跨公网使用，也可随时切换为[自建私有节点](#自建私有节点)。
@@ -136,6 +136,8 @@ macOS、Windows 与 Linux 桌面端同时包含控制端与被控端，内置 **
 - **macOS / Windows 本机运行代理或 VPN 时**：**网络与日志 → 允许 P2P 通过物理网卡直连**默认开启，原生 P2P 会绕过本机 TUN 代理（最多尝试 3 个物理网卡 IPv4，若系统为 Cloudflare STUN 返回 Fake-IP 则通过 DoH 查询）。开启时 STUN 与对端可能看到真实公网 IP；如果所有流量必须经过 VPN，请关闭该选项、保存并重启 串门（如启用 Windows 后台服务，请一并重启服务）。
 - **中继自动切换 P2P**：原生控制端在中继会话期间持续在后台尝试建立直连，成功后无缝切换。Android 左下角提供最长 60 秒的线路优化进度提示，超时后保持中继并在后台继续重试。
 - **锁原画**：在原生客户端画质菜单选择**「锁原画」**，可在网络变差或路径切换时保持原画分辨率（长边最高 2560 像素，受源画面、设备与编码器限制），仅通过码率和帧率自适应（极弱网下可降至 1 fps）。需两端均支持；切回**「原画」**或**「自动」**可恢复自适应分辨率。
+- **Windows 编码器故障恢复**：编码持续失败时，被控端会重建受影响视频流的编码器。若重建后还未稳定就再次故障，或连续多次创建失败，该视频流会在本次会话中改用 H.264 软编。此时即使开启**「锁原画」**，长边也最多为 1920 像素，帧率最高 30 fps。重新连接后可再次尝试硬编。
+- **高速链路使用原生分辨率**：使用桌面或鸿蒙控制端时，「原画」在局域网下直接使用原生分辨率（长边最高 3840 像素）。WebRTC 直连以长边最高 2560 像素起步，整条链路的带宽预算连续 5 秒达到 20 Mbps 后升到原生分辨率，低于 15 Mbps 时回到 2560 像素。主机无法硬件编码原生尺寸时，局域网保持 3200 像素，直连保持 2560 像素。Android 和 iOS 控制端保持 2560 像素。
 - **中继画质自适应**：单路中继下「原画」按源比例编码（长边最高 2560 像素），码率上限按 1.2 Mbps → 2.6 Mbps（1.5 秒）→ 4.9 Mbps（3.5 秒）逐步抬升；单纯高延迟或静止画面不会降分辨率，仅在发送阻塞或持续积压时临时降档。「自动」起步长边最高 1280 像素；切换直连后自动解除中继限制。
 
 </details>
@@ -148,7 +150,7 @@ macOS、Windows 与 Linux 桌面端同时包含控制端与被控端，内置 **
    - **macOS**：首次开启时授予**屏幕录制**和**辅助功能**权限。
    - **Windows**：开箱即用（需要锁屏解锁或 UAC 控制时，可选安装 `SYSTEM` 后台服务）。
    - **Linux**：X11 开箱即用；GNOME Wayland 通过系统屏幕共享门户授权，并自动安装配套 GNOME Shell 扩展以支持单窗口模式。
-2. **从任意控制端发起连接**——原生 串门 客户端（macOS、Windows、Linux、鸿蒙 NEXT、iOS、Android）或[浏览器网页版](https://openuu.1kb.ren/web/)：
+2. **从任意控制端发起连接**——原生 串门 客户端（macOS、Windows、Linux、鸿蒙 NEXT、iOS、Android）或[浏览器网页版](https://github.com/appdev/SoloPane/releases/latest)：
    - **同一局域网**：直接选择自动发现的设备并输入访问密码。
    - **跨公网**：输入被控端显示的 9 位设备码与访问密码，或粘贴 `openuu://` 连接串。
 3. **打开单个软件窗口或整屏桌面。** 已信任的设备再次连接无需重复输入密码。若连接卡顿或停留在中继，可在桌面端运行**「链路检测」**排查原因。
@@ -157,19 +159,19 @@ macOS、Windows 与 Linux 桌面端同时包含控制端与被控端，内置 **
 
 ## 支持平台与下载
 
-各平台预编译包发布在 [**GitHub Releases**](https://github.com/appdev/SoloPane/releases/latest)，每个版本均附带 `SHA256SUMS.txt` 校验文件。网页客户端无需下载。
+各平台预编译包发布在 [**GitHub Releases**](https://github.com/appdev/SoloPane/releases/latest)，每个版本均附带 `SHA256SUMS.txt` 校验文件。各平台安装包以该版本实际附件为准。稳定版和测试版均从本仓库检查更新。
 
 | 平台 | 角色 | 安装包 / 入口 | 系统要求 |
 | :--- | :--- | :--- | :--- |
 | **macOS（Apple Silicon 与 Intel）** | 控制端 & 被控端 | `SoloPane-*-macOS-arm64.dmg`（Apple Silicon）<br />`SoloPane-*-macOS-x86_64.dmg`（Intel） | macOS 14.0+；支持窗口独立远程、整屏桌面、菜单栏常驻、开机自启与自动开启被控 |
 | **Windows（64 位）** | 控制端 & 被控端 | `SoloPane-*-Windows-x64-Setup.exe`（安装版）<br />`SoloPane-*-Windows-x64.zip`（便携版） | Windows 10 / 11 64 位；可选 `SYSTEM` 后台服务，支持开机自启、`Win+L` 锁屏解锁与 UAC 控制 |
 | **Linux（X11 & Wayland）** | 控制端 & 被控端 | `SoloPane-*-Linux-amd64.deb` / `arm64.deb`<br />`SoloPane-*-Linux-x86_64.tar.gz` / `arm64.tar.gz` | Ubuntu 24.04 / 26.04+、Linux Mint 22.3+ 及兼容发行版；支持 X11 `XComposite` 与 Wayland `xdg-desktop-portal` + PipeWire |
-| **鸿蒙 HarmonyOS NEXT（PC / 平板 / 手机）** | 控制端 | [华为应用市场公开测试](https://openuu.1kb.ren/#harmonyos)<br />`SoloPane-*-HarmonyOS-unsigned-arm64.hap` | HarmonyOS NEXT（鸿蒙 PC `2in1`、平板、手机，`arm64`） |
+| **鸿蒙 HarmonyOS NEXT（PC / 平板 / 手机）** | 控制端 | `SoloPane-*-HarmonyOS-unsigned-arm64.hap` | HarmonyOS NEXT（鸿蒙 PC `2in1`、平板、手机，`arm64`） |
 | **Android** | 控制端 & 被控端 | `SoloPane-*-Android-arm64.apk` | Android 8.0+（`arm64-v8a`）；被控端支持基础（整屏）与多窗口（按应用）模式 |
 | **iOS / iPadOS** | 控制端 | `SoloPane-*-iOS-unsigned.ipa` | iOS 17.0+；未签名 IPA，需自签安装 |
-| **Web 浏览器** | 控制端 | [openuu.1kb.ren/web](https://openuu.1kb.ren/web/)<br />`SoloPane-*-Web-Client.zip`（自托管包） | Chrome / Edge / Safari 26+ / Firefox；画中画与 PWA 需 Chrome / Edge 116+ |
+| **Web 浏览器** | 控制端 | `SoloPane-*-Web-Client.zip`（自托管包） | Chrome / Edge / Safari 26+ / Firefox；画中画与 PWA 需 Chrome / Edge 116+ |
 
-> **首次打开时的系统安全提示**：官方 macOS 发行包使用自签名证书且未经 Apple 公证，Windows 安装包与便携版均未签名。下载后请务必对照 `SHA256SUMS.txt` 校验文件，也可选择[从源码自行构建](#从源码构建)，或直接使用零安装的[网页版](https://openuu.1kb.ren/web/)作为控制端。
+> **首次打开时的系统安全提示**：官方 macOS 发行包使用自签名证书且未经 Apple 公证，Windows 安装包与便携版均未签名。下载后请务必对照 `SHA256SUMS.txt` 校验文件，也可选择[从源码自行构建](#从源码构建)，或使用自托管的网页控制端。
 
 <details>
 <summary><b>macOS 安装与锁屏自动解锁说明</b></summary>
@@ -225,7 +227,7 @@ mkdir solopane && tar -xzf SoloPane-*-Linux-x86_64.tar.gz -C solopane
 
 <br />
 
-- **鸿蒙 HarmonyOS NEXT**：推荐访问[华为应用市场公开测试](https://openuu.1kb.ren/#harmonyos)一键安装；开发者也可下载 `SoloPane-*-HarmonyOS-unsigned-arm64.hap`（仅使用普通权限、无受限 ACL），修改 `bundleName` 后用免费华为开发者调试证书自签安装。
+- **鸿蒙 HarmonyOS NEXT**：若该版本提供鸿蒙包，可下载 `SoloPane-*-HarmonyOS-unsigned-arm64.hap`（仅使用普通权限、无受限 ACL），修改 `bundleName` 后用免费华为开发者调试证书自签安装。
 - **Android**：安装 GitHub Releases 提供的 `SoloPane-*-Android-arm64.apk` 时，按提示允许安装未知来源应用。
 - **iOS / iPadOS**：使用 **AltStore**、**SideStore**、**Sideloadly**、**TrollStore** 或 Xcode 安装 `SoloPane-*-iOS-unsigned.ipa`。使用免费 Apple ID 时需在 **设置 → 通用 → VPN 与设备管理** 中信任证书并每 7 天续签（TrollStore 不会过期）。
 
@@ -246,6 +248,8 @@ mkdir solopane && tar -xzf SoloPane-*-Linux-x86_64.tar.gz -C solopane
 
 ## 常见问题
 
+- **离开电脑前，怎么检查 Windows 被控端？**
+  在被控电脑上打开**网络与日志**，运行本机自检，查看被控监听、后台服务、最近一次跨网注册结果、显示器和已注册的视频编码器。自检不会抓屏或启动串流。要确认能从外网连接并看到画面，请用另一台设备从其他网络实际连接一次。
 - **使用网页版时，被控电脑还需要安装 串门 吗？**
   需要。网页版仅作为控制端，被连接的 Mac、Windows、Linux 或安卓设备必须运行 串门 并开启被控模式。
 - **安卓被控端支持单独传输某一个应用吗？**
@@ -382,7 +386,7 @@ cargo test -p openuu-core --lib public_stun_health -- --ignored --nocapture
 
 - **端到端加密安全。** 所有会话音视频、键鼠输入、剪贴板与文件传输均通过 TLS 1.3 + Ed25519 信道绑定鉴权和零知识密码证明（浏览器端走 WebRTC DTLS）进行端到端加密，并具备连续输错密码封禁、信任设备白名单与可选虚拟副屏隔离机制。
 - **默认注重隐私。** 串门 无需注册账号、不采集统计或遥测数据，仅在用户主动发起连接、链路检测或更新检查时对外通信。详见 [`PRIVACY.md`](./PRIVACY.md)。
-- **官方渠道。** 预编译安装包请仅从 [GitHub Releases](https://github.com/appdev/SoloPane/releases) 或 [openuu.1kb.ren](https://openuu.1kb.ren/) 获取，并核对 `SHA256SUMS.txt`；问题反馈与交流请通过 [GitHub Issues](https://github.com/appdev/SoloPane/issues)。
+- **官方渠道。** 预编译安装包请仅从 [GitHub Releases](https://github.com/appdev/SoloPane/releases) 获取，并核对 `SHA256SUMS.txt`；问题反馈与交流请通过 [GitHub Issues](https://github.com/appdev/SoloPane/issues)。
 
 ---
 

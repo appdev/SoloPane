@@ -25,12 +25,12 @@ use crate::host::x11_backend::X11HostBackend;
 use crate::i18n::{is_chinese, tr};
 use crate::media::audio_streamer::HostAudioStreamer;
 use crate::media::video_encoder::{
-    background_bitrate, compute_stream_params, BgraVideoEncoder, EncodedFrameCallback, PipeWireVideoEncoder,
-    StreamEncodeParams,
+    background_bitrate, compute_stream_params, has_hardware_encoder, high_quality_fallback_edge, BgraVideoEncoder,
+    EncodedFrameCallback, PipeWireVideoEncoder, StreamEncodeParams,
 };
 use crate::models::{
-    ClientStreamQualityConfig, ControlEvent, LinuxPrefs, RelayBudget, RemoteAppSummary,
-    RemoteAppWindowBrief, StreamNetworkTier, WindowTopologyItem, extra_desktop_index,
+    ClientStreamQualityConfig, ControlEvent, LinuxPrefs, NativeDetailGate, RelayBudget,
+    RemoteAppSummary, RemoteAppWindowBrief, StreamNetworkTier, WindowTopologyItem, extra_desktop_index,
     is_desktop_window, FULL_DESKTOP_BUNDLE_ID, FULL_DESKTOP_WINDOW_ID, LOCKED_ORIGINAL,
 };
 use crate::ui::main_window::HostUiController;
@@ -75,6 +75,9 @@ struct HostActiveSession {
     pending_keyframes: HashSet<u32>,
     quality: ClientStreamQualityConfig,
     relay_budget: RelayBudget,
+    native_detail: NativeDetailGate,
+    /// No encoder would start at the native size. Holds until the session ends.
+    native_size_failed: bool,
     wayland_portal: Option<WaylandPortalHandle>,
     wayland_portal_attempted: bool,
     wayland_desktops: HashMap<u32, WaylandDesktopStream>,
@@ -100,6 +103,8 @@ impl Default for HostActiveSession {
             pending_keyframes: HashSet::new(),
             quality: ClientStreamQualityConfig::default(),
             relay_budget: RelayBudget::default(),
+            native_detail: NativeDetailGate::default(),
+            native_size_failed: false,
             wayland_portal: None,
             wayland_portal_attempted: false,
             wayland_desktops: HashMap::new(),
@@ -118,6 +123,8 @@ impl HostActiveSession {
     fn reset_network(&mut self) {
         self.desktop = Desktop::default();
         self.relay_budget = RelayBudget::default();
+        self.native_detail = NativeDetailGate::default();
+        self.native_size_failed = false;
         self.quality = ClientStreamQualityConfig::default();
         self.pending_keyframes.clear();
         self.clear_backoff();
@@ -129,7 +136,9 @@ impl HostActiveSession {
     fn set_network_tier(&mut self, tier: StreamNetworkTier) {
         if self.network_tier != tier {
             self.network_tier = tier;
+            self.rtt_ms = 0;
             self.relay_budget = RelayBudget::default();
+            self.native_detail = NativeDetailGate::default();
             self.clear_backoff();
         }
     }
@@ -139,6 +148,8 @@ impl HostActiveSession {
         // sample for a later switch into locked mode without changing other presets.
         if self.network_tier != StreamNetworkTier::Lan && self.relay_budget != budget {
             self.relay_budget = budget;
+            self.native_detail
+                .update(if budget.cc { budget.total_bitrate_kbps.max(budget.max_bitrate_kbps) } else { 0 }, Instant::now());
             if self.uses_transport_budget() {
                 self.clear_backoff();
             }
@@ -151,16 +162,46 @@ impl HostActiveSession {
                 && (self.quality.mode == LOCKED_ORIGINAL || self.relay_budget.cc))
     }
 
-    fn effective_quality(&self) -> ClientStreamQualityConfig {
-        if self.uses_transport_budget() {
+    fn capture_quality(&self, dynamic_resolution: bool) -> ClientStreamQualityConfig {
+        let mut quality = if self.uses_transport_budget() {
             let mut budget = self.relay_budget;
+            if budget.cc && !dynamic_resolution {
+                budget.max_long_edge = 0;
+            }
             if budget.max_fps > 0 {
                 budget.max_fps = budget.max_fps.max(self.direct_fps_floor());
             }
             budget.limit(self.quality)
         } else {
             self.quality
+        };
+        quality.native_detail = !self.native_size_failed
+            && match self.network_tier {
+                StreamNetworkTier::Lan => true,
+                StreamNetworkTier::WanDirect => self.native_detail.is_open(Instant::now()),
+                StreamNetworkTier::WanRelay => false,
+            };
+        quality
+    }
+
+    /// Call when no encoder starts with these params. True means a smaller size is worth another try.
+    fn leave_native_size(&mut self, params: &StreamEncodeParams) -> bool {
+        let edge = params.enc_w.max(params.enc_h);
+        let auto_direct = self.quality.mode == 0 && self.network_tier == StreamNetworkTier::WanDirect && self.relay_budget.cc;
+        if self.native_size_failed || !(self.quality.mode == 1 || auto_direct) || edge <= high_quality_fallback_edge(self.network_tier) {
+            return false;
         }
+        tracing::warn!("native size {edge}px not encodable, using a smaller one");
+        self.native_size_failed = true;
+        true
+    }
+
+    fn set_rtt(&mut self, ms: u32) {
+        self.rtt_ms = if self.network_tier == StreamNetworkTier::WanDirect {
+            hold_direct_rtt(ms, self.rtt_ms)
+        } else {
+            ms
+        };
     }
 
     // Locked quality also has a pixel-based cadence cap after budget selection.
@@ -580,6 +621,7 @@ impl HostSessionCoordinator {
                 if let Ok(mut sess) = self.session.lock() {
                     sess.quality = ClientStreamQualityConfig {
                         cc: false,
+                        native_detail: false,
                         mode: quality_mode,
                         max_long_edge,
                         max_fps,
@@ -610,7 +652,7 @@ impl HostSessionCoordinator {
             } => {
                 if let Ok(mut sess) = self.session.lock() {
                     sess.set_network_tier(StreamNetworkTier::from_link_mode(&link_mode));
-                    sess.rtt_ms = rtt_ms;
+                    sess.set_rtt(rtt_ms);
                     sess.is_physical_lan = physical_lan;
                 }
             }
@@ -998,27 +1040,36 @@ impl HostSessionCoordinator {
             let Some((display, stream)) = view.display.and_then(|i| Some((i, grant.streams.get(i)?))) else {
                 continue;
             };
-            let mut params = compute_stream_params(
-                view.area.width as f32,
-                view.area.height as f32,
-                view.area.width,
-                view.area.height,
-                fps,
-                false,
-                self.dynamic_res.load(Ordering::Relaxed),
-                sess.network_tier,
-                sess.rtt_ms,
-                sess.congestion_level,
-                sess.effective_quality(),
-            );
-            params.fps = apply_direct_fps_floor(params.fps, sess.direct_fps_floor(), fps);
-            match PipeWireVideoEncoder::new(
-                view.window_id,
-                stream.node_id,
-                Some(grant.pipewire_raw_fd),
-                params,
-                self.make_video_sender_cb(),
-            ) {
+            let started = loop {
+                let dynamic = self.dynamic_res.load(Ordering::Relaxed);
+                let mut quality = sess.capture_quality(dynamic);
+                quality.native_detail &= has_hardware_encoder(&quality);
+                let mut params = compute_stream_params(
+                    view.area.width as f32,
+                    view.area.height as f32,
+                    view.area.width,
+                    view.area.height,
+                    fps,
+                    false,
+                    dynamic,
+                    sess.network_tier,
+                    sess.rtt_ms,
+                    sess.congestion_level,
+                    quality,
+                );
+                params.fps = apply_direct_fps_floor(params.fps, sess.direct_fps_floor(), fps);
+                let started = PipeWireVideoEncoder::new(
+                    view.window_id,
+                    stream.node_id,
+                    Some(grant.pipewire_raw_fd),
+                    params,
+                    self.make_video_sender_cb(),
+                );
+                if started.is_ok() || !sess.leave_native_size(&params) {
+                    break started;
+                }
+            };
+            match started {
                 Ok(encoder) => {
                     let encoder = Arc::new(encoder);
                     sess.wayland_desktops.insert(view.window_id, WaylandDesktopStream { display, encoder });
@@ -1421,7 +1472,8 @@ impl HostSessionCoordinator {
 
             let mut desktop_keyframes = Vec::new();
             let mut gnome_keyframes = Vec::new();
-            let (is_full, shared_apps, target_wids, tier, rtt, cong, quality, fps_floor) = {
+            let dyn_res = self.dynamic_res.load(Ordering::Relaxed);
+            let (is_full, shared_apps, target_wids, tier, rtt, cong, mut quality, fps_floor) = {
                 let mut sess = self.session.lock().expect("session lock");
                 if !sess.pending_keyframes.is_empty() {
                     for (&id, slot) in &mut x11_slots {
@@ -1452,7 +1504,7 @@ impl HostSessionCoordinator {
                     sess.network_tier,
                     sess.rtt_ms,
                     sess.congestion_level,
-                    sess.effective_quality(),
+                    sess.capture_quality(dyn_res),
                     sess.direct_fps_floor(),
                 )
             };
@@ -1473,7 +1525,7 @@ impl HostSessionCoordinator {
                 continue;
             }
 
-            let dyn_res = self.dynamic_res.load(Ordering::Relaxed);
+            quality.native_detail &= has_hardware_encoder(&quality);
             let env = detect_host_environment();
 
             match env.backend_kind {
@@ -1535,7 +1587,9 @@ impl HostSessionCoordinator {
                                 quality,
                             );
                             params.fps = apply_direct_fps_floor(params.fps, fps_floor, fps);
-                            push_x11_frame(&mut x11_slots, id, &cap, params, &cb);
+                            if !push_x11_frame(&mut x11_slots, id, &cap, params, &cb) {
+                                self.session.lock().expect("session lock").leave_native_size(&params);
+                            }
                         }
                     } else {
                         // X11 Single-App Multi-Window + Popup/Menu Capture
@@ -1608,7 +1662,9 @@ impl HostSessionCoordinator {
                             );
                             params.fps = apply_direct_fps_floor(params.fps, fps_floor, fps);
 
-                            push_x11_frame(&mut x11_slots, win.window_id, &cap, params, &cb);
+                            if !push_x11_frame(&mut x11_slots, win.window_id, &cap, params, &cb) {
+                                self.session.lock().expect("session lock").leave_native_size(&params);
+                            }
                         }
                     }
                 }
@@ -1720,6 +1776,8 @@ impl HostSessionCoordinator {
 
                                 if let Ok(handle) = stream_res {
                                     sess.gnome_streams.insert(win.window_id, Arc::new(handle));
+                                } else {
+                                    sess.leave_native_size(&params);
                                 }
                             }
                             drop(sess);
@@ -2256,14 +2314,24 @@ fn background_gap(activity: Activity, fps: u32) -> Option<Duration> {
     (activity == Activity::Background).then(|| Duration::from_millis(1000 / u64::from(fps)))
 }
 
+/// Holds a direct RTT at the band it entered until it is 12 ms below it, like the macOS host.
+/// Otherwise jitter around a band rebuilds the X11 encoder over and over.
+fn hold_direct_rtt(ms: u32, held: u32) -> u32 {
+    [160, 140, 95, 65]
+        .into_iter()
+        .find(|&band| held >= band && ms + 12 >= band)
+        .map_or(ms, |band| ms.max(band))
+}
+
 /// Encodes a captured frame, starting the encoder over when the size or the stream settings changed.
+/// Returns false when no encoder would start.
 fn push_x11_frame(
     slots: &mut HashMap<u32, X11StreamSlot>,
     window_id: u32,
     cap: &CapturedBgrxFrame,
     params: StreamEncodeParams,
     cb: &EncodedFrameCallback,
-) {
+) -> bool {
     let reusable = slots.get_mut(&window_id).is_some_and(|slot| {
         slot.last_w == cap.width && slot.last_h == cap.height && slot.encoder.apply_params(params)
     });
@@ -2277,6 +2345,9 @@ fn push_x11_frame(
     if let Some(slot) = slots.get_mut(&window_id) {
         let force = std::mem::take(&mut slot.force_kf);
         let _ = slot.encoder.push_bgrx_frame(&cap.bgrx, force);
+        true
+    } else {
+        false
     }
 }
 
@@ -2323,29 +2394,92 @@ mod tests {
     use super::*;
 
     #[test]
+    fn auto_cc_caps_size_only_when_dynamic_resolution_is_enabled() {
+        let mut session = HostActiveSession::default();
+        session.set_network_tier(StreamNetworkTier::WanDirect);
+        session.quality = ClientStreamQualityConfig::preset(0);
+        session.quality.max_long_edge = 2560;
+        session.set_relay_budget(RelayBudget {
+            max_long_edge: 1920, max_fps: 30, max_bitrate_kbps: 3000, total_bitrate_kbps: 3000, cc: true,
+        });
+        assert_eq!(session.capture_quality(true).max_long_edge, 1920);
+        assert_eq!(session.capture_quality(false).max_long_edge, 2560);
+        assert_eq!(session.capture_quality(false).max_fps, 30);
+    }
+
+    #[test]
     fn direct_budget_preserves_twenty_fps_and_lower_client_limits() {
         let mut session = HostActiveSession::default();
         session.quality = ClientStreamQualityConfig::preset(LOCKED_ORIGINAL);
-        let weak = RelayBudget { max_long_edge: 480, max_fps: 6, max_bitrate_kbps: 100, cc: false };
+        let weak = RelayBudget { max_long_edge: 480, max_fps: 6, max_bitrate_kbps: 100, ..Default::default() };
         session.set_network_tier(StreamNetworkTier::WanDirect);
         assert_eq!(session.direct_fps_floor(), 0);
         session.set_relay_budget(weak);
-        assert_eq!(session.effective_quality().max_fps, 20);
-        assert_eq!(session.effective_quality().max_bitrate_kbps, 100);
+        assert_eq!(session.capture_quality(true).max_fps, 20);
+        assert_eq!(session.capture_quality(true).max_bitrate_kbps, 100);
         assert_eq!(apply_direct_fps_floor(6, session.direct_fps_floor(), 15), 15);
         assert_eq!(apply_direct_fps_floor(20, session.direct_fps_floor(), 15), 15);
         assert_eq!(apply_direct_fps_floor(6, session.direct_fps_floor(), 45), 20);
         session.quality.max_fps = 4;
-        assert_eq!(session.effective_quality().max_fps, 4);
+        assert_eq!(session.capture_quality(true).max_fps, 4);
         assert_eq!(session.direct_fps_floor(), 4);
         session.quality.max_fps = 60;
         session.set_relay_budget(RelayBudget { cc: true, ..weak });
-        assert_eq!(session.effective_quality().max_fps, 60);
+        assert_eq!(session.capture_quality(true).max_fps, 60);
         assert_eq!(session.direct_fps_floor(), 0);
         session.set_network_tier(StreamNetworkTier::WanRelay);
         session.set_relay_budget(weak);
-        assert_eq!(session.effective_quality().max_fps, 6);
+        assert_eq!(session.capture_quality(true).max_fps, 6);
         assert_eq!(session.direct_fps_floor(), 0);
+    }
+
+    #[test]
+    fn native_size_follows_the_link_and_gives_up_after_a_failure() {
+        let mut session = HostActiveSession::default();
+        session.quality = ClientStreamQualityConfig::preset(1);
+        assert!(session.capture_quality(true).native_detail, "LAN needs no bandwidth check");
+
+        session.set_network_tier(StreamNetworkTier::WanDirect);
+        let share = |max_bitrate_kbps, total_bitrate_kbps| RelayBudget {
+            max_long_edge: 2560, max_fps: 60, max_bitrate_kbps, total_bitrate_kbps, cc: true,
+        };
+        session.set_relay_budget(share(20_000, 20_000));
+        assert!(!session.capture_quality(true).native_detail);
+        session.native_detail = NativeDetailGate::default();
+        session.native_detail.update(20_000, Instant::now() - Duration::from_secs(6));
+        assert!(session.capture_quality(true).native_detail);
+        // Three more windows cut the share to a quarter. The link itself is as fast as before.
+        session.set_relay_budget(share(5_000, 20_000));
+        assert!(session.capture_quality(true).native_detail);
+        session.set_relay_budget(share(12_000, 12_000));
+        assert!(!session.capture_quality(true).native_detail);
+
+        session.set_network_tier(StreamNetworkTier::Lan);
+        let params = |enc_w| StreamEncodeParams {
+            enc_w, enc_h: 1440, reported_w: 3840, reported_h: 2160, fps: 60, bitrate_kbps: 16_000, codec: 1,
+        };
+        assert!(!session.leave_native_size(&params(3200)));
+        assert!(session.leave_native_size(&params(3840)));
+        assert!(!session.capture_quality(true).native_detail);
+        assert!(!session.leave_native_size(&params(3840)), "only one retry");
+        session.reset_network();
+        assert!(session.capture_quality(true).native_detail);
+    }
+
+    #[test]
+    fn direct_rtt_jitter_does_not_move_between_bands() {
+        let mut session = HostActiveSession::default();
+        session.set_network_tier(StreamNetworkTier::WanDirect);
+        for (ms, expected) in [(64, 64), (66, 66), (63, 65), (54, 65), (53, 65), (52, 52), (64, 64),
+            (96, 96), (90, 95), (82, 82), (60, 65), (170, 170), (150, 160), (130, 140), (40, 40)]
+        {
+            session.set_rtt(ms);
+            assert_eq!(session.rtt_ms, expected, "rtt={ms}");
+        }
+        session.set_rtt(70);
+        session.set_network_tier(StreamNetworkTier::WanRelay);
+        session.set_rtt(60);
+        assert_eq!(session.rtt_ms, 60);
     }
 
     #[test]
@@ -2379,7 +2513,7 @@ mod tests {
                 s.network_tier,
                 50,
                 s.congestion_level,
-                s.effective_quality(),
+                s.capture_quality(true),
             )
         };
         for mode in 0..=4 {
@@ -2402,23 +2536,23 @@ mod tests {
             max_long_edge: 960,
             max_fps: 15,
             max_bitrate_kbps: 500,
-            cc: false,
+            ..Default::default()
         });
         let p = params(&session, false);
         assert_eq!((p.enc_w, p.fps, p.bitrate_kbps), (960, 15, 500));
         session.set_network_tier(StreamNetworkTier::WanDirect);
         assert_eq!(session.relay_budget, RelayBudget::default());
         session.set_relay_budget(budget);
-        assert_eq!(session.effective_quality(), session.quality);
+        assert_eq!(session.capture_quality(true), session.quality);
         session.quality = ClientStreamQualityConfig::preset(LOCKED_ORIGINAL);
-        assert_eq!(session.effective_quality().max_long_edge, 2560);
-        assert_eq!(session.effective_quality().max_fps, 25);
-        assert_eq!(session.effective_quality().max_bitrate_kbps, 3200);
+        assert_eq!(session.capture_quality(true).max_long_edge, 2560);
+        assert_eq!(session.capture_quality(true).max_fps, 25);
+        assert_eq!(session.capture_quality(true).max_bitrate_kbps, 3200);
         session.set_network_tier(StreamNetworkTier::WanRelay);
-        assert_eq!(session.effective_quality(), session.quality);
+        assert_eq!(session.capture_quality(true), session.quality);
         session.set_relay_budget(budget);
         session.set_relay_budget(RelayBudget::default());
-        assert_eq!(session.effective_quality(), session.quality);
+        assert_eq!(session.capture_quality(true), session.quality);
         session.set_relay_budget(budget);
         session.reset_network();
         assert_eq!(session.relay_budget, RelayBudget::default());

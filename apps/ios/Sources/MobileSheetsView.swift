@@ -212,7 +212,7 @@ struct SettingsLogsSheet: View {
     @State private var wanSaveMessage: String?
     @State private var copiedDeployPrompt = false
 
-    private static let githubRepoURL = "https://github.com/onekb/OpenUU"
+    private static let githubRepoURL = "https://github.com/appdev/SoloPane"
     private static var selfHostAIPrompt: String {
         L10n.t("settings.selfhost_prompt")
     }
@@ -242,7 +242,7 @@ struct SettingsLogsSheet: View {
                             #endif
                         }
                     }
-                    if let url = URL(string: "https://openuu.1kb.ren/privacy.html") {
+                    if let url = URL(string: "https://github.com/appdev/SoloPane/blob/main/PRIVACY.md") {
                         Link(destination: url) {
                             Label(L10n.t("settings.privacy_policy"), systemImage: "hand.raised")
                         }

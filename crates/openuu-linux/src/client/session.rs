@@ -159,28 +159,15 @@ impl RemotePeerSession {
                     .try_send(SessionUiEvent::StatusChanged(format!(
                         "Connecting to {target_owned}..."
                     )));
-                match sess_worker
+                // Only starts the handshake, its outcome arrives as a status message.
+                if let Err(err) = sess_worker
                     .bridge
                     .connect_device(&key_owned, &target_owned, default_port, &pin_owned)
                 {
-                    Ok(()) => {
-                        sess_worker.connected.store(true, Ordering::Relaxed);
-                        let _ = sess_worker
-                            .ui_tx
-                            .try_send(SessionUiEvent::StatusChanged("Connected".to_string()));
-                        Self::send_quality(&sess_worker.bridge, sess_worker.quality_mode(), false);
-                        let _ = sess_worker
-                            .bridge
-                            .send_mouse_interaction_mode(sess_worker.single_window_mouse_mode());
-                        let _ = sess_worker.bridge.watch_app_list();
-                        let _ = sess_worker.bridge.request_app_list(true);
-                    }
-                    Err(err) => {
-                        sess_worker.closed.store(true, Ordering::Relaxed);
-                        let _ = sess_worker
-                            .ui_tx
-                            .try_send(SessionUiEvent::Disconnected(err));
-                    }
+                    sess_worker.closed.store(true, Ordering::Relaxed);
+                    let _ = sess_worker
+                        .ui_tx
+                        .try_send(SessionUiEvent::Disconnected(err));
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -386,6 +373,18 @@ impl RemotePeerSession {
         }
     }
 
+    /// Requests sent before the handshake is done are dropped, so these wait for it.
+    fn send_session_setup(&self) {
+        Self::send_quality(&self.bridge, self.quality_mode(), false);
+        let _ = self
+            .bridge
+            .send_mouse_interaction_mode(self.single_window_mouse_mode());
+        let (audio, mute_host) = self.audio_preferences();
+        self.set_audio_preferences(audio, mute_host);
+        let _ = self.bridge.watch_app_list();
+        self.refresh_apps(true);
+    }
+
     fn event_pump_loop(&self) {
         let rx = self.bridge.receiver();
         while !self.closed.load(Ordering::Relaxed) {
@@ -397,7 +396,14 @@ impl RemotePeerSession {
                 BridgeEvent::Audio(pkt) => self.audio_player.enqueue(pkt),
                 BridgeEvent::Status(msg) => {
                     let lower = msg.to_ascii_lowercase();
-                    if lower.contains("disconnected") || lower.contains("connection closed") {
+                    if lower.starts_with("connected to host:") {
+                        self.connected.store(true, Ordering::Relaxed);
+                        self.send_session_setup();
+                        let _ = self.ui_tx.try_send(SessionUiEvent::StatusChanged(msg));
+                    } else if lower.starts_with("connect failed:") {
+                        let reason = msg["connect failed:".len()..].trim().to_string();
+                        let _ = self.ui_tx.try_send(SessionUiEvent::Disconnected(reason));
+                    } else if lower.contains("disconnected") || lower.contains("connection closed") {
                         self.connected.store(false, Ordering::Relaxed);
                         let _ = self.ui_tx.try_send(SessionUiEvent::Disconnected(msg));
                     } else {

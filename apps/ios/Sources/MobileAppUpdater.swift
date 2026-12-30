@@ -119,48 +119,6 @@ enum MobileUpdatePolicy: String, CaseIterable, Identifiable {
     }
 }
 
-struct MobileDownloadMirror: Equatable, Decodable, Sendable {
-    let id: String
-    let label: String
-    let url: String
-}
-
-enum MirrorProbeStatus: Equatable {
-    case testing
-    case measured(ms: Int, mbps: Double)
-    /// Still running when a faster mirror answered, so the race was stopped.
-    case outpaced
-    case unreachable
-}
-
-struct MirrorProbeState: Equatable, Identifiable {
-    let id: String
-    let label: String
-    var status: MirrorProbeStatus
-}
-
-/// Live state of the background mirror race, rendered by `MobileMirrorSpeedTestStrip`.
-struct MirrorSpeedTestState: Equatable {
-    enum Phase: Equatable {
-        case idle
-        case testing
-        case selected
-        /// Every probe failed; the default download URL is kept.
-        case untested
-    }
-
-    var phase: Phase = .idle
-    var probes: [MirrorProbeState] = []
-    var activeID: String?
-
-    var active: MirrorProbeState? { probes.first { $0.id == activeID } }
-
-    mutating func update(_ id: String, _ status: MirrorProbeStatus) {
-        guard let idx = probes.firstIndex(where: { $0.id == id }) else { return }
-        probes[idx].status = status
-    }
-}
-
 struct MobileReleaseInfo: Equatable {
     let hasUpdate: Bool
     let isPrerelease: Bool
@@ -172,9 +130,7 @@ struct MobileReleaseInfo: Equatable {
     let publishedAt: String
     let htmlURL: String
     let assetName: String
-    /// Starts as the primary URL and is swapped to the fastest mirror once the background race finishes.
-    var downloadURL: String
-    let downloadMirrors: [MobileDownloadMirror]
+    let downloadURL: String
     let assetSizeBytes: Int64
 
     var formattedSize: String {
@@ -203,14 +159,13 @@ private struct GithubAssetResp: Decodable {
     let name: String?
     let size: Int64?
     let browser_download_url: String?
-    let download_urls: [MobileDownloadMirror]?
 }
 
 @MainActor
 final class MobileAppUpdater: ObservableObject {
-    static let githubLatestAPI = "https://api.github.com/repos/onekb/OpenUU/releases/latest"
-    static let githubReleasesListAPI = "https://api.github.com/repos/onekb/OpenUU/releases?per_page=15"
-    static let githubReleasesPage = "https://github.com/onekb/OpenUU/releases/latest"
+    static let githubLatestAPI = "https://api.github.com/repos/appdev/SoloPane/releases/latest"
+    static let githubReleasesListAPI = "https://api.github.com/repos/appdev/SoloPane/releases?per_page=15"
+    static let githubReleasesPage = "https://github.com/appdev/SoloPane/releases/latest"
 
     private enum PrefKey {
         static let policy = "openuu.ios.updater.policy"
@@ -244,12 +199,9 @@ final class MobileAppUpdater: ObservableObject {
     @Published var releaseInfo: MobileReleaseInfo?
     @Published var statusSummary: String = L10n.t("upd.status.not_checked")
     @Published var showingUpdateSheet: Bool = false
-    @Published var mirrorTest = MirrorSpeedTestState()
 
     private var lastCheckErrorMessage: String?
-    private var mirrorRaceTask: Task<Void, Never>?
 
-    var coordURLProvider: (() -> String)?
     var onLog: ((String) -> Void)?
     private var dailyTask: Task<Void, Never>?
     private var langObserver: Any?
@@ -357,109 +309,79 @@ final class MobileAppUpdater: ObservableObject {
         defer { isChecking = false }
 
         let activeChannel = channel
-        let coordBase = (coordURLProvider?() ?? OpenUUConstants.defaultCoordURL)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-
-        var endpoints: [(url: String, isList: Bool)] = []
-        if !coordBase.isEmpty {
-            let suffix = activeChannel == .beta ? "?channel=beta" : ""
-            endpoints.append(("\(coordBase)/v1/latest-release\(suffix)", false))
-        }
-        if activeChannel == .beta {
-            endpoints.append((Self.githubReleasesListAPI, true))
-        } else {
-            endpoints.append((Self.githubLatestAPI, false))
-        }
-
-        var lastError = L10n.t("upd.err.unreachable")
-        for ep in endpoints {
-            guard let url = URL(string: ep.url) else { continue }
-            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6.5)
-            req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-            req.setValue("OpenUU-iOS/\(MobileAppVersion.current)", forHTTPHeaderField: "User-Agent")
-
-            do {
-                let (data, resp) = try await URLSession.shared.data(for: req)
-                guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                    lastError = L10n.t("upd.err.http")
-                    continue
-                }
-                let dto: GithubReleaseResp?
-                if ep.isList {
-                    let list = try JSONDecoder().decode([GithubReleaseResp].self, from: data)
-                    dto = Self.selectBestRelease(from: list, channel: activeChannel)
-                } else {
-                    let single = try JSONDecoder().decode(GithubReleaseResp.self, from: data)
-                    dto = (single.draft == true) ? nil : single
-                }
-                guard let dto,
-                      let rawTag = dto.tag_name?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      !rawTag.isEmpty else {
-                    continue
-                }
-
-                let curVer = MobileAppVersion.fullSemVer
-                let latestClean = rawTag.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
-                let newer = MobileAppVersion.isNewer(current: curVer, latest: rawTag)
-                let isPre = (dto.prerelease == true) || rawTag.contains("-")
-                let asset = (dto.assets ?? []).first {
-                    ($0.name ?? "").lowercased().hasSuffix(".ipa") && ($0.browser_download_url?.isEmpty == false)
-                }
-
-                let primaryDL = asset?.browser_download_url ?? ""
-                var mirrors = (asset?.download_urls ?? []).filter { !$0.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-                if mirrors.isEmpty && !primaryDL.isEmpty {
-                    mirrors = [MobileDownloadMirror(id: "default", label: "Default", url: primaryDL)]
-                }
-
-                let info = MobileReleaseInfo(
-                    hasUpdate: newer && !primaryDL.isEmpty,
-                    isPrerelease: isPre,
-                    currentVersion: curVer,
-                    latestVersion: latestClean,
-                    tagName: rawTag.hasPrefix("v") ? rawTag : "v\(rawTag)",
-                    title: (dto.name?.isEmpty == false ? dto.name! : "SoloPane \(rawTag)"),
-                    releaseNotes: (dto.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
-                    publishedAt: dto.published_at ?? "",
-                    htmlURL: (dto.html_url?.isEmpty == false ? dto.html_url! : Self.githubReleasesPage),
-                    assetName: asset?.name ?? "",
-                    downloadURL: primaryDL,
-                    downloadMirrors: mirrors,
-                    assetSizeBytes: asset?.size ?? 0
-                )
-
-                UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: PrefKey.lastCheckEpoch)
-                self.releaseInfo = info
-                if info.hasUpdate {
-                    startMirrorRace()
-                } else {
-                    mirrorRaceTask?.cancel()
-                    mirrorTest = MirrorSpeedTestState()
-                }
-
-                if info.hasUpdate {
-                    statusSummary = L10n.f("upd.status.found", info.tagName)
-                    onLog?(L10n.f("upd.status.found", info.tagName))
-                    let skipped = UserDefaults.standard.string(forKey: PrefKey.skippedVersion) ?? ""
-                    if !suppressPopup && (manual || skipped != info.latestVersion) {
-                        showingUpdateSheet = true
-                    }
-                } else {
-                    statusSummary = L10n.f("upd.status.latest", MobileAppVersion.display)
-                    if manual && !suppressPopup {
-                        showingUpdateSheet = true
-                    }
-                }
-                return
-            } catch {
-                lastError = error.localizedDescription
-            }
-        }
-
-        if manual {
+        func fail(_ lastError: String) {
+            guard manual else { return }
             lastCheckErrorMessage = lastError
             statusSummary = L10n.f("upd.status.failed", L10n.translateCoreMessage(lastError))
+        }
+
+        let endpoint = activeChannel == .beta ? Self.githubReleasesListAPI : Self.githubLatestAPI
+        guard let url = URL(string: endpoint) else { return fail(L10n.t("upd.err.unreachable")) }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6.5)
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("OpenUU-iOS/\(MobileAppVersion.current)", forHTTPHeaderField: "User-Agent")
+
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                return fail(L10n.t("upd.err.http"))
+            }
+            let dto: GithubReleaseResp?
+            if activeChannel == .beta {
+                let list = try JSONDecoder().decode([GithubReleaseResp].self, from: data)
+                dto = Self.selectBestRelease(from: list, channel: activeChannel)
+            } else {
+                let single = try JSONDecoder().decode(GithubReleaseResp.self, from: data)
+                dto = (single.draft == true) ? nil : single
+            }
+            guard let dto,
+                  let rawTag = dto.tag_name?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rawTag.isEmpty else {
+                return fail(L10n.t("upd.err.unreachable"))
+            }
+
+            let curVer = MobileAppVersion.fullSemVer
+            let latestClean = rawTag.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
+            let newer = MobileAppVersion.isNewer(current: curVer, latest: rawTag)
+            let isPre = (dto.prerelease == true) || rawTag.contains("-")
+            let asset = (dto.assets ?? []).first {
+                ($0.name ?? "").lowercased().hasSuffix(".ipa") && ($0.browser_download_url?.isEmpty == false)
+            }
+
+            let primaryDL = asset?.browser_download_url ?? ""
+            let info = MobileReleaseInfo(
+                hasUpdate: newer && !primaryDL.isEmpty,
+                isPrerelease: isPre,
+                currentVersion: curVer,
+                latestVersion: latestClean,
+                tagName: rawTag.hasPrefix("v") ? rawTag : "v\(rawTag)",
+                title: (dto.name?.isEmpty == false ? dto.name! : "SoloPane \(rawTag)"),
+                releaseNotes: (dto.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+                publishedAt: dto.published_at ?? "",
+                htmlURL: (dto.html_url?.isEmpty == false ? dto.html_url! : Self.githubReleasesPage),
+                assetName: asset?.name ?? "",
+                downloadURL: primaryDL,
+                assetSizeBytes: asset?.size ?? 0
+            )
+
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: PrefKey.lastCheckEpoch)
+            self.releaseInfo = info
+
+            if info.hasUpdate {
+                statusSummary = L10n.f("upd.status.found", info.tagName)
+                onLog?(L10n.f("upd.status.found", info.tagName))
+                let skipped = UserDefaults.standard.string(forKey: PrefKey.skippedVersion) ?? ""
+                if !suppressPopup && (manual || skipped != info.latestVersion) {
+                    showingUpdateSheet = true
+                }
+            } else {
+                statusSummary = L10n.f("upd.status.latest", MobileAppVersion.display)
+                if manual && !suppressPopup {
+                    showingUpdateSheet = true
+                }
+            }
+        } catch {
+            fail(error.localizedDescription)
         }
     }
 
@@ -478,82 +400,6 @@ final class MobileAppUpdater: ObservableObject {
             }
         }
         return best
-    }
-
-    /// Races the release mirrors in the background, publishing per-mirror results, then points
-    /// `releaseInfo.downloadURL` at the winner. Safe to call again to re-test.
-    func startMirrorRace() {
-        mirrorRaceTask?.cancel()
-        guard let info = releaseInfo, info.downloadMirrors.count > 1 else {
-            mirrorTest = MirrorSpeedTestState()
-            return
-        }
-        let mirrors = info.downloadMirrors
-        let tag = info.tagName
-        mirrorTest = MirrorSpeedTestState(
-            phase: .testing,
-            probes: mirrors.map { MirrorProbeState(id: $0.id, label: $0.label, status: .testing) }
-        )
-        let ua = "OpenUU-iOS/\(MobileAppVersion.current)"
-
-        mirrorRaceTask = Task { @MainActor [weak self] in
-            let winner: (MobileDownloadMirror, Int, Double)? = await withTaskGroup(
-                of: (MobileDownloadMirror, (Int, Double)?).self
-            ) { group in
-                for m in mirrors {
-                    group.addTask { (m, await Self.probeMirror(m, userAgent: ua)) }
-                }
-                for await (mirror, result) in group {
-                    if let (ms, mbps) = result {
-                        group.cancelAll()
-                        return (mirror, ms, mbps)
-                    }
-                    self?.mirrorTest.update(mirror.id, .unreachable)
-                }
-                return nil
-            }
-            guard let self, !Task.isCancelled, self.releaseInfo?.tagName == tag else { return }
-            guard let (best, ms, mbps) = winner else {
-                self.mirrorTest.phase = .untested
-                self.mirrorTest.activeID = mirrors.first { $0.url == self.releaseInfo?.downloadURL }?.id ?? mirrors.first?.id
-                return
-            }
-            for probe in self.mirrorTest.probes where probe.status == .testing {
-                self.mirrorTest.update(probe.id, .outpaced)
-            }
-            self.mirrorTest.update(best.id, .measured(ms: ms, mbps: mbps))
-            self.mirrorTest.activeID = best.id
-            self.mirrorTest.phase = .selected
-            self.releaseInfo?.downloadURL = best.url
-            self.onLog?("[Updater] Mirror speed test: selected \(best.label) (\(String(format: "%.1f", mbps)) MB/s, \(ms)ms)")
-        }
-    }
-
-    nonisolated private static func probeMirror(_ mirror: MobileDownloadMirror, userAgent: String) async -> (Int, Double)? {
-        guard let url = URL(string: mirror.url) else { return nil }
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 4
-        cfg.timeoutIntervalForResource = 4
-        let session = URLSession(configuration: cfg)
-        defer { session.invalidateAndCancel() }
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        req.cachePolicy = .reloadIgnoringLocalCacheData
-        req.setValue("bytes=0-131071", forHTTPHeaderField: "Range")
-        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        let start = Date()
-        do {
-            let (data, resp) = try await session.data(for: req)
-            guard let http = resp as? HTTPURLResponse,
-                  (200...299).contains(http.statusCode),
-                  !data.isEmpty else {
-                return nil
-            }
-            let elapsed = max(0.001, Date().timeIntervalSince(start))
-            return (Int(elapsed * 1000.0), (Double(data.count) / 1_048_576.0) / elapsed)
-        } catch {
-            return nil
-        }
     }
 
     func triggerOneClickDownloadIPA() {
@@ -576,195 +422,6 @@ final class MobileAppUpdater: ObservableObject {
             if !ok {
                 self.triggerOneClickDownloadIPA()
             }
-        }
-    }
-}
-
-/// Background mirror race: headline + latency badge, one row per mirror, and a re-test control.
-struct MobileMirrorSpeedTestStrip: View {
-    let state: MirrorSpeedTestState
-    let onRetest: () -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 8) {
-                MobileMirrorPulseDot(color: accent, pulsing: state.phase == .testing)
-                Text(headline)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(OpenUUTheme.textPrimary)
-                    .lineLimit(1)
-                    .contentTransition(.opacity)
-                Spacer(minLength: 6)
-                if let active = state.active, case let .measured(ms, mbps) = active.status {
-                    HStack(spacing: 6) {
-                        Text(String(format: "%.1f MB/s", mbps))
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(OpenUUTheme.textSecondary)
-                        Text(L10n.f("upd.mirror.ms", ms))
-                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(OpenUUTheme.liveDot)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(OpenUUTheme.liveDot.opacity(0.14), in: Capsule())
-                            .contentTransition(.numericText(value: Double(ms)))
-                    }
-                    .transition(.scale(scale: 0.85).combined(with: .opacity))
-                }
-                Button(action: onRetest) {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(OpenUUTheme.textSecondary)
-                        .rotationEffect(.degrees(state.phase == .testing && !reduceMotion ? 360 : 0))
-                        .animation(
-                            state.phase == .testing && !reduceMotion
-                                ? .linear(duration: 0.9).repeatForever(autoreverses: false)
-                                : .default,
-                            value: state.phase == .testing
-                        )
-                        .frame(width: 26, height: 26)
-                        .background(OpenUUTheme.elevated, in: Circle())
-                }
-                .buttonStyle(.plain)
-                .disabled(state.phase == .testing)
-                .accessibilityLabel(L10n.t("upd.mirror.retest"))
-            }
-
-            VStack(spacing: 5) {
-                ForEach(state.probes) { probe in
-                    MobileMirrorRow(probe: probe, isActive: probe.id == state.activeID, phase: state.phase)
-                }
-            }
-        }
-        .padding(12)
-        .background(OpenUUTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(OpenUUTheme.hairline, lineWidth: 0.5)
-        )
-        .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.86), value: state)
-    }
-
-    private var accent: Color {
-        switch state.phase {
-        case .idle, .testing: return OpenUUTheme.offlineDot
-        case .selected: return OpenUUTheme.liveDot
-        case .untested: return OpenUUTheme.warning
-        }
-    }
-
-    private var headline: String {
-        let name = state.active?.label ?? ""
-        switch state.phase {
-        case .idle, .testing: return L10n.t("upd.mirror.testing")
-        case .selected: return L10n.f("upd.mirror.selected", name)
-        case .untested: return L10n.f("upd.mirror.untested", name)
-        }
-    }
-}
-
-private struct MobileMirrorPulseDot: View {
-    let color: Color
-    let pulsing: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var dim = false
-
-    var body: some View {
-        Circle()
-            .fill(color)
-            .frame(width: 7, height: 7)
-            .opacity(pulsing && dim ? 0.3 : 1)
-            .onAppear { restart() }
-            .onChange(of: pulsing) { restart() }
-    }
-
-    private func restart() {
-        guard pulsing && !reduceMotion else {
-            withAnimation(.easeOut(duration: 0.2)) { dim = false }
-            return
-        }
-        dim = false
-        withAnimation(.easeInOut(duration: 0.65).repeatForever(autoreverses: true)) {
-            dim = true
-        }
-    }
-}
-
-private struct MobileMirrorRow: View {
-    let probe: MirrorProbeState
-    let isActive: Bool
-    let phase: MirrorSpeedTestState.Phase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var shimmer = false
-
-    private var isFastest: Bool { isActive && phase == .selected }
-    private var activeColor: Color { phase == .untested ? OpenUUTheme.warning : OpenUUTheme.liveDot }
-
-    var body: some View {
-        HStack(spacing: 8) {
-            MobileMirrorPulseDot(color: dotColor, pulsing: probe.status == .testing)
-            Text(probe.label)
-                .font(.system(size: 13, weight: isActive ? .semibold : .regular))
-                .foregroundStyle(probe.status == .unreachable ? OpenUUTheme.textMuted : OpenUUTheme.textPrimary)
-                .lineLimit(1)
-            if isFastest {
-                Text(L10n.t("upd.mirror.fastest"))
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(OpenUUTheme.background)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(OpenUUTheme.liveDot, in: Capsule())
-                    .transition(.scale(scale: 0.5).combined(with: .opacity))
-            }
-            Spacer(minLength: 6)
-            valueView
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(isActive ? OpenUUTheme.elevated : Color.clear)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .stroke(isActive ? activeColor.opacity(0.55) : OpenUUTheme.hairline, lineWidth: isActive ? 1 : 0.5)
-        )
-    }
-
-    private var dotColor: Color {
-        switch probe.status {
-        case .measured: return isActive ? activeColor : OpenUUTheme.offlineDot
-        case .unreachable: return OpenUUTheme.destructive
-        case .testing, .outpaced: return isActive ? activeColor : OpenUUTheme.offlineDot
-        }
-    }
-
-    @ViewBuilder
-    private var valueView: some View {
-        switch probe.status {
-        case .testing:
-            Capsule()
-                .fill(OpenUUTheme.textPrimary.opacity(shimmer ? 0.22 : 0.09))
-                .frame(width: 30, height: 7)
-                .onAppear {
-                    guard !reduceMotion else { return }
-                    withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) {
-                        shimmer = true
-                    }
-                }
-        case .measured(let ms, _):
-            Text(L10n.f("upd.mirror.ms", ms))
-                .font(.system(size: 11.5, weight: isFastest ? .semibold : .regular, design: .monospaced))
-                .foregroundStyle(isFastest ? OpenUUTheme.liveDot : OpenUUTheme.textSecondary)
-                .contentTransition(.numericText(value: Double(ms)))
-        case .outpaced:
-            Text(L10n.t("upd.mirror.outpaced"))
-                .font(.system(size: 11.5))
-                .foregroundStyle(OpenUUTheme.textSecondary)
-        case .unreachable:
-            Text(L10n.t("upd.mirror.unreachable"))
-                .font(.system(size: 11.5))
-                .foregroundStyle(OpenUUTheme.textMuted)
         }
     }
 }
@@ -855,13 +512,6 @@ struct MobileUpdateSheet: View {
                         .stroke(OpenUUTheme.hairline, lineWidth: 0.5)
                 )
 
-                if hasUpdate && updater.mirrorTest.phase != .idle {
-                    MobileMirrorSpeedTestStrip(state: updater.mirrorTest) {
-                        updater.startMirrorRace()
-                    }
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
-                }
-
                 if hasUpdate {
                     VStack(spacing: 9) {
                         Button {
@@ -926,7 +576,6 @@ struct MobileUpdateSheet: View {
                 }
             }
             .padding(18)
-            .animation(.easeOut(duration: 0.25), value: updater.mirrorTest.phase)
             .background(OpenUUTheme.background.ignoresSafeArea())
             .navigationTitle(L10n.t("upd.sheet.title"))
             .navigationBarTitleDisplayMode(.inline)

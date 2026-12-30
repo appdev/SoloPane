@@ -131,6 +131,12 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
 
     private List<RemoteAppWindowBrief> _remoteDisplays = new();
     private uint _activeDisplayWindowId = MultiWindowCaptureManager.FullDesktopWindowId;
+    private readonly OpenDesktops _openDesktops = new();
+    private (int Index, long AtMs)? _lostDisplay;
+
+    public IReadOnlyList<RemoteAppWindowBrief> RemoteDisplays => _remoteDisplays;
+    /// <summary>The remote side streams several displays at once and sends app list changes by itself.</summary>
+    public bool SupportsMultiDisplay { get; private set; }
 
     private static string DisplayPrefsPath =>
         System.IO.Path.Combine(
@@ -191,13 +197,13 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
     {
         var desktopApp = apps.FirstOrDefault(a => a.BundleId == MultiWindowCaptureManager.FullDesktopBundleId);
         _remoteDisplays = desktopApp?.Windows != null ? new List<RemoteAppWindowBrief>(desktopApp.Windows) : new();
+        SupportsMultiDisplay = desktopApp?.MultiDisplay ?? false;
         if (_remoteDisplays.Count >= 2)
         {
             if (_knownWindows.TryGetValue(MultiWindowCaptureManager.FullDesktopWindowId, out var topoDesk) &&
                 !string.IsNullOrEmpty(topoDesk.Title))
             {
-                var matchedByTopo = _remoteDisplays.FirstOrDefault(d =>
-                    !string.IsNullOrEmpty(d.Title) && topoDesk.Title.Contains(d.Title, StringComparison.Ordinal));
+                var matchedByTopo = DisplayInDesktopTitle(topoDesk.Title);
                 if (matchedByTopo != null)
                 {
                     _activeDisplayWindowId = matchedByTopo.WindowId;
@@ -216,8 +222,123 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
         {
             _activeDisplayWindowId = MultiWindowCaptureManager.FullDesktopWindowId;
         }
-        foreach (var pw in _proxyWindows.Values)
-            pw.SetHostDisplays(_remoteDisplays, _activeDisplayWindowId);
+        PushDisplays();
+        OpenPrimaryIfDisplayLost();
+    }
+
+    // Two identical monitors share a title, so the display already selected wins.
+    private RemoteAppWindowBrief? DisplayInDesktopTitle(string title)
+    {
+        var matches = _remoteDisplays
+            .Where(d => !string.IsNullOrEmpty(d.Title) && title.Contains(d.Title, StringComparison.Ordinal))
+            .ToList();
+        return matches.FirstOrDefault(d => d.WindowId == _activeDisplayWindowId) ?? matches.FirstOrDefault();
+    }
+
+    private uint DisplayShownBy(uint windowId) =>
+        DesktopWindows.ExtraIndex(windowId) is int index ? DesktopWindows.MainId + (uint)index : _activeDisplayWindowId;
+
+    private void PushDisplays()
+    {
+        foreach (var (id, pw) in _proxyWindows)
+            pw.SetHostDisplays(_remoteDisplays, DisplayShownBy(id));
+    }
+
+    /// <summary>The window showing this display right now, or null. Displays are named by their ID in the app list.</summary>
+    public uint? DesktopWindowShowing(uint display)
+    {
+        if (_openDesktops.Contains(DesktopWindows.MainId) && _activeDisplayWindowId == display)
+            return DesktopWindows.MainId;
+        if (display < DesktopWindows.MainId) return null;
+        uint extra = DesktopWindows.ExtraId((int)(display - DesktopWindows.MainId));
+        return _openDesktops.Contains(extra) ? extra : null;
+    }
+
+    /// <summary>On slower links the remote side lowers the frame rate of a display that is not the one in use.</summary>
+    public bool IsDisplayThrottled(uint display) =>
+        DesktopWindowShowing(display) is uint window &&
+        _lastLinkTier is { } tier && tier != StreamNetworkTier.Lan &&
+        _focus != 0 && _focus != window && !_hidden.Contains(window);
+
+    public void OpenDisplay(uint display)
+    {
+        if (!IsConnected) return;
+        if (DesktopWindowShowing(display) is uint shown)
+        {
+            FocusWindow(shown);
+            return;
+        }
+        _lostDisplay = null;
+        if (!_openDesktops.Contains(DesktopWindows.MainId))
+        {
+            SaveRememberedDisplayWindowId(display);
+            OpenFullDesktop();
+            return;
+        }
+        if (!SupportsMultiDisplay || display < DesktopWindows.MainId)
+        {
+            SelectFullDesktopDisplay(display);
+            FocusWindow(DesktopWindows.MainId);
+            return;
+        }
+
+        uint window = DesktopWindows.ExtraId((int)(display - DesktopWindows.MainId));
+        _locallyClosedWindows.Remove(window);
+        VideoRouter.Unsuppress(window);
+        AskForDesktop(window);
+        _openedBundleIds.Add(MultiWindowCaptureManager.FullDesktopBundleId);
+        Bridge.StartRemoteSession(MultiWindowCaptureManager.FullDesktopBundleId, window);
+        string title = _remoteDisplays.FirstOrDefault(d => d.WindowId == display)?.Title ?? L10n.T("session.full_desktop");
+        OnStatusLog?.Invoke(L10n.F("sess.log_opening_app", Alias, title));
+        OnStateMutated?.Invoke();
+    }
+
+    private void AskForDesktop(uint window)
+    {
+        if (_knownWindows.ContainsKey(window))
+        {
+            _openDesktops.Confirm(window);
+            return;
+        }
+        _openDesktops.Ask(window, Environment.TickCount64);
+        _ = DropUnansweredLater();
+    }
+
+    private async Task DropUnansweredLater()
+    {
+        await Task.Delay(OpenDesktops.AnswerTimeoutMs + 50);
+        if (_openDesktops.DropUnanswered(Environment.TickCount64)) OnStateMutated?.Invoke();
+    }
+
+    public void CloseDisplay(uint display)
+    {
+        if (DesktopWindowShowing(display) is uint window)
+            CloseWindow(window);
+    }
+
+    /// <summary>Unplugging the only display being watched should not leave the user with nothing on screen.</summary>
+    private void OpenPrimaryIfDisplayLost()
+    {
+        if (_lostDisplay is not { } lost || _remoteDisplays.Count == 0) return;
+        if (Environment.TickCount64 - lost.AtMs >= 10_000 || _openDesktops.Count > 0)
+        {
+            _lostDisplay = null;
+            return;
+        }
+        if (lost.Index >= _remoteDisplays.Count)
+            OpenDisplay(_remoteDisplays[0].WindowId);
+    }
+
+    private void SelectDisplayFromWindow(uint display)
+    {
+        if (!SupportsMultiDisplay)
+        {
+            SelectFullDesktopDisplay(display);
+            return;
+        }
+        OpenDisplay(display);
+        // This window keeps its own display, so undo the choice it already marked.
+        PushDisplays();
     }
 
     public void SelectFullDesktopDisplay(uint displayWindowId)
@@ -228,8 +349,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
             : (_remoteDisplays.Count > 0 ? _remoteDisplays[0].WindowId : MultiWindowCaptureManager.FullDesktopWindowId);
         _activeDisplayWindowId = targetId;
         SaveRememberedDisplayWindowId(targetId);
-        foreach (var pw in _proxyWindows.Values)
-            pw.SetHostDisplays(_remoteDisplays, _activeDisplayWindowId);
+        PushDisplays();
         Bridge.StartRemoteSession(MultiWindowCaptureManager.FullDesktopBundleId, targetId);
     }
 
@@ -373,7 +493,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
             qualityMode: mode,
             maxLongEdge: EffectiveNegotiatedLongEdge(),
             maxFps: locked ? 60u : 0u,
-            maxBitrateKbps: locked ? 8500u : 0u,
+            maxBitrateKbps: locked ? 30000u : 0u,
             preferHevc: !locked && PreferHevc && hevcSupported,
             hevcUnsupported: !hevcSupported
         );
@@ -474,6 +594,10 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
     }
 
     public ObservableCollection<RemoteAppSummary> RemoteApps { get; } = new();
+    /// <summary>Running apps without the desktop entry. Cards keep their place while the list changes.</summary>
+    public IReadOnlyList<RemoteAppSummary> RunningApps => _runningApps;
+    private List<RemoteAppSummary> _runningApps = new();
+    private readonly Dictionary<string, long> _justOpenedUntilMs = new(StringComparer.Ordinal);
     internal long IconRevision { get; private set; }
 
     private readonly Dictionary<uint, ProxyWindow> _proxyWindows = new();
@@ -502,6 +626,8 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
         if (!Bridge.SendFocusWindow(_focus, ids, true)) return;
         _sentFocus = _focus;
         _sentHidden = ids;
+        // The display cards show which one runs at a lower frame rate.
+        if (_openDesktops.Count > 1) OnStateMutated?.Invoke();
     }
     private readonly Dictionary<uint, WindowTopologyItem> _knownWindows = new();
     private readonly HashSet<uint> _locallyClosedWindows = new();
@@ -764,6 +890,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
                                 app.DisplayIcon = UpdateAppIcon(app);
                                 RemoteApps.Add(app);
                             }
+                            UpdateRunningApps(evt.Apps);
                             SyncRemoteDisplays(evt.Apps);
                             OnStateMutated?.Invoke();
                         }
@@ -965,9 +1092,52 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
 
     public void RefreshApps() => Bridge.RequestAppList();
 
+    private void UpdateRunningApps(IReadOnlyList<RemoteAppSummary> apps)
+    {
+        var running = apps.Where(a => !a.IsInstalledOnly && a.BundleId != MultiWindowCaptureManager.FullDesktopBundleId);
+        var merged = RemoteListRules.StableOrder(running, _runningApps, a => a.UniqueId);
+        if (_runningApps.Count > 0)
+        {
+            var known = _runningApps.Select(a => a.UniqueId).ToHashSet();
+            var added = merged.Where(a => !known.Contains(a.UniqueId)).ToList();
+            foreach (var app in added)
+                _justOpenedUntilMs[app.UniqueId] = Environment.TickCount64 + 3000;
+            if (added.Count > 0)
+                _ = ClearJustOpenedLater();
+        }
+        _runningApps = merged;
+    }
+
+    private async Task ClearJustOpenedLater()
+    {
+        await Task.Delay(3050);
+        long now = Environment.TickCount64;
+        foreach (var id in _justOpenedUntilMs.Where(kv => kv.Value <= now).Select(kv => kv.Key).ToList())
+            _justOpenedUntilMs.Remove(id);
+        OnStateMutated?.Invoke();
+    }
+
+    public bool IsJustOpened(RemoteAppSummary app) => _justOpenedUntilMs.ContainsKey(app.UniqueId);
+
+    public bool IsAppOpen(string bundleId) =>
+        OpenAppWindows.Any(w => string.Equals(w.BundleId, bundleId, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Open remote windows other than desktops and popovers, in a steady order.</summary>
+    public IReadOnlyList<(uint Id, string Title, string? BundleId)> OpenAppWindows =>
+        _proxyWindows
+            .Where(kv => !DesktopWindows.IsDesktop(kv.Key) && !kv.Value.IsFloatingPopover)
+            .OrderBy(kv => kv.Key)
+            .Select(kv => (kv.Key, kv.Value.Title, _windowToBundleId.GetValueOrDefault(kv.Key)))
+            .ToList();
+
+    public ImageSource? IconFor(string? bundleId) =>
+        bundleId != null && _compositedIcons.TryGetValue(bundleId, out var icon) ? icon : null;
+
     private void ResetAppIcons()
     {
         RemoteApps.Clear();
+        _runningApps.Clear();
+        _justOpenedUntilMs.Clear();
         _compositedIcons.Clear();
         _iconSources.Clear();
     }
@@ -1016,9 +1186,12 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
                 : LoadRememberedDisplayWindowId();
             _activeDisplayWindowId = preferred;
             startWindowId = preferred;
+            AskForDesktop(DesktopWindows.MainId);
+            PushDisplays();
         }
         Bridge.StartRemoteSession(app.BundleId, startWindowId);
         OnStatusLog?.Invoke(L10n.F("sess.log_opening_app", Alias, app.Name));
+        OnStateMutated?.Invoke();
     }
 
     public void OpenFullDesktop()
@@ -1059,6 +1232,9 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
         _knownWindows.Clear();
         _windowToBundleId.Clear();
         _openedBundleIds.Clear();
+        _openDesktops.Clear();
+        _lostDisplay = null;
+        SupportsMultiDisplay = false;
         _windowDisplayLongEdges.Clear();
         _displayLongEdge = QueryPrimaryDisplayLongEdgePx();
         _longEdgeResendCount = 0;
@@ -1068,7 +1244,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
     private void BindBundleId(WindowTopologyItem item)
     {
         if (_windowToBundleId.ContainsKey(item.WindowId)) return;
-        if (item.WindowId == MultiWindowCaptureManager.FullDesktopWindowId)
+        if (DesktopWindows.IsDesktop(item.WindowId))
         {
             _windowToBundleId[item.WindowId] = MultiWindowCaptureManager.FullDesktopBundleId;
             return;
@@ -1129,7 +1305,11 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
         }
 
         foreach (var id in _knownWindows.Keys.Where(id => !activeIds.Contains(id)).ToList())
+        {
             _knownWindows.Remove(id);
+            if (_openDesktops.Remove(id) && DesktopWindows.ExtraIndex(id) is int index)
+                _lostDisplay = (index, Environment.TickCount64);
+        }
 
         foreach (var item in remoteWindows.Where(w => w.Kind == 0))
             BindBundleId(item);
@@ -1139,17 +1319,17 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
         foreach (var item in remoteWindows)
         {
             _knownWindows[item.WindowId] = item;
+            if (DesktopWindows.IsDesktop(item.WindowId) && !_locallyClosedWindows.Contains(item.WindowId))
+                _openDesktops.Confirm(item.WindowId);
             if (item.WindowId == MultiWindowCaptureManager.FullDesktopWindowId &&
                 _remoteDisplays.Count >= 2 &&
                 !string.IsNullOrEmpty(item.Title))
             {
-                var matchedDisplay = _remoteDisplays.FirstOrDefault(d =>
-                    !string.IsNullOrEmpty(d.Title) && item.Title.Contains(d.Title, StringComparison.Ordinal));
+                var matchedDisplay = DisplayInDesktopTitle(item.Title);
                 if (matchedDisplay != null && matchedDisplay.WindowId != _activeDisplayWindowId)
                 {
                     _activeDisplayWindowId = matchedDisplay.WindowId;
-                    foreach (var p in _proxyWindows.Values)
-                        p.SetHostDisplays(_remoteDisplays, _activeDisplayWindowId);
+                    PushDisplays();
                 }
             }
             if (_proxyWindows.TryGetValue(item.WindowId, out var pw))
@@ -1217,11 +1397,11 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
         pw.SetRemoteHostOs(_remoteHostOs);
         pw.SetHostScreenPower(_hostScreenPower);
         pw.SetHostLockState(_hostLockState);
-        pw.SetHostDisplays(_remoteDisplays, _activeDisplayWindowId);
+        pw.SetHostDisplays(_remoteDisplays, DisplayShownBy(windowId));
         pw.OnToggleAudioMute = () => IsAudioMuted = !IsAudioMuted;
         pw.OnSelectQualityMode = mode => ApplyStreamQuality(mode, PreferHevc);
         pw.OnSelectMouseMode = mode => ApplySingleWindowMouseMode(mode);
-        pw.OnSelectHostDisplay = SelectFullDesktopDisplay;
+        pw.OnSelectHostDisplay = SelectDisplayFromWindow;
         pw.OnDisplayLongEdgeChanged = UpdateDisplayLongEdge;
         pw.OnTelemetry = snap => EnforceDisplayLongEdge(pw, snap);
         pw.OnRequestHostScreenOff = targetOff => Bridge.SendHostScreenPowerRequest(targetOff);
@@ -1240,6 +1420,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
         pw.OnWindowClosedByUser = closedId =>
         {
             _locallyClosedWindows.Add(closedId);
+            _openDesktops.Remove(closedId);
             _proxyWindows.Remove(closedId);
             VideoRouter.Suppress(closedId);
             ForgetWindowDisplayLongEdge(closedId);
@@ -1313,6 +1494,29 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
             if (_knownWindows.TryGetValue(wid, out var item) && item.Kind == 2)
                 ApplyTopologyToProxyWindow(item, pw);
         }
+    }
+
+    public void FocusWindow(uint windowId)
+    {
+        if (!_proxyWindows.TryGetValue(windowId, out var pw)) return;
+        if (pw.WindowState == WindowState.Minimized)
+            pw.WindowState = WindowState.Normal;
+        pw.Activate();
+    }
+
+    public void CloseWindow(uint windowId)
+    {
+        if (_proxyWindows.TryGetValue(windowId, out var pw))
+        {
+            pw.Close();
+            return;
+        }
+        // Still opening: there is no window yet, but the remote side may already be capturing.
+        _openDesktops.Remove(windowId);
+        _locallyClosedWindows.Add(windowId);
+        VideoRouter.Suppress(windowId);
+        Bridge.StopRemoteSession(windowId);
+        OnStateMutated?.Invoke();
     }
 
     public void FocusWindows(string subKey)

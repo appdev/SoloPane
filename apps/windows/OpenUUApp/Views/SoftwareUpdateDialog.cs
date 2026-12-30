@@ -1,12 +1,10 @@
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 using System.Windows.Shell;
 
@@ -33,21 +31,6 @@ public sealed class SoftwareUpdateDialog : Window
     private readonly System.Windows.Controls.Button _primaryActionBtn;
     private readonly System.Windows.Controls.Button _closeBtn;
     private readonly System.Windows.Controls.Button _topCloseBtn;
-    private readonly Border _mirrorCard;
-    private readonly Ellipse _mirrorDot;
-    private readonly TextBlock _mirrorHeadline;
-    private readonly TextBlock _mirrorSpeedText;
-    private readonly Border _mirrorBadge;
-    private readonly TextBlock _mirrorBadgeText;
-    private readonly UniformGrid _mirrorChips;
-    private MirrorSpeedTestState? _renderedMirrorState;
-
-    private static readonly SolidColorBrush MirrorGreen = Frozen(22, 163, 74);
-    private static readonly SolidColorBrush MirrorGreenSoft = Frozen(22, 163, 74, 36);
-    private static readonly SolidColorBrush MirrorAmber = Frozen(217, 119, 6);
-    private static readonly SolidColorBrush MirrorRed = Frozen(220, 38, 38);
-    private static readonly SolidColorBrush MirrorNeutral = Frozen(161, 161, 170);
-    private static readonly SolidColorBrush MirrorPlaceholder = Frozen(9, 9, 11, 26);
 
     public SoftwareUpdateDialog(AppUpdater updater)
     {
@@ -271,78 +254,6 @@ public sealed class SoftwareUpdateDialog : Window
         };
         _errorCard.Child = _errorLabel;
 
-        // Mirror speed test strip: headline + latency badge, then one chip per mirror.
-        _mirrorCard = new Border
-        {
-            Background = (SolidColorBrush)System.Windows.Application.Current.FindResource("SubtleSurfaceBg"),
-            BorderBrush = (SolidColorBrush)System.Windows.Application.Current.FindResource("CardBorder"),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(10, 8, 10, 10),
-            Margin = new Thickness(0, 0, 0, 8),
-            Visibility = Visibility.Collapsed,
-            RenderTransform = new TranslateTransform()
-        };
-        var mirrorStack = new StackPanel();
-        var mirrorTop = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 0, 8) };
-        _mirrorDot = new Ellipse
-        {
-            Width = 7,
-            Height = 7,
-            Fill = MirrorNeutral,
-            Margin = new Thickness(1, 0, 8, 0),
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        DockPanel.SetDock(_mirrorDot, Dock.Left);
-        var badgeRow = new StackPanel
-        {
-            Orientation = System.Windows.Controls.Orientation.Horizontal,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        _mirrorSpeedText = new TextBlock
-        {
-            FontSize = 10.5,
-            FontFamily = new System.Windows.Media.FontFamily("Consolas"),
-            Foreground = (SolidColorBrush)System.Windows.Application.Current.FindResource("TextSecondary"),
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 6, 0)
-        };
-        _mirrorBadgeText = new TextBlock
-        {
-            FontSize = 10.5,
-            FontWeight = FontWeights.SemiBold,
-            FontFamily = new System.Windows.Media.FontFamily("Consolas"),
-            Foreground = MirrorGreen
-        };
-        _mirrorBadge = new Border
-        {
-            Background = MirrorGreenSoft,
-            CornerRadius = new CornerRadius(9),
-            Padding = new Thickness(7, 1, 7, 1),
-            Child = _mirrorBadgeText,
-            RenderTransformOrigin = new System.Windows.Point(0.5, 0.5),
-            RenderTransform = new ScaleTransform(1, 1)
-        };
-        badgeRow.Children.Add(_mirrorSpeedText);
-        badgeRow.Children.Add(_mirrorBadge);
-        DockPanel.SetDock(badgeRow, Dock.Right);
-        _mirrorHeadline = new TextBlock
-        {
-            FontSize = 12,
-            FontWeight = FontWeights.Medium,
-            Foreground = (SolidColorBrush)System.Windows.Application.Current.FindResource("TextPrimary"),
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        mirrorTop.Children.Add(_mirrorDot);
-        mirrorTop.Children.Add(badgeRow);
-        mirrorTop.Children.Add(_mirrorHeadline);
-        _mirrorChips = new UniformGrid { Rows = 1 };
-        mirrorStack.Children.Add(mirrorTop);
-        mirrorStack.Children.Add(_mirrorChips);
-        _mirrorCard.Child = mirrorStack;
-
-        statusHost.Children.Add(_mirrorCard);
         statusHost.Children.Add(_progressCard);
         statusHost.Children.Add(_errorCard);
         Grid.SetRow(statusHost, 2);
@@ -462,7 +373,6 @@ public sealed class SoftwareUpdateDialog : Window
             _cancelDlBtn.Content = L10n.T("upd.dlg.cancel_dl");
             _skipBtn.Content = L10n.T("upd.dlg.skip");
             _browserBtn.Content = L10n.T("upd.dlg.browser");
-            _renderedMirrorState = null;
             SyncUi();
         });
     }
@@ -506,7 +416,6 @@ public sealed class SoftwareUpdateDialog : Window
         _progressCard.Visibility = _updater.IsInstalling ? Visibility.Visible : Visibility.Collapsed;
         _progressLabel.Text = _updater.InstallStatusText;
         _progressBar.Value = _updater.DownloadProgressPct;
-        SyncMirrorStrip();
 
         bool hasErr = !string.IsNullOrEmpty(_updater.InstallErrorText);
         _errorCard.Visibility = hasErr ? Visibility.Visible : Visibility.Collapsed;
@@ -525,237 +434,6 @@ public sealed class SoftwareUpdateDialog : Window
         _primaryActionBtn.Content = hasUpdate
             ? (_updater.IsInstalling ? L10n.T("upd.dlg.installing") : L10n.T("upd.dlg.one_click"))
             : (_updater.IsChecking ? L10n.T("upd.btn.checking") : L10n.T("upd.dlg.recheck"));
-    }
-
-    private static SolidColorBrush Frozen(byte r, byte g, byte b, byte a = 255)
-    {
-        var brush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(a, r, g, b));
-        brush.Freeze();
-        return brush;
-    }
-
-    private static bool MotionEnabled => SystemParameters.ClientAreaAnimation;
-
-    private void SyncMirrorStrip()
-    {
-        var state = _updater.MirrorTest;
-        bool show = _updater.IsInstalling && state.Phase != MirrorTestPhase.Idle;
-        bool wasVisible = _mirrorCard.Visibility == Visibility.Visible;
-        _mirrorCard.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        if (!show)
-        {
-            _renderedMirrorState = null;
-            _mirrorDot.BeginAnimation(OpacityProperty, null);
-            return;
-        }
-        if (!wasVisible && MotionEnabled)
-        {
-            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-            _mirrorCard.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(220)) { EasingFunction = ease });
-            ((TranslateTransform)_mirrorCard.RenderTransform).BeginAnimation(
-                TranslateTransform.YProperty,
-                new DoubleAnimation(-6, 0, TimeSpan.FromMilliseconds(260)) { EasingFunction = ease });
-        }
-
-        // Progress ticks fire PropertyChanged ~12x/s; only rebuild when the race state itself changed.
-        if (ReferenceEquals(state, _renderedMirrorState)) return;
-        var previous = _renderedMirrorState;
-        _renderedMirrorState = state;
-
-        var active = state.Active;
-        string name = active?.Label ?? "";
-        _mirrorHeadline.Text = state.Phase switch
-        {
-            MirrorTestPhase.Selected => L10n.F("upd.mirror.selected", name),
-            MirrorTestPhase.Untested => L10n.F("upd.mirror.untested", name),
-            MirrorTestPhase.Fallback => L10n.F("upd.mirror.fallback", name),
-            _ => L10n.T("upd.mirror.testing")
-        };
-
-        _mirrorDot.Fill = state.Phase switch
-        {
-            MirrorTestPhase.Selected => MirrorGreen,
-            MirrorTestPhase.Untested or MirrorTestPhase.Fallback => MirrorAmber,
-            _ => MirrorNeutral
-        };
-        if (state.Phase == MirrorTestPhase.Testing && MotionEnabled)
-        {
-            if (previous?.Phase != MirrorTestPhase.Testing)
-            {
-                _mirrorDot.BeginAnimation(OpacityProperty, new DoubleAnimation(1, 0.3, TimeSpan.FromMilliseconds(650))
-                {
-                    AutoReverse = true,
-                    RepeatBehavior = RepeatBehavior.Forever,
-                    EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
-                });
-            }
-        }
-        else
-        {
-            _mirrorDot.BeginAnimation(OpacityProperty, null);
-        }
-
-        bool hasMeasure = active != null && active.Status == MirrorProbeStatus.Measured;
-        _mirrorBadge.Visibility = hasMeasure ? Visibility.Visible : Visibility.Collapsed;
-        _mirrorSpeedText.Visibility = _mirrorBadge.Visibility;
-        if (hasMeasure)
-        {
-            _mirrorBadgeText.Text = L10n.F("upd.mirror.ms", active!.Ms);
-            _mirrorSpeedText.Text = $"{active.Mbps:F1} MB/s";
-            if (previous?.Active?.Status != MirrorProbeStatus.Measured && MotionEnabled)
-            {
-                var pop = new DoubleAnimation(0.8, 1, TimeSpan.FromMilliseconds(320))
-                {
-                    EasingFunction = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.5 }
-                };
-                var scale = (ScaleTransform)_mirrorBadge.RenderTransform;
-                scale.BeginAnimation(ScaleTransform.ScaleXProperty, pop);
-                scale.BeginAnimation(ScaleTransform.ScaleYProperty, pop);
-            }
-        }
-
-        _mirrorChips.Children.Clear();
-        _mirrorChips.Columns = Math.Max(1, state.Probes.Count);
-        for (int i = 0; i < state.Probes.Count; i++)
-        {
-            var probe = state.Probes[i];
-            var prevProbe = previous?.Probes.FirstOrDefault(p => p.Id == probe.Id);
-            var chip = BuildMirrorChip(probe, probe.Id == state.ActiveId, state.Phase, isLast: i == state.Probes.Count - 1);
-            _mirrorChips.Children.Add(chip);
-            if (MotionEnabled && prevProbe != null && prevProbe.Status != probe.Status)
-            {
-                chip.BeginAnimation(OpacityProperty, new DoubleAnimation(0.35, chip.Opacity, TimeSpan.FromMilliseconds(240)));
-            }
-        }
-    }
-
-    private Border BuildMirrorChip(MirrorProbeState probe, bool isActive, MirrorTestPhase phase, bool isLast)
-    {
-        var textPrimary = (SolidColorBrush)System.Windows.Application.Current.FindResource("TextPrimary");
-        var textSecondary = (SolidColorBrush)System.Windows.Application.Current.FindResource("TextSecondary");
-        bool degraded = phase is MirrorTestPhase.Fallback or MirrorTestPhase.Untested;
-        bool isFastest = isActive && phase == MirrorTestPhase.Selected;
-
-        var dot = new Ellipse { Width = 7, Height = 7, Margin = new Thickness(0, 4, 7, 0), VerticalAlignment = VerticalAlignment.Top };
-        switch (probe.Status)
-        {
-            case MirrorProbeStatus.Measured:
-                dot.Fill = isActive ? (degraded ? MirrorAmber : MirrorGreen) : MirrorNeutral;
-                break;
-            case MirrorProbeStatus.Unreachable:
-                dot.Fill = MirrorRed;
-                break;
-            case MirrorProbeStatus.Outpaced:
-                dot.Fill = isActive && degraded ? MirrorAmber : System.Windows.Media.Brushes.Transparent;
-                dot.Stroke = isActive && degraded ? MirrorAmber : MirrorNeutral;
-                dot.StrokeThickness = 1.2;
-                break;
-            default:
-                dot.Fill = isActive && degraded ? MirrorAmber : MirrorNeutral;
-                if (MotionEnabled)
-                {
-                    dot.BeginAnimation(OpacityProperty, new DoubleAnimation(1, 0.3, TimeSpan.FromMilliseconds(650))
-                    {
-                        AutoReverse = true,
-                        RepeatBehavior = RepeatBehavior.Forever
-                    });
-                }
-                break;
-        }
-
-        var labelRow = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal };
-        labelRow.Children.Add(new TextBlock
-        {
-            Text = probe.Label,
-            FontSize = 11.5,
-            FontWeight = isActive ? FontWeights.SemiBold : FontWeights.Normal,
-            Foreground = textPrimary,
-            TextTrimming = TextTrimming.CharacterEllipsis
-        });
-        if (isFastest)
-        {
-            labelRow.Children.Add(new Border
-            {
-                Background = MirrorGreen,
-                CornerRadius = new CornerRadius(7),
-                Padding = new Thickness(5, 0, 5, 1),
-                Margin = new Thickness(6, 0, 0, 0),
-                VerticalAlignment = VerticalAlignment.Center,
-                Child = new TextBlock
-                {
-                    Text = L10n.T("upd.mirror.fastest"),
-                    FontSize = 9,
-                    FontWeight = FontWeights.Bold,
-                    Foreground = System.Windows.Media.Brushes.White
-                }
-            });
-        }
-
-        FrameworkElement value;
-        if (probe.Status == MirrorProbeStatus.Testing)
-        {
-            var bar = new System.Windows.Shapes.Rectangle
-            {
-                Width = 30,
-                Height = 7,
-                RadiusX = 3.5,
-                RadiusY = 3.5,
-                Fill = MirrorPlaceholder,
-                HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
-                Margin = new Thickness(0, 4, 0, 2)
-            };
-            if (MotionEnabled)
-            {
-                bar.BeginAnimation(OpacityProperty, new DoubleAnimation(1, 0.4, TimeSpan.FromMilliseconds(800))
-                {
-                    AutoReverse = true,
-                    RepeatBehavior = RepeatBehavior.Forever
-                });
-            }
-            value = bar;
-        }
-        else
-        {
-            bool measured = probe.Status == MirrorProbeStatus.Measured;
-            value = new TextBlock
-            {
-                Text = probe.Status switch
-                {
-                    MirrorProbeStatus.Measured => L10n.F("upd.mirror.ms", probe.Ms),
-                    MirrorProbeStatus.Outpaced => L10n.T("upd.mirror.outpaced"),
-                    _ => L10n.T("upd.mirror.unreachable")
-                },
-                FontSize = 10.5,
-                FontFamily = measured ? new System.Windows.Media.FontFamily("Consolas") : FontFamily,
-                FontWeight = isFastest ? FontWeights.SemiBold : FontWeights.Normal,
-                Foreground = isFastest ? MirrorGreen : textSecondary,
-                Margin = new Thickness(0, 1, 0, 0)
-            };
-        }
-
-        var col = new StackPanel();
-        col.Children.Add(labelRow);
-        col.Children.Add(value);
-
-        var row = new DockPanel();
-        DockPanel.SetDock(dot, Dock.Left);
-        row.Children.Add(dot);
-        row.Children.Add(col);
-
-        var cardBorder = (SolidColorBrush)System.Windows.Application.Current.FindResource("CardBorder");
-        return new Border
-        {
-            Background = isActive
-                ? (SolidColorBrush)System.Windows.Application.Current.FindResource("CardBg")
-                : System.Windows.Media.Brushes.Transparent,
-            BorderBrush = isActive ? (degraded ? MirrorAmber : MirrorGreen) : cardBorder,
-            BorderThickness = new Thickness(isActive ? 1.2 : 1),
-            CornerRadius = new CornerRadius(7),
-            Padding = new Thickness(9, 6, 9, 6),
-            Margin = new Thickness(0, 0, isLast ? 0 : 6, 0),
-            Opacity = probe.Status == MirrorProbeStatus.Unreachable ? 0.6 : 1,
-            Child = row
-        };
     }
 
     internal static FlowDocument BuildMarkdownDocument(string markdown)

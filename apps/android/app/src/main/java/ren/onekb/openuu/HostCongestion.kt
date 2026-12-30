@@ -32,10 +32,17 @@ internal class HostCongestion {
             // Auto's resolution is a moving network estimate. Neither endpoint
             // should impose that estimate on a lock requested by the other.
             val local = if (locked && host == StreamQualityPreset.AUTO) preset else host
-            val profile = local.resolveForLink(linkMode, rttMs)
+            val autoBudget = directBudget?.takeIf {
+                it.cc && linkMode == "wan_direct" && preset == StreamQualityPreset.AUTO
+            }
+            val profile = local.resolveForLink(linkMode, rttMs, webrtc = autoBudget != null)
             var edge = profile.maxLongEdge
             var fps = profile.maxFps
-            var kbps = profile.maxBitrateKbps
+            var kbps = minOf(profile.maxBitrateKbps, autoBudget?.maxBitrateKbps ?: 8_500)
+            if (autoBudget != null) {
+                edge = minOf(edge, autoBudget.maxLongEdge)
+                fps = minOf(fps, autoBudget.maxFps)
+            }
             var hevc = profile.preferHevc
             if (client != null) {
                 if (client.maxLongEdge > 0 && (!locked || viewer != StreamQualityPreset.AUTO)) {
@@ -100,10 +107,11 @@ internal class HostCongestion {
     fun setBudget(event: ControlEvent.RelayBudget, locked: Boolean = false): Boolean {
         val budget = event.takeIf { it.maxLongEdge > 0 || it.maxFps > 0 || it.maxBitrateKbps > 0 }
         // The first budget can arrive before the viewer's preference. Cache it
-        // until the lock is selected. Legacy direct modes still use local backoff.
+        // until a mode is selected. Clearing a CC budget also restores the local profile.
         if (state.linkMode == "wan_direct" && state.directBudget != budget) {
+            val wasCC = state.directBudget?.cc == true
             state = state.copy(directBudget = budget)
-            return locked
+            return locked || wasCC || budget?.cc == true
         }
         if (!state.isRelay) return false
         if (budget == state.budget) return false

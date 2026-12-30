@@ -253,21 +253,14 @@ struct HostsHomeView: View {
             }
         }
 
-        func findBookEntry(deviceID: String, code: String, ip: String) -> ManagedRemoteDevice? {
-            let normCode = code.filter(\.isNumber)
-            return deviceBook.devices.first { d in
-                (!deviceID.isEmpty && d.remoteDeviceID == deviceID)
-                    || (normCode.count == 9 && d.deviceCode.filter(\.isNumber) == normCode)
-                    || (!ip.isEmpty && DeviceCodeFormatter.sanitizeForUse(d.target) == ip)
-            }
-        }
-
         // 1. LAN Discovered Peers (always online)
         for peer in viewModel.discoveredPeers {
             let peerCode = peer.device_code ?? ""
             let peerIP = peer.preferredIP
             let trusted = findTrusted(deviceID: peer.device_id, code: peerCode)
-            let book = findBookEntry(deviceID: peer.device_id, code: peerCode, ip: peerIP)
+            let endpointID = (peer.endpoint_id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let target = DeviceBookStore.discoveredTarget(code: peerCode, endpointID: endpointID, ip: peerIP)
+            let book = deviceBook.savedDevice(endpointID: endpointID, target: target)
             if let trusted { consumedTrustedIDs.insert(trusted.device_id) }
             if let book { consumedBookIDs.insert(book.id) }
 
@@ -291,28 +284,12 @@ struct HostsHomeView: View {
                     trustedPeer: trusted,
                     lanPeer: peer,
                     connectAction: { pin in
-                        let cleanCode = peerCode.filter(\.isNumber)
-                        let epId = (peer.endpoint_id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                        let smartTarget: String
-                        if cleanCode.count == 9 {
-                            smartTarget = cleanCode
-                        } else if !epId.isEmpty {
-                            smartTarget = epId
-                        } else if let bookTarget = book?.target, !bookTarget.isEmpty {
-                            smartTarget = bookTarget
-                        } else if let trustedTarget = trusted?.preferredTarget, !trustedTarget.isEmpty {
-                            smartTarget = trustedTarget
-                        } else if !peer.device_id.isEmpty {
-                            smartTarget = peer.device_id
+                        // 已保存的按原条目连，核心会核对公钥，密码不会交给冒名的设备。
+                        // connectSmart 先试局域网直连，不通再走 P2P / 中继（#33）。
+                        if let book {
+                            viewModel.connectSmart(target: book.target, key: book.remoteKey ?? "", port: book.port, pin: pin)
                         } else {
-                            smartTarget = peerIP
-                        }
-                        if !smartTarget.isEmpty {
-                            // Prefer connectSmart so LAN direct (<2ms) is tried first and seamlessly
-                            // falls back to Iroh P2P/Relay if LAN UDP is blocked or multi-NIC (#33).
-                            viewModel.connectSmart(target: smartTarget, port: peer.port, pin: pin)
-                        } else if !peerIP.isEmpty {
-                            viewModel.connectDirect(hostIP: peerIP, port: peer.port, pin: pin)
+                            viewModel.connectSmart(target: target, port: peer.port, pin: pin)
                         }
                     }
                 )
@@ -823,12 +800,12 @@ struct HostsHomeView: View {
                         }
                     } else if let lp = row.lanPeer {
                         Button {
-                            let target = (lp.device_code?.count == 9 ? lp.device_code! : lp.preferredIP)
-                            deviceBook.addOrUpdateDevice(
-                                alias: lp.device_name,
-                                target: target,
-                                port: lp.port,
-                                savedPassword: ""
+                            let endpointID = (lp.endpoint_id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                            deviceBook.saveDiscovered(
+                                name: lp.device_name,
+                                endpointID: endpointID,
+                                target: DeviceBookStore.discoveredTarget(code: lp.device_code ?? "", endpointID: endpointID, ip: lp.preferredIP),
+                                port: lp.port
                             )
                         } label: {
                             Label(L10n.t("menu.save_to_list"), systemImage: "plus.circle")

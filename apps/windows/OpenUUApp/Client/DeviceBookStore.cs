@@ -517,14 +517,40 @@ public sealed class DeviceBookStore : ObservableBase
         return created;
     }
 
+    /// <summary>
+    /// 局域网里发现的设备对应哪一条。设备 ID、IP 都能被冒用或换人，只认公钥，或者目标完全相同的那条；
+    /// 对不上就新建一条，不带任何已存的密码。
+    /// </summary>
+    public ManagedRemoteDevice DeviceForDiscovered(string name, string? endpointId, string target, ushort port)
+    {
+        string cleanTarget = DeviceCodeFormatter.SanitizeForUse(target);
+        string key = (endpointId ?? "").Trim();
+        var saved = Devices.FirstOrDefault(d => key.Length > 0 && d.RemoteKey == key)
+            ?? Devices.FirstOrDefault(d => DeviceCodeFormatter.SanitizeForUse(d.Target) == cleanTarget);
+        if (saved != null) return saved;
+
+        var created = new ManagedRemoteDevice
+        {
+            Alias = string.IsNullOrWhiteSpace(name) ? cleanTarget : name.Trim(),
+            Target = cleanTarget,
+            Port = port,
+            DeviceCode = DeviceCodeFormatter.ExtractNineDigitCode(cleanTarget),
+            LastConnectedMs = (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+        };
+        var list = Devices.ToList();
+        list.Add(created);
+        ReplaceSorted(list);
+        Persist();
+        return created;
+    }
+
     public ManagedRemoteDevice RecordConnectedHost(
         string? existingId,
         string remoteName,
         string remoteDeviceId,
         string remoteKey,
         string target,
-        ushort port,
-        string passwordUsed
+        ushort port
     )
     {
         ulong nowMs = (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -532,9 +558,10 @@ public sealed class DeviceBookStore : ObservableBase
         string normCode = DeviceCodeFormatter.ExtractNineDigitCode(cleanTarget);
         var list = Devices.ToList();
 
+        // 只有设备码相同的，公钥也得对上，不然别的机器会接手这条和里面的密码。
         var match = list.FirstOrDefault(d => d.Id == existingId)
             ?? list.FirstOrDefault(d => !string.IsNullOrEmpty(remoteKey) && d.RemoteKey == remoteKey && d.RemoteDeviceId == remoteDeviceId)
-            ?? list.FirstOrDefault(d => !string.IsNullOrEmpty(normCode) && d.DeviceCode == normCode)
+            ?? list.FirstOrDefault(d => !string.IsNullOrEmpty(normCode) && d.DeviceCode == normCode && !string.IsNullOrEmpty(remoteKey) && d.RemoteKey == remoteKey)
             ?? list.FirstOrDefault(d => DeviceCodeFormatter.SanitizeForUse(d.Target) == cleanTarget);
 
         if (match != null)
@@ -551,8 +578,6 @@ public sealed class DeviceBookStore : ObservableBase
                 match.RemoteDeviceId = remoteDeviceId;
             if (!string.IsNullOrEmpty(normCode))
                 match.DeviceCode = normCode;
-            if (!string.IsNullOrEmpty(passwordUsed))
-                match.SavedPassword = passwordUsed;
             if (IsPlaceholderAlias(match) && !string.IsNullOrWhiteSpace(remoteName))
             {
                 match.Alias = remoteName;
@@ -570,7 +595,6 @@ public sealed class DeviceBookStore : ObservableBase
             Alias = string.IsNullOrWhiteSpace(remoteName) ? cleanTarget : remoteName,
             Target = cleanTarget,
             Port = port,
-            SavedPassword = passwordUsed,
             GroupTag = "常用",
             IsFavorite = false,
             RemoteDeviceId = remoteDeviceId,

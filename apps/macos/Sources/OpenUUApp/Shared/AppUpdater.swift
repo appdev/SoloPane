@@ -119,50 +119,6 @@ enum UpdateCheckPolicy: String, CaseIterable, Identifiable {
     }
 }
 
-struct DownloadMirror: Equatable, Decodable, Sendable {
-    let id: String
-    let label: String
-    let url: String
-}
-
-enum MirrorProbeStatus: Equatable {
-    case testing
-    case measured(ms: Int, mbps: Double)
-    /// Still running when a faster mirror answered, so the race was stopped.
-    case outpaced
-    case unreachable
-}
-
-struct MirrorProbeState: Equatable, Identifiable {
-    let id: String
-    let label: String
-    var status: MirrorProbeStatus
-}
-
-/// Live state of the pre-download mirror race, rendered by `MirrorSpeedTestStrip`.
-struct MirrorSpeedTestState: Equatable {
-    enum Phase: Equatable {
-        case idle
-        case testing
-        case selected
-        /// Every probe failed; downloads go through mirrors in default order.
-        case untested
-        /// The selected mirror failed mid-download and a backup took over.
-        case fallback
-    }
-
-    var phase: Phase = .idle
-    var probes: [MirrorProbeState] = []
-    var activeID: String?
-
-    var active: MirrorProbeState? { probes.first { $0.id == activeID } }
-
-    mutating func update(_ id: String, _ status: MirrorProbeStatus) {
-        guard let idx = probes.firstIndex(where: { $0.id == id }) else { return }
-        probes[idx].status = status
-    }
-}
-
 struct ReleaseUpdateInfo: Equatable {
     let hasUpdate: Bool
     let isPrerelease: Bool
@@ -175,7 +131,6 @@ struct ReleaseUpdateInfo: Equatable {
     let htmlURL: String
     let assetName: String
     let downloadURL: String
-    let downloadMirrors: [DownloadMirror]
     let assetSizeBytes: Int64
     let assetSha256: String
 
@@ -220,15 +175,14 @@ private struct GithubAssetDTO: Decodable {
     let name: String?
     let size: Int64?
     let browser_download_url: String?
-    let download_urls: [DownloadMirror]?
     let digest: String?
 }
 
 @MainActor
 final class AppUpdater: NSObject, ObservableObject {
-    static let githubLatestAPI = "https://api.github.com/repos/onekb/OpenUU/releases/latest"
-    static let githubReleasesListAPI = "https://api.github.com/repos/onekb/OpenUU/releases?per_page=15"
-    static let githubReleasesPage = "https://github.com/onekb/OpenUU/releases/latest"
+    static let githubLatestAPI = "https://api.github.com/repos/appdev/SoloPane/releases/latest"
+    static let githubReleasesListAPI = "https://api.github.com/repos/appdev/SoloPane/releases?per_page=15"
+    static let githubReleasesPage = "https://github.com/appdev/SoloPane/releases/latest"
 
     private enum PrefKey {
         static let checkPolicy = "openuu.updater.policy"
@@ -263,11 +217,9 @@ final class AppUpdater: NSObject, ObservableObject {
     @Published var statusSummary: String = L10n.t("upd.status.not_checked")
     @Published var showingUpdateSheet: Bool = false
     @Published var installPhase: UpdateInstallPhase = .idle
-    @Published var mirrorTest = MirrorSpeedTestState()
 
     private var lastCheckErrorMessage: String?
 
-    var coordURLProvider: (() -> String)?
     var onLog: ((String) -> Void)?
     var onPrepareForRelaunch: (() -> Void)?
     var shouldSuppressAutomaticPopup: (() -> Bool)?
@@ -382,107 +334,83 @@ final class AppUpdater: NSObject, ObservableObject {
         defer { isChecking = false }
 
         let activeChannel = channel
-        let coordBase = (coordURLProvider?() ?? "https://openuu.1kb.ren")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-
-        var candidateEndpoints: [(url: String, isList: Bool)] = []
-        if !coordBase.isEmpty {
-            let suffix = activeChannel == .beta ? "?channel=beta" : ""
-            candidateEndpoints.append(("\(coordBase)/v1/latest-release\(suffix)", false))
-        }
-        if activeChannel == .beta {
-            candidateEndpoints.append((Self.githubReleasesListAPI, true))
-        } else {
-            candidateEndpoints.append((Self.githubLatestAPI, false))
-        }
-
-        var lastError = L10n.t("upd.err.unreachable")
-        for endpoint in candidateEndpoints {
-            guard let url = URL(string: endpoint.url) else { continue }
-            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6.5)
-            req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-            req.setValue("OpenUU-macOS/\(AppVersion.current)", forHTTPHeaderField: "User-Agent")
-
-            do {
-                let (data, resp) = try await URLSession.shared.data(for: req)
-                guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                    lastError = L10n.t("upd.err.bad_status")
-                    continue
-                }
-                let dto: GithubReleaseDTO?
-                if endpoint.isList {
-                    let list = try JSONDecoder().decode([GithubReleaseDTO].self, from: data)
-                    dto = Self.selectBestRelease(from: list, channel: activeChannel)
-                } else {
-                    let single = try JSONDecoder().decode(GithubReleaseDTO.self, from: data)
-                    dto = (single.draft == true) ? nil : single
-                }
-                guard let dto,
-                      let rawTag = dto.tag_name?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      !rawTag.isEmpty else {
-                    continue
-                }
-
-                let curVer = AppVersion.fullSemVer
-                let latestClean = rawTag.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
-                let newer = AppVersion.isNewer(current: curVer, latest: rawTag)
-                let isPre = (dto.prerelease == true) || rawTag.contains("-")
-                let asset = Self.pickMacOSAsset(dto.assets ?? [])
-                let sha = (asset?.digest ?? "")
-                    .replacingOccurrences(of: "sha256:", with: "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                    .lowercased()
-
-                let primaryDL = asset?.browser_download_url ?? ""
-                var mirrors = (asset?.download_urls ?? []).filter { !$0.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-                if mirrors.isEmpty && !primaryDL.isEmpty {
-                    mirrors = [DownloadMirror(id: "default", label: "Default", url: primaryDL)]
-                }
-
-                let info = ReleaseUpdateInfo(
-                    hasUpdate: newer && !primaryDL.isEmpty,
-                    isPrerelease: isPre,
-                    currentVersion: curVer,
-                    latestVersion: latestClean,
-                    tagName: rawTag.hasPrefix("v") ? rawTag : "v\(rawTag)",
-                    title: (dto.name?.isEmpty == false ? dto.name! : "SoloPane \(rawTag)"),
-                    releaseNotes: (dto.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
-                    publishedAt: dto.published_at ?? "",
-                    htmlURL: (dto.html_url?.isEmpty == false ? dto.html_url! : Self.githubReleasesPage),
-                    assetName: asset?.name ?? "",
-                    downloadURL: primaryDL,
-                    downloadMirrors: mirrors,
-                    assetSizeBytes: asset?.size ?? 0,
-                    assetSha256: sha
-                )
-
-                UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: PrefKey.lastCheckEpoch)
-                self.releaseInfo = info
-
-                if info.hasUpdate {
-                    statusSummary = L10n.f("upd.status.available", info.tagName, AppVersion.display)
-                    onLog?(L10n.f("log.upd_found", info.tagName))
-                    let skipped = UserDefaults.standard.string(forKey: PrefKey.skippedVersion) ?? ""
-                    if !suppressPopup && (manual || skipped != info.latestVersion) {
-                        showingUpdateSheet = true
-                    }
-                } else {
-                    statusSummary = L10n.f("upd.status.up_to_date", AppVersion.display)
-                    if manual && !suppressPopup {
-                        showingUpdateSheet = true
-                    }
-                }
-                return
-            } catch {
-                lastError = error.localizedDescription
-            }
-        }
-
-        if manual {
+        func fail(_ lastError: String) {
+            guard manual else { return }
             lastCheckErrorMessage = lastError
             statusSummary = L10n.f("upd.status.failed", L10n.translateCoreMessage(lastError))
             onLog?(L10n.f("log.upd_failed", lastError))
+        }
+
+        let endpoint = activeChannel == .beta ? Self.githubReleasesListAPI : Self.githubLatestAPI
+        guard let url = URL(string: endpoint) else { return fail(L10n.t("upd.err.unreachable")) }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6.5)
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("OpenUU-macOS/\(AppVersion.current)", forHTTPHeaderField: "User-Agent")
+
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                return fail(L10n.t("upd.err.bad_status"))
+            }
+            let dto: GithubReleaseDTO?
+            if activeChannel == .beta {
+                let list = try JSONDecoder().decode([GithubReleaseDTO].self, from: data)
+                dto = Self.selectBestRelease(from: list, channel: activeChannel)
+            } else {
+                let single = try JSONDecoder().decode(GithubReleaseDTO.self, from: data)
+                dto = (single.draft == true) ? nil : single
+            }
+            guard let dto,
+                  let rawTag = dto.tag_name?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rawTag.isEmpty else {
+                return fail(L10n.t("upd.err.unreachable"))
+            }
+
+            let curVer = AppVersion.fullSemVer
+            let latestClean = rawTag.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
+            let newer = AppVersion.isNewer(current: curVer, latest: rawTag)
+            let isPre = (dto.prerelease == true) || rawTag.contains("-")
+            let asset = Self.pickMacOSAsset(dto.assets ?? [])
+            let sha = (asset?.digest ?? "")
+                .replacingOccurrences(of: "sha256:", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+
+            let primaryDL = asset?.browser_download_url ?? ""
+            let info = ReleaseUpdateInfo(
+                hasUpdate: newer && !primaryDL.isEmpty,
+                isPrerelease: isPre,
+                currentVersion: curVer,
+                latestVersion: latestClean,
+                tagName: rawTag.hasPrefix("v") ? rawTag : "v\(rawTag)",
+                title: (dto.name?.isEmpty == false ? dto.name! : "SoloPane \(rawTag)"),
+                releaseNotes: (dto.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+                publishedAt: dto.published_at ?? "",
+                htmlURL: (dto.html_url?.isEmpty == false ? dto.html_url! : Self.githubReleasesPage),
+                assetName: asset?.name ?? "",
+                downloadURL: primaryDL,
+                assetSizeBytes: asset?.size ?? 0,
+                assetSha256: sha
+            )
+
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: PrefKey.lastCheckEpoch)
+            self.releaseInfo = info
+
+            if info.hasUpdate {
+                statusSummary = L10n.f("upd.status.available", info.tagName, AppVersion.display)
+                onLog?(L10n.f("log.upd_found", info.tagName))
+                let skipped = UserDefaults.standard.string(forKey: PrefKey.skippedVersion) ?? ""
+                if !suppressPopup && (manual || skipped != info.latestVersion) {
+                    showingUpdateSheet = true
+                }
+            } else {
+                statusSummary = L10n.f("upd.status.up_to_date", AppVersion.display)
+                if manual && !suppressPopup {
+                    showingUpdateSheet = true
+                }
+            }
+        } catch {
+            fail(error.localizedDescription)
         }
     }
 
@@ -533,88 +461,11 @@ final class AppUpdater: NSObject, ObservableObject {
         activeDownloadTask?.cancel()
         activeDownloadTask = nil
         installPhase = .idle
-        mirrorTest = MirrorSpeedTestState()
-    }
-
-    private static func probeMirror(_ mirror: DownloadMirror, userAgent: String) async -> (DownloadMirror, Double, Int)? {
-        guard let url = URL(string: mirror.url) else { return nil }
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 5
-        cfg.timeoutIntervalForResource = 5
-        let session = URLSession(configuration: cfg)
-        defer { session.invalidateAndCancel() }
-
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        req.cachePolicy = .reloadIgnoringLocalCacheData
-        req.setValue("bytes=0-262143", forHTTPHeaderField: "Range")
-        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-
-        let start = Date()
-        do {
-            let (data, resp) = try await session.data(for: req)
-            guard let http = resp as? HTTPURLResponse,
-                  (200...299).contains(http.statusCode),
-                  !data.isEmpty else {
-                return nil
-            }
-            let elapsed = max(0.001, Date().timeIntervalSince(start))
-            let mbps = (Double(data.count) / 1_048_576.0) / elapsed
-            let ms = Int(elapsed * 1000.0)
-            return (mirror, mbps, ms)
-        } catch {
-            return nil
-        }
-    }
-
-    private func rankDownloadMirrors(_ mirrors: [DownloadMirror]) async -> [DownloadMirror] {
-        guard mirrors.count > 1 else {
-            mirrorTest = MirrorSpeedTestState()
-            return mirrors
-        }
-        mirrorTest = MirrorSpeedTestState(
-            phase: .testing,
-            probes: mirrors.map { MirrorProbeState(id: $0.id, label: $0.label, status: .testing) }
-        )
-        let ua = "OpenUU-macOS/\(AppVersion.current)"
-        let winner: (DownloadMirror, Double, Int)? = await withTaskGroup(
-            of: (DownloadMirror, (DownloadMirror, Double, Int)?).self
-        ) { group in
-            for m in mirrors {
-                group.addTask {
-                    (m, await Self.probeMirror(m, userAgent: ua))
-                }
-            }
-            for await (mirror, result) in group {
-                if let hit = result {
-                    group.cancelAll()
-                    return hit
-                }
-                mirrorTest.update(mirror.id, .unreachable)
-            }
-            return nil
-        }
-        guard let (best, mbps, ms) = winner else {
-            mirrorTest.phase = .untested
-            mirrorTest.activeID = mirrors.first?.id
-            return mirrors
-        }
-        for probe in mirrorTest.probes where probe.status == .testing {
-            mirrorTest.update(probe.id, .outpaced)
-        }
-        mirrorTest.update(best.id, .measured(ms: ms, mbps: mbps))
-        mirrorTest.activeID = best.id
-        mirrorTest.phase = .selected
-        onLog?("[Updater] Mirror speed test: selected \(best.label) (\(String(format: "%.1f", mbps)) MB/s, \(ms)ms)")
-        return [best] + mirrors.filter { $0.url != best.url }
     }
 
     func performOneClickUpdate() {
         guard let info = releaseInfo, !installPhase.isBusy else { return }
-        let baseMirrors: [DownloadMirror] = info.downloadMirrors.isEmpty
-            ? (info.downloadURL.isEmpty ? [] : [DownloadMirror(id: "default", label: "Default", url: info.downloadURL)])
-            : info.downloadMirrors
-        guard !baseMirrors.isEmpty else {
+        guard !info.downloadURL.isEmpty, let dlURL = URL(string: info.downloadURL) else {
             openReleaseInBrowser()
             return
         }
@@ -624,38 +475,12 @@ final class AppUpdater: NSObject, ObservableObject {
 
         Task { @MainActor in
             do {
-                let orderedMirrors = await rankDownloadMirrors(baseMirrors)
-                var dmgURL: URL?
-                var lastErr: Error?
-                for (idx, mirror) in orderedMirrors.enumerated() {
-                    guard let dlURL = URL(string: mirror.url) else { continue }
-                    do {
-                        if idx > 0 {
-                            installPhase = .downloading(downloadedBytes: 0, totalBytes: info.assetSizeBytes)
-                            onLog?("[Updater] Falling back to mirror: \(mirror.label)")
-                            if let failedID = mirrorTest.activeID {
-                                mirrorTest.update(failedID, .unreachable)
-                            }
-                            mirrorTest.activeID = mirror.id
-                            mirrorTest.phase = .fallback
-                        }
-                        dmgURL = try await downloadDMGWithProgress(from: dlURL, expectedSha256: info.assetSha256)
-                        break
-                    } catch is CancellationError {
-                        throw CancellationError()
-                    } catch let err as NSError where err.domain == NSURLErrorDomain && err.code == NSURLErrorCancelled {
-                        throw CancellationError()
-                    } catch {
-                        lastErr = error
-                        onLog?("[Updater] Mirror \(mirror.label) failed: \(error.localizedDescription)")
-                    }
-                }
-                guard let finalDmgURL = dmgURL else {
-                    throw lastErr ?? NSError(domain: "OpenUUUpdater", code: -1, userInfo: [NSLocalizedDescriptionKey: "All mirrors failed"])
-                }
+                let finalDmgURL = try await downloadDMGWithProgress(from: dlURL, expectedSha256: info.assetSha256)
                 installPhase = .installing(L10n.t("upd.phase.verifying_dmg"))
                 try await applyDMGAndRelaunch(dmgURL: finalDmgURL, tagName: info.tagName)
             } catch is CancellationError {
+                installPhase = .idle
+            } catch let err as NSError where err.domain == NSURLErrorDomain && err.code == NSURLErrorCancelled {
                 installPhase = .idle
             } catch {
                 let msg = error.localizedDescription
@@ -1014,11 +839,6 @@ struct SoftwareUpdateSheet: View {
                 )
             }
 
-            if updater.mirrorTest.phase != .idle, case .downloading = updater.installPhase {
-                MirrorSpeedTestStrip(state: updater.mirrorTest)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-            }
-
             switch updater.installPhase {
             case .idle:
                 EmptyView()
@@ -1123,215 +943,6 @@ struct SoftwareUpdateSheet: View {
         }
         .padding(22)
         .frame(width: 580)
-        .animation(.easeOut(duration: 0.25), value: updater.mirrorTest.phase)
-    }
-}
-
-/// Compact pre-download mirror race: status headline + one chip per mirror.
-struct MirrorSpeedTestStrip: View {
-    let state: MirrorSpeedTestState
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                MirrorPulseDot(phase: state.phase)
-                Text(headline)
-                    .font(.system(size: 12, weight: .medium))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .contentTransition(.opacity)
-                Spacer(minLength: 6)
-                if let active = state.active, case let .measured(ms, mbps) = active.status {
-                    HStack(spacing: 6) {
-                        Text(String(format: "%.1f MB/s", mbps))
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                        Text(L10n.f("upd.mirror.ms", ms))
-                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(.green)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Color.green.opacity(0.14), in: Capsule())
-                            .contentTransition(.numericText(value: Double(ms)))
-                    }
-                    .transition(.scale(scale: 0.85).combined(with: .opacity))
-                }
-            }
-
-            HStack(spacing: 6) {
-                ForEach(state.probes) { probe in
-                    MirrorChip(probe: probe, isActive: probe.id == state.activeID, phase: state.phase)
-                }
-            }
-        }
-        .padding(10)
-        .background(Color.primary.opacity(0.035))
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 1)
-        )
-        .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.86), value: state)
-    }
-
-    private var headline: String {
-        let name = state.active?.label ?? ""
-        switch state.phase {
-        case .idle, .testing: return L10n.t("upd.mirror.testing")
-        case .selected: return L10n.f("upd.mirror.selected", name)
-        case .untested: return L10n.f("upd.mirror.untested", name)
-        case .fallback: return L10n.f("upd.mirror.fallback", name)
-        }
-    }
-}
-
-private struct MirrorPulseDot: View {
-    let phase: MirrorSpeedTestState.Phase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var ripple = false
-
-    private var color: Color {
-        switch phase {
-        case .idle, .testing: return .secondary
-        case .selected: return .green
-        case .untested, .fallback: return .orange
-        }
-    }
-
-    var body: some View {
-        ZStack {
-            if phase == .testing && !reduceMotion {
-                Circle()
-                    .stroke(color.opacity(0.7), lineWidth: 1.2)
-                    .scaleEffect(ripple ? 2.6 : 1)
-                    .opacity(ripple ? 0 : 0.9)
-                    .onAppear {
-                        ripple = false
-                        withAnimation(.easeOut(duration: 1.3).repeatForever(autoreverses: false)) {
-                            ripple = true
-                        }
-                    }
-            }
-            Circle().fill(color)
-        }
-        .frame(width: 7, height: 7)
-        .padding(.horizontal, 2)
-    }
-}
-
-private struct MirrorChip: View {
-    let probe: MirrorProbeState
-    let isActive: Bool
-    let phase: MirrorSpeedTestState.Phase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var shimmer = false
-
-    private var isFastest: Bool {
-        phase == .selected && isActive
-    }
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 6) {
-            Image(systemName: icon)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(iconColor)
-                .frame(width: 12, height: 14)
-                .contentTransition(.symbolEffect(.replace))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(probe.label)
-                    .font(.system(size: 11.5, weight: isActive ? .semibold : .regular))
-                    .lineLimit(1)
-                valueView
-                    .frame(height: 13, alignment: .leading)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(isActive ? Color(nsColor: .controlBackgroundColor) : Color.clear)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(isActive ? activeStroke : Color.primary.opacity(0.08), lineWidth: isActive ? 1.2 : 1)
-        )
-        .overlay(alignment: .topTrailing) {
-            if isFastest {
-                Text(L10n.t("upd.mirror.fastest"))
-                    .font(.system(size: 8.5, weight: .bold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(Color.green, in: Capsule())
-                    .offset(x: -6, y: -7)
-                    .transition(.scale(scale: 0.5, anchor: .bottom).combined(with: .opacity))
-            }
-        }
-        .opacity(probe.status == .unreachable ? 0.55 : 1)
-    }
-
-    @ViewBuilder
-    private var valueView: some View {
-        switch probe.status {
-        case .testing:
-            Capsule()
-                .fill(Color.primary.opacity(0.10))
-                .frame(width: 30, height: 7)
-                .overlay(
-                    Capsule()
-                        .fill(Color.primary.opacity(0.14))
-                        .opacity(shimmer ? 1 : 0)
-                )
-                .onAppear {
-                    guard !reduceMotion else { return }
-                    withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) {
-                        shimmer = true
-                    }
-                }
-        case .measured(let ms, _):
-            Text(L10n.f("upd.mirror.ms", ms))
-                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                .foregroundStyle(isFastest ? Color.green : Color.secondary)
-                .contentTransition(.numericText(value: Double(ms)))
-        case .outpaced:
-            Text(L10n.t("upd.mirror.outpaced"))
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
-        case .unreachable:
-            Text(L10n.t("upd.mirror.unreachable"))
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private var icon: String {
-        if isActive && (phase == .fallback || phase == .untested) && probe.status != .unreachable {
-            return "arrow.down.circle.fill"
-        }
-        switch probe.status {
-        case .testing: return "circle.dotted"
-        case .measured: return isActive ? "checkmark.circle.fill" : "circle.fill"
-        case .outpaced: return "circle"
-        case .unreachable: return "xmark.circle"
-        }
-    }
-
-    private var iconColor: Color {
-        if isActive && (phase == .fallback || phase == .untested) && probe.status != .unreachable {
-            return .orange
-        }
-        switch probe.status {
-        case .measured: return isActive ? .green : .secondary
-        case .unreachable: return .red.opacity(0.8)
-        default: return .secondary
-        }
-    }
-
-    private var activeStroke: Color {
-        phase == .selected ? Color.green.opacity(0.55) : Color.orange.opacity(0.55)
     }
 }
 

@@ -342,6 +342,7 @@ struct ControlEventMessage: Codable, Sendable {
     let max_long_edge: UInt32?
     let max_fps: UInt32?
     let max_bitrate_kbps: UInt32?
+    let total_bitrate_kbps: UInt32?
     let cc: Bool?
     let prefer_hevc: Bool?
     let hevc_unsupported: Bool?
@@ -666,7 +667,7 @@ final class OpenUUBridge: @unchecked Sendable {
             qualityMode,
             locked && maxLongEdge == 0 ? 3840 : maxLongEdge,
             locked && maxFPS == 0 ? 60 : maxFPS,
-            locked && maxBitrateKbps == 0 ? 8500 : maxBitrateKbps,
+            locked && maxBitrateKbps == 0 ? 30_000 : maxBitrateKbps,
             preferHEVC && !hevcUnsupported,
             hevcUnsupported
         )

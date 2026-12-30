@@ -137,6 +137,79 @@ final class DeviceMergeTests: XCTestCase {
         XCTAssertEqual(book.devices.count, 2)
     }
 
+    func testDiscoveredDeviceGetsSavedPasswordOnlyWithTheSameKeyOrTarget() {
+        let book = makeBook()
+        let saved = connect(
+            book,
+            book.addOrUpdateDevice(alias: "书房", target: "192.168.1.8", savedPassword: "secret", groupTag: "家里", isFavorite: true, notes: "备注"),
+            id: "X", key: "K"
+        )
+
+        // 设备码换了入口，但公钥对得上：原样使用，什么都不改。
+        XCTAssertEqual(book.deviceForDiscovered(name: "Mac mini", endpointID: "K", target: code, port: 40000), saved)
+        // 没有公钥时，目标完全相同才算同一条。
+        XCTAssertEqual(book.deviceForDiscovered(name: "Mac mini", endpointID: "", target: "192.168.1.8", port: 39481), saved)
+
+        let stranger = book.deviceForDiscovered(name: "Other", endpointID: "Z", target: code, port: 39481)
+        XCTAssertNotEqual(stranger.id, saved.id)
+        XCTAssertEqual(stranger.savedPassword, "")
+        XCTAssertEqual(book.devices.first { $0.id == saved.id }, saved)
+        // 再点一次还是同一条，不会越点越多。
+        XCTAssertEqual(book.deviceForDiscovered(name: "Other", endpointID: "Z", target: code, port: 39481).id, stranger.id)
+        XCTAssertEqual(book.devices.count, 2)
+    }
+
+    func testDiscoveredDeviceClaimingAKnownCodeGetsNoPassword() {
+        let book = makeBook()
+        let saved = connect(book, book.addOrUpdateDevice(alias: "", target: code, savedPassword: "secret"), id: "X", key: "K")
+        connect(book, book.addOrUpdateDevice(id: saved.id, alias: "", target: "192.168.1.8", savedPassword: "secret"), id: "X", key: "K")
+
+        let stranger = book.deviceForDiscovered(name: "Other", endpointID: "Z", target: code, port: 39481)
+
+        XCTAssertEqual(book.devices.first { $0.id == saved.id }?.deviceCode, code)
+        XCTAssertNotEqual(stranger.id, saved.id)
+        XCTAssertEqual(stranger.savedPassword, "")
+        XCTAssertEqual(book.devices.first { $0.id == saved.id }?.remoteKey, "K")
+    }
+
+    func testAnotherHostUsingAKnownCodeDoesNotTakeOverTheEntry() {
+        let book = makeBook()
+        let saved = connect(book, book.addOrUpdateDevice(alias: "", target: code, savedPassword: "secret"), id: "X", key: "K")
+        connect(book, book.addOrUpdateDevice(id: saved.id, alias: "", target: "192.168.1.8", savedPassword: "secret"), id: "X", key: "K")
+
+        let other = book.recordConnectedHost(
+            existingID: nil, remoteName: "Other", remoteDeviceID: "Y", remoteKey: "Z", target: code, port: 39481
+        )
+        XCTAssertNotEqual(other.id, saved.id)
+        XCTAssertEqual(other.savedPassword, "")
+        XCTAssertEqual(book.devices.first { $0.id == saved.id }?.remoteKey, "K")
+    }
+
+    func testConnectingKeepsTheSavedPassword() {
+        let book = makeBook()
+        let saved = connect(book, book.addOrUpdateDevice(alias: "", target: code, savedPassword: "secret"), id: "X", key: "K")
+        XCTAssertEqual(saved.savedPassword, "secret")
+    }
+
+    func testQuickPasswordBelongsToItsTarget() {
+        var quick = QuickPassword()
+        quick.targetChanged(savedPassword: "saved-a")
+        quick.targetChanged(savedPassword: nil)
+        XCTAssertEqual(quick.value, "")
+
+        // 输入框把填好的密码原样写回来，不算用户输入。
+        quick.targetChanged(savedPassword: "saved-b")
+        quick.type("saved-b")
+        quick.targetChanged(savedPassword: nil)
+        XCTAssertEqual(quick.value, "")
+
+        quick.type("typed")
+        quick.targetChanged(savedPassword: "saved-a")
+        XCTAssertEqual(quick.value, "typed")
+        quick.reset()
+        XCTAssertEqual(quick.value, "")
+    }
+
     private func makeBook() -> DeviceBookStore {
         DeviceBookStore(directory: directory, defaults: defaults)
     }
@@ -145,7 +218,7 @@ final class DeviceMergeTests: XCTestCase {
     private func connect(_ book: DeviceBookStore, _ device: ManagedRemoteDevice, id: String, key: String) -> ManagedRemoteDevice {
         book.recordConnectedHost(
             existingID: device.id, remoteName: "Mac mini", remoteDeviceID: id, remoteKey: key,
-            target: device.target, port: device.port, passwordUsed: ""
+            target: device.target, port: device.port
         )
     }
 

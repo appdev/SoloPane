@@ -9,6 +9,17 @@
     <Compile Include="../OpenUUApp/Shared/TailscaleProtocol.cs" Link="TailscaleProtocol.cs" />
     <Compile Include="../OpenUUApp/Shared/TailscaleProvider.cs" Link="TailscaleProvider.cs" />
     <Compile Include="../OpenUUApp/Host/DesktopWindows.cs" Link="DesktopWindows.cs" />
+    <Compile Include="../OpenUUApp/Host/NativeDetailGate.cs" Link="NativeDetailGate.cs" />
+    <Compile Include="../OpenUUApp/Host/KeyframeRequestState.cs" Link="KeyframeRequestState.cs" />
+    <Compile Include="../OpenUUApp/Host/CaptureWindowDiagnostics.cs" Link="CaptureWindowDiagnostics.cs" />
+    <Compile Include="../OpenUUApp/Host/EncoderRecoveryState.cs" Link="EncoderRecoveryState.cs" />
+    <Compile Include="../OpenUUApp/Host/HostHealthCheck.cs" Link="HostHealthCheck.cs" />
+    <Compile Include="../OpenUUApp/Shared/OpenUUModels.cs" Link="OpenUUModels.cs" />
+    <Compile Include="../OpenUUApp/Client/DeviceBookStore.cs" Link="DeviceBookStore.cs" />
+    <Compile Include="../OpenUUApp/Client/KeyframeRequestThrottle.cs" Link="KeyframeRequestThrottle.cs" />
+    <Compile Include="../OpenUUApp/Client/OpenDesktops.cs" Link="OpenDesktops.cs" />
+    <Compile Include="../OpenUUApp/Client/QuickPassword.cs" Link="QuickPassword.cs" />
+    <Compile Include="../OpenUUApp/Client/RemoteListRules.cs" Link="RemoteListRules.cs" />
     <AssemblyMetadata Include="TailscalePluginHash" Value="9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" />
   </ItemGroup>
 </Project>

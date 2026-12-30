@@ -128,9 +128,9 @@ enum RelayStreamPolicyTests {
         engine.linkRTTMs = 20
         engine.relayBudget = RelayStreamBudget(maxLongEdge: 960, maxFPS: 15, maxBitrateKbps: 500)
         engine.networkTier = .wanDirect
-        precondition(settings() == (2560, 1440, 45, 5_281_250))
+        precondition(settings() == (2560, 1440, 60, 6_500_000))
         engine.clientQuality = original
-        precondition(settings() == (2560, 1440, 45, 6_888_960))
+        precondition(settings() == (2560, 1440, 60, 8_478_720))
         engine.clientQuality = .default
         engine.networkTier = .lan
         precondition(settings() == (3200, 1800, 60, 16_000_000))
@@ -365,7 +365,7 @@ enum RelayStreamPolicyTests {
         for ms: UInt32 in 0...220 {
             let p = DirectRTTProfile.resolve(ms)
             precondition(p.maxLongEdge == (ms >= 140 ? 1280 : ms >= 65 ? 1600 : 2560))
-            precondition(p.maxFPS == (ms >= 95 ? 30 : 45))
+            precondition(p.maxFPS == (ms >= 95 ? 30 : ms >= 65 ? 45 : 60))
             precondition((p == .reducedBitrate) == (ms >= 160))
         }
         for p in DirectRTTProfile.allCases where p != .fast {
@@ -418,7 +418,8 @@ enum RelayStreamPolicyTests {
         engine.clientQuality = ClientStreamQualityConfig(mode: .high)
         engine.relayBudget = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 8500)
         // A loose transport cap is not a request to raise the direct bitrate.
-        precondition(limits() == (2560, 1440, 45, 6_888_960))
+        // The engine's own target is still 60 fps here, so bitrate follows that cadence.
+        precondition(limits() == (2560, 1440, 45, 8_478_720))
         for (width, kbps) in [(960, 500), (1280, 750), (1280, 1100), (1600, 2050), (1920, 2700)] {
             engine.relayBudget = RelayStreamBudget(maxLongEdge: width, maxFPS: 30, maxBitrateKbps: kbps)
             precondition(limits() == (width, width * 9 / 16, 20, kbps * 1000))
@@ -440,6 +441,26 @@ enum RelayStreamPolicyTests {
     }
 
     // Optional check against the local encoder. No screen or window data.
+    /// The native size needs a hardware encoder, so a software one must not pass for it.
+    static func checkHardwareDetection() {
+        for hardware in [true, false] {
+            var session: VTCompressionSession?
+            let spec = [kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: hardware] as CFDictionary
+            let status = VTCompressionSessionCreate(
+                allocator: nil, width: 3840, height: 2160, codecType: kCMVideoCodecType_H264,
+                encoderSpecification: spec, imageBufferAttributes: nil,
+                compressedDataAllocator: nil, outputCallback: nil,
+                refcon: nil, compressionSessionOut: &session
+            )
+            guard status == noErr, let session else {
+                print("No 4K H.264 encoder with hardware=\(hardware), status=\(status)")
+                continue
+            }
+            precondition(ScreenCaptureEngine.reportsHardwareEncoder(session) == hardware)
+            VTCompressionSessionInvalidate(session)
+        }
+    }
+
     static func checkVideoToolbox() {
         let engine = ScreenCaptureEngine()
         engine.networkTier = .wanRelay
@@ -558,11 +579,11 @@ enum RelayStreamPolicyTests {
                     precondition(get(kVTCompressionPropertyKey_AverageBitRate, from: hd) as? Int == 2_700_000)
                     precondition(get(kVTCompressionPropertyKey_DataRateLimits, from: hd) as? [Double] == [81_000, 0.2, 337_500, 1])
                     // CC direct drops the 200 ms short window and uses a 1.5x 1 s burst peak.
-                    engine.relayBudget = RelayStreamBudget(maxLongEdge: 1920, maxFPS: 30, maxBitrateKbps: 6000, cc: true)
+                    engine.relayBudget = RelayStreamBudget(maxLongEdge: 1920, maxFPS: 30, maxBitrateKbps: 8000, cc: true)
                     engine.clientQuality = ClientStreamQualityConfig(mode: .high)
                     engine.applyDynamicBitrateProperties(session: hd, width: 1920, height: 1080, fps: 30)
                     let ccTarget = engine.computeTargetBitrate(width: 1920, height: 1080, fps: 30)
-                    precondition(ccTarget == 3_888_000, "1080p@30fps CC content cap should be 3.888 Mbps, got \(ccTarget)")
+                    precondition(ccTarget == 6_480_000, "1080p@30fps CC content cap should be 6.48 Mbps, got \(ccTarget)")
                     let ccPeak = Int(Double(ccTarget) / 8.0 * 1.5)
                     precondition(get(kVTCompressionPropertyKey_AverageBitRate, from: hd) as? Int == ccTarget)
                     precondition(get(kVTCompressionPropertyKey_DataRateLimits, from: hd) as? [Int] == [ccPeak, 1])
@@ -595,7 +616,10 @@ enum RelayStreamPolicyTests {
 
     static func main() {
         checkAppIconRefresh()
-        if CommandLine.arguments.contains("--video-toolbox") { checkVideoToolbox() }
+        if CommandLine.arguments.contains("--video-toolbox") {
+            checkVideoToolbox()
+            checkHardwareDetection()
+        }
         checkBudget()
         checkOriginalRamp()
         checkRelayDesktop()
@@ -653,7 +677,7 @@ enum RelayStreamPolicyTests {
         precondition(direct.level == 0 && direct.nextDelayMs == nil)
 
         // CC=true congestion-control budget applies bitrate as a ceiling across all quality modes:
-        // - high/auto keep full WAN direct cadence (45 fps)
+        // - high/auto keep full WAN direct cadence (60 fps below 65 ms RTT)
         // - locked trades down FPS to preserve native-resolution detail, with a 20 fps floor
         // - idle refinement remains enabled when uncongested so static text converges crisply
         // - locked encodes native Retina pixels up to 3840 when not capped by client maxLongEdge
@@ -666,24 +690,24 @@ enum RelayStreamPolicyTests {
                 ccEngine.relayBudget = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: kbps, cc: true)
                 precondition(ccEngine.idleRefinementDelay(frameInterval: 1.0 / 45.0) == 0.180)
                 let ccFPS = ccEngine.effectiveTargetFPS(baseFPS: 60, encodedPixels: 2560 * 1440)
-                precondition(ccFPS == 45, "mode=\(mode) kbps=\(kbps): cc=true must keep full WAN direct cadence 45, got \(ccFPS)")
+                precondition(ccFPS == 60, "mode=\(mode) kbps=\(kbps): cc=true must keep full WAN direct cadence 60, got \(ccFPS)")
                 let ccBps = ccEngine.computeTargetBitrate(width: 2560, height: 1440, fps: ccFPS)
                 precondition(ccBps <= kbps * 1000, "mode=\(mode) kbps=\(kbps): cc=true must cap bitrate, got \(ccBps)")
             }
         }
         // High and Auto modes under cc=true follow the BWE budget directly, capped only by
-        // the content-based ceiling (pixels * 3.0 * fpsFactor, max 25 Mbps).
+        // the content-based ceiling (pixels * 5.0 * fpsFactor, max 30 Mbps).
         ccEngine.clientQuality = ClientStreamQualityConfig(mode: .high)
-        ccEngine.relayBudget = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 10_000, cc: true)
-        let highCCBps = ccEngine.computeTargetBitrate(width: 2560, height: 1440, fps: 45)
-        precondition(highCCBps == 8_985_600, "expected 1440p@45fps cc target 8.9856 Mbps (content cap), got \(highCCBps)")
+        ccEngine.relayBudget = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 20_000, cc: true)
+        let highCCBps = ccEngine.computeTargetBitrate(width: 2560, height: 1440, fps: 60)
+        precondition(highCCBps == 18_432_000, "expected 1440p@60fps cc target 18.432 Mbps (content cap), got \(highCCBps)")
         ccEngine.relayBudget = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 6_000, cc: true)
         precondition(ccEngine.computeTargetBitrate(width: 2560, height: 1440, fps: 45) == 6_000_000)
         ccEngine.clientQuality = ClientStreamQualityConfig(mode: .auto)
         precondition(ccEngine.computeTargetBitrate(width: 2560, height: 1440, fps: 45) == 6_000_000)
         // Small windows keep a sensible content cap rather than inflating to 10 Mbps.
         ccEngine.relayBudget = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 10_000, cc: true)
-        precondition(ccEngine.computeTargetBitrate(width: 800, height: 600, fps: 30) == 1_000_000)
+        precondition(ccEngine.computeTargetBitrate(width: 800, height: 600, fps: 30) == 1_500_000)
         // Explicit lower presets keep their preset ceilings even when CC budget is higher.
         ccEngine.clientQuality = ClientStreamQualityConfig(mode: .balanced)
         precondition(ccEngine.computeTargetBitrate(width: 2560, height: 1440, fps: 45) <= 3_600_000)
@@ -707,12 +731,145 @@ enum RelayStreamPolicyTests {
             let ccBps = ccEngine.computeTargetBitrate(width: 2560, height: 1440, fps: ccFPS)
             precondition(ccBps == kbps * 1000, "locked kbps=\(kbps): cc=true must spend full budget, got \(ccBps)")
         }
+        // With the raised 30 Mbps client cap, 1440p reaches 60 fps and 4K spends the budget on ~45 fps.
+        ccEngine.clientQuality = ClientStreamQualityConfig(mode: .locked, maxLongEdge: 3840, maxFPS: 60, maxBitrateKbps: 30_000)
+        for (kbps, width, height, expectedFPS, expectedBps) in [
+            (20_000, 2560, 1440, 60, 18_432_000), (30_000, 3840, 2160, 45, 30_000_000)
+        ] {
+            ccEngine.relayBudget = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: kbps, cc: true)
+            let fps = ccEngine.effectiveTargetFPS(baseFPS: 60, encodedPixels: width * height)
+            precondition(fps == expectedFPS, "locked \(width)x\(height): expected \(expectedFPS) fps, got \(fps)")
+            let bps = ccEngine.computeTargetBitrate(width: Int32(width), height: Int32(height), fps: fps)
+            precondition(bps == expectedBps, "locked \(width)x\(height): expected \(expectedBps) bps, got \(bps)")
+        }
 
+        var gate = NativeDetailGate()
+        gate.update(kbps: 20_000, now: 0)
+        precondition(!gate.isOpen(at: 4.9) && gate.isOpen(at: 5) && gate.remaining(at: 2) == 3)
+        // Stays open between the two thresholds and closes as soon as it falls below the lower one.
+        gate.update(kbps: 15_000, now: 6)
+        precondition(gate.isOpen(at: 6))
+        gate.update(kbps: 12_000, now: 7)
+        precondition(!gate.isOpen(at: 7) && gate.remaining(at: 7) == nil)
+        // A dip before the hold time is over starts it again.
+        gate.update(kbps: 25_000, now: 8)
+        gate.update(kbps: 15_000, now: 12)
+        gate.update(kbps: 20_000, now: 12.5)
+        precondition(!gate.isOpen(at: 17) && gate.isOpen(at: 17.5))
+
+        // High goes from 2560 to native once the gate opens. A viewer cap or another mode still wins.
+        let desktop4k = CGSize(width: 1920, height: 1080)
         ccEngine.clientQuality = ClientStreamQualityConfig(mode: .high)
+        ccEngine.relayBudget = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 12_000, cc: true)
+        ccEngine.relayBudget = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 20_000, cc: true)
+        precondition(ccEngine.effectiveEncodeDimensions(for: desktop4k) == (2560, 1440))
+        ccEngine.nativeDetail.update(kbps: 20_000, now: ProcessInfo.processInfo.systemUptime + 6)
+        precondition(ccEngine.effectiveEncodeDimensions(for: desktop4k) == (3840, 2160))
+        ccEngine.clientQuality = ClientStreamQualityConfig(mode: .high, maxLongEdge: 2560)
+        precondition(ccEngine.effectiveEncodeDimensions(for: desktop4k) == (2560, 1440))
+        ccEngine.clientQuality = ClientStreamQualityConfig(mode: .auto)
+        precondition(ccEngine.effectiveEncodeDimensions(for: desktop4k) == (2560, 1440))
+        ccEngine.clientQuality = ClientStreamQualityConfig(mode: .high)
+        ccEngine.relayBudget = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 12_000, cc: true)
+        precondition(ccEngine.effectiveEncodeDimensions(for: desktop4k) == (2560, 1440))
+        // A menu or a second window shrinks this window's share. The link is as fast as before.
+        func share(_ kbps: Int, of total: Int) -> RelayStreamBudget? {
+            RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: kbps, totalBitrateKbps: total, cc: true)
+        }
+        ccEngine.relayBudget = share(20_000, of: 20_000)
+        ccEngine.nativeDetail.update(kbps: 20_000, now: ProcessInfo.processInfo.systemUptime + 6)
+        ccEngine.relayBudget = share(5_000, of: 20_000)
+        precondition(ccEngine.effectiveEncodeDimensions(for: desktop4k) == (3840, 2160))
+        ccEngine.relayBudget = share(5_000, of: 13_000)
+        precondition(ccEngine.effectiveEncodeDimensions(for: desktop4k) == (2560, 1440))
+        // Leaving the direct link drops the budget, so the gate has to start over.
+        ccEngine.nativeDetail.update(kbps: 20_000, now: 0)
+        precondition(ccEngine.effectiveEncodeDimensions(for: desktop4k) == (3840, 2160))
+        ccEngine.networkTier = .wanRelay
+        ccEngine.networkTier = .wanDirect
+        precondition(ccEngine.effectiveEncodeDimensions(for: desktop4k) == (2560, 1440))
+
         ccEngine.relayBudget = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 5_000, cc: true)
         ccEngine.networkTier = .lan
         let lanBps = ccEngine.computeTargetBitrate(width: 1920, height: 1080, fps: 60)
         precondition(lanBps > 5_000_000, "LAN tier must continue to ignore CC budget: got \(lanBps)")
+
+        // LAN goes to the native size right away. A failed encoder settles for the old size, once.
+        let native = ScreenCaptureEngine()
+        native.networkTier = .lan
+        native.clientQuality = ClientStreamQualityConfig(mode: .high)
+        precondition(native.effectiveEncodeDimensions(for: desktop4k) == (3840, 2160))
+        precondition(!native.leaveNativeSize(longEdge: 3200))
+        precondition(native.leaveNativeSize(longEdge: 3840))
+        precondition(native.effectiveEncodeDimensions(for: desktop4k) == (3200, 1800))
+        precondition(!native.leaveNativeSize(longEdge: 3840))
+        native.networkTier = .wanDirect
+        native.relayBudget = share(20_000, of: 20_000)
+        native.nativeDetail.update(kbps: 20_000, now: ProcessInfo.processInfo.systemUptime + 6)
+        precondition(native.effectiveEncodeDimensions(for: desktop4k) == (2560, 1440))
+        let lockedNative = ScreenCaptureEngine()
+        lockedNative.clientQuality = ClientStreamQualityConfig(mode: .locked)
+        precondition(!lockedNative.leaveNativeSize(longEdge: 3840))
+
+        // LAN RTT buckets keep 65/140 boundaries and add 160 so 145 <-> 170 re-evaluates live limits.
+        precondition(ScreenCaptureEngine.lanRTTBucket(0) == 0)
+        precondition(ScreenCaptureEngine.lanRTTBucket(64) == 0)
+        precondition(ScreenCaptureEngine.lanRTTBucket(65) == 1)
+        precondition(ScreenCaptureEngine.lanRTTBucket(139) == 1)
+        precondition(ScreenCaptureEngine.lanRTTBucket(140) == 2)
+        precondition(ScreenCaptureEngine.lanRTTBucket(145) == 2)
+        precondition(ScreenCaptureEngine.lanRTTBucket(159) == 2)
+        precondition(ScreenCaptureEngine.lanRTTBucket(160) == 3)
+        precondition(ScreenCaptureEngine.lanRTTBucket(170) == 3)
+        precondition(ScreenCaptureEngine.lanRTTBucket(145) != ScreenCaptureEngine.lanRTTBucket(170))
+        precondition(ScreenCaptureEngine.lanRTTBucket(170) != ScreenCaptureEngine.lanRTTBucket(145))
+
+        // Foreground healthy LAN gets 0.28 short-window headroom (1 s cap unchanged),
+        // while background, congested, high-RTT LAN, and WAN paths remain at 0.24.
+        let lanHeadroom = ScreenCaptureEngine()
+        lanHeadroom.networkTier = .lan
+        lanHeadroom.linkRTTMs = 4
+        let lanBps1080 = lanHeadroom.computeTargetBitrate(width: 1920, height: 1080, fps: 60)
+        let lanPeak = Int(Double(lanBps1080) / 8.0 * 1.6)
+        let healthyLimits = lanHeadroom.computeDataRateLimits(targetBitrate: lanBps1080)
+        precondition(healthyLimits.count == 2)
+        precondition(healthyLimits[0].bytes == Int(Double(lanPeak) * 0.28) && healthyLimits[0].seconds == 0.2)
+        precondition(healthyLimits[1].bytes == lanPeak && healthyLimits[1].seconds == 1.0)
+
+        // Boundary around 160 ms (145/159 healthy 0.28 vs 160/170 unhealthy 0.24, and reverse 170 -> 145).
+        lanHeadroom.linkRTTMs = 159
+        precondition(lanHeadroom.computeDataRateLimits(targetBitrate: lanBps1080)[0].bytes == Int(Double(lanPeak) * 0.28))
+        lanHeadroom.linkRTTMs = 145
+        precondition(lanHeadroom.computeDataRateLimits(targetBitrate: lanBps1080)[0].bytes == Int(Double(lanPeak) * 0.28))
+        lanHeadroom.linkRTTMs = 160
+        let highRttLanLimits = lanHeadroom.computeDataRateLimits(targetBitrate: lanBps1080)
+        precondition(highRttLanLimits[0].bytes == Int(Double(lanPeak) * 0.24))
+        precondition(highRttLanLimits[1].bytes == lanPeak)
+        lanHeadroom.linkRTTMs = 170
+        precondition(lanHeadroom.computeDataRateLimits(targetBitrate: lanBps1080)[0].bytes == Int(Double(lanPeak) * 0.24))
+        lanHeadroom.linkRTTMs = 145
+        precondition(lanHeadroom.computeDataRateLimits(targetBitrate: lanBps1080)[0].bytes == Int(Double(lanPeak) * 0.28))
+        lanHeadroom.linkRTTMs = 4
+
+        // Congested LAN stays at 0.24.
+        lanHeadroom.rateControl.recordCongestion()
+        let congestedLanLimits = lanHeadroom.computeDataRateLimits(targetBitrate: lanBps1080)
+        precondition(congestedLanLimits[0].bytes == Int(Double(lanPeak) * 0.24))
+        precondition(congestedLanLimits[1].bytes == lanPeak)
+        lanHeadroom.rateControl.advance()
+
+        // Background LAN stays at 0.24.
+        lanHeadroom.applyDesktopActivity(.background)
+        let bgLanLimits = lanHeadroom.computeDataRateLimits(targetBitrate: lanBps1080)
+        precondition(bgLanLimits[0].bytes == Int(Double(lanPeak) * 0.24))
+        precondition(bgLanLimits[1].bytes == lanPeak)
+        lanHeadroom.applyDesktopActivity(.active)
+
+        // Non-CC WAN Direct stays at 0.24.
+        lanHeadroom.networkTier = .wanDirect
+        let wanLimits = lanHeadroom.computeDataRateLimits(targetBitrate: lanBps1080)
+        precondition(wanLimits[0].bytes == Int(Double(lanPeak) * 0.24))
+        precondition(wanLimits[1].bytes == lanPeak)
 
         print("macOS relay stream policy tests passed")
     }

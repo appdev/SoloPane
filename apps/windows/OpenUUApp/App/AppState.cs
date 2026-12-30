@@ -20,7 +20,6 @@ public sealed class UserPrefsModel
     public Dictionary<string, string> TailscaleBindings { get; set; } = new();
     public string ManualHostIp { get; set; } = "";
     public string ManualHostPort { get; set; } = "39481";
-    public string ClientPin { get; set; } = "";
     public string HostPin { get; set; } = "";
     public bool SilentClick { get; set; } = false;
     public bool HoverCursor { get; set; } = true;
@@ -38,7 +37,6 @@ public sealed class UserPrefsModel
     public bool DebugHud { get; set; } = false;
     public bool MapCtrlToMacCommand { get; set; } = true;
     public string CaptureScheme { get; set; } = "main";
-    public double DrawerHeight { get; set; } = 215.0;
     public bool SuppressAntiFraudWarning { get; set; } = false;
     public string UpdatePolicy { get; set; } = "manual";
     public string UpdateChannel { get; set; } = "stable";
@@ -93,20 +91,8 @@ public sealed class AppState : ObservableBase, IDisposable
     public SidebarTab SelectedTab
     {
         get => _selectedTab;
-        set
-        {
-            if (SetField(ref _selectedTab, value))
-            {
-                OnPropertyChanged(nameof(HeaderTitle));
-                OnPropertyChanged(nameof(HeaderSubtitle));
-                OnPropertyChanged(nameof(ShowAddDeviceButton));
-            }
-        }
+        set => SetField(ref _selectedTab, value);
     }
-
-    public string HeaderTitle => _selectedTab.GetTitle();
-    public string HeaderSubtitle => _selectedTab.GetSubtitle();
-    public bool ShowAddDeviceButton => _selectedTab is SidebarTab.RemoteHome or SidebarTab.DeviceList;
 
     private string _statusLog = L10n.T("status.ready");
     public string StatusLog
@@ -577,16 +563,6 @@ public sealed class AppState : ObservableBase, IDisposable
         }
     }
 
-    public double DrawerHeight
-    {
-        get => _prefs.DrawerHeight;
-        set
-        {
-            _prefs.DrawerHeight = value;
-            SavePrefs();
-        }
-    }
-
     private bool _suppressAntiFraudWarning;
     public bool SuppressAntiFraudWarning
     {
@@ -678,12 +654,8 @@ public sealed class AppState : ObservableBase, IDisposable
                 _prefs.ManualHostIp = DeviceCodeFormatter.SanitizeForUse(value);
                 SavePrefs();
 
-                if (string.IsNullOrWhiteSpace(_quickConnectPassword))
-                {
-                    var matched = DeviceBook.FindMatchingDevice(value);
-                    if (matched != null && !string.IsNullOrEmpty(matched.SavedPassword))
-                        QuickConnectPassword = matched.SavedPassword;
-                }
+                _quickPassword.TargetChanged(DeviceBook.FindMatchingDevice(value)?.SavedPassword);
+                OnPropertyChanged(nameof(QuickConnectPassword));
             }
         }
     }
@@ -702,18 +674,24 @@ public sealed class AppState : ObservableBase, IDisposable
         }
     }
 
-    private string _quickConnectPassword = "";
+    private readonly QuickPassword _quickPassword = new();
     public string QuickConnectPassword
     {
-        get => _quickConnectPassword;
+        get => _quickPassword.Value;
         set
         {
-            if (SetField(ref _quickConnectPassword, value))
-            {
-                _prefs.ClientPin = value;
-                SavePrefs();
-            }
+            if (value == _quickPassword.Value) return;
+            _quickPassword.Type(value);
+            OnPropertyChanged(nameof(QuickConnectPassword));
         }
+    }
+
+    /// <summary>Fills the quick connect fields. An empty target keeps the last one.</summary>
+    public void PrepareQuickConnect(string target, string? savedPassword = null)
+    {
+        if (target.Length > 0) QuickConnectTarget = target;
+        _quickPassword.Reset(savedPassword ?? DeviceBook.FindMatchingDevice(QuickConnectTarget)?.SavedPassword);
+        OnPropertyChanged(nameof(QuickConnectPassword));
     }
 
     // Identity & WAN Config State
@@ -740,6 +718,17 @@ public sealed class AppState : ObservableBase, IDisposable
 
     private string _coordStatusText = L10n.T("host.coord_off");
     private string _rawCoordStatus = "";
+    private bool _inAppHostRunning;
+    private ushort _inAppHostPort;
+    private string _inAppRawCoordStatus = "";
+
+    /// <summary>
+    /// Captures strictly in-process host state (never cached Windows Service state) for read-only local health checks.
+    /// </summary>
+    public HostHealthInAppSnapshot CaptureInAppHostSnapshot()
+        => new(_inAppHostRunning, _inAppHostPort, _inAppRawCoordStatus,
+            InAppOnly: !string.IsNullOrWhiteSpace(_customConfigDir));
+
     public string CoordStatusText
     {
         get => _coordStatusText;
@@ -814,12 +803,8 @@ public sealed class AppState : ObservableBase, IDisposable
     }
 
     public int ConnectedHostCount => _sessions.Values.Count(s => s.IsConnected);
-    public int OnlineDeviceCount => DeviceBook.Devices.Count(d =>
-        DeviceBook.GetPresence(d.Id).IsOnline() ||
-        (_sessions.TryGetValue(d.Id, out var s) && s.IsConnected));
     public int TotalOpenRemoteWindows => _sessions.Values.Sum(s => s.OpenWindowCount);
     public bool IsAnyActive => IsHostRunning || ConnectedHostCount > 0;
-    public string SidebarSummaryText => L10n.F("sidebar.summary", ConnectedHostCount, TotalOpenRemoteWindows);
 
     public AppLanguage SelectedLanguage
     {
@@ -883,7 +868,6 @@ public sealed class AppState : ObservableBase, IDisposable
 
         OpenUULogger.Shared.Info("APP", $"launched platform=windows version={AppVersion.Display} admin={IsRunningAsAdministrator} fps={_targetFps}");
 
-        Updater.CoordUrlProvider = () => WanCoordUrl;
         Updater.OnLog = msg => System.Windows.Application.Current?.Dispatcher.BeginInvoke(() => StatusLog = msg);
         Updater.OnPrefsChanged = () =>
         {
@@ -945,7 +929,6 @@ public sealed class AppState : ObservableBase, IDisposable
         _hostPin = _prefs.HostPin;
         _quickConnectTarget = DeviceCodeFormatter.FormatInput(_prefs.ManualHostIp);
         _quickConnectPort = string.IsNullOrWhiteSpace(_prefs.ManualHostPort) ? "39481" : _prefs.ManualHostPort;
-        _quickConnectPassword = _prefs.ClientPin;
         _silentClickMode = _prefs.SilentClick;
         _hoverCursorSync = _prefs.HoverCursor;
         _preventDisplaySleep = _prefs.PreventSleep;
@@ -993,9 +976,6 @@ public sealed class AppState : ObservableBase, IDisposable
             foreach (var s in _sessions.Values)
                 s.RefreshLocalizedState();
 
-            OnPropertyChanged(nameof(HeaderTitle));
-            OnPropertyChanged(nameof(HeaderSubtitle));
-            OnPropertyChanged(nameof(SidebarSummaryText));
             OnPropertyChanged(nameof(SelectedLanguage));
             StateMutated?.Invoke();
         });
@@ -1442,7 +1422,8 @@ public sealed class AppState : ObservableBase, IDisposable
         }
     }
 
-    public RemotePeerSession ConnectDevice(ManagedRemoteDevice device, bool autoOpenDesktop = false)
+    /// <param name="newPassword">Replaces the saved password of this device when given.</param>
+    public RemotePeerSession ConnectDevice(ManagedRemoteDevice device, bool autoOpenDesktop = false, string? newPassword = null)
     {
         string cleanTarget = DeviceCodeFormatter.SanitizeForUse(device.Target);
         var sess = EnsureSession(device);
@@ -1452,12 +1433,9 @@ public sealed class AppState : ObservableBase, IDisposable
         sess.Bridge.SetWanConfig(CurrentWanConfigModel());
         SelectedSessionId = sess.Id;
 
-        string typedPw = QuickConnectPassword.Trim();
-        bool sameTarget = DeviceBook.FindMatchingDevice(QuickConnectTarget)?.Id == device.Id;
-        string password;
-        if (sameTarget && !string.IsNullOrEmpty(typedPw) && typedPw != device.SavedPassword)
+        string password = string.IsNullOrEmpty(newPassword) ? device.SavedPassword : newPassword;
+        if (password != device.SavedPassword)
         {
-            password = typedPw;
             DeviceBook.AddOrUpdateDevice(
                 id: device.Id,
                 alias: device.Alias,
@@ -1468,10 +1446,6 @@ public sealed class AppState : ObservableBase, IDisposable
                 isFavorite: device.IsFavorite,
                 notes: device.Notes
             );
-        }
-        else
-        {
-            password = string.IsNullOrEmpty(device.SavedPassword) ? typedPw : device.SavedPassword;
         }
 
         sess.Connect(password, autoOpenDesktop);
@@ -1509,6 +1483,8 @@ public sealed class AppState : ObservableBase, IDisposable
         sess.Bridge.SetWanConfig(CurrentWanConfigModel());
         SelectedSessionId = sess.Id;
         sess.Connect(password, autoOpenDesktop, asTyped: true);
+        _quickPassword.Reset();
+        OnPropertyChanged(nameof(QuickConnectPassword));
         RefreshConnectedSessionsList();
         return sess;
     }
@@ -1522,19 +1498,7 @@ public sealed class AppState : ObservableBase, IDisposable
                 ? peer.EndpointId.Trim()
                 : peer.PreferredIp;
         QuickConnectTarget = target;
-        var matched = DeviceBook.Devices.FirstOrDefault(d =>
-            d.RemoteDeviceId == peer.DeviceId || d.Target == target || d.Target == peer.PreferredIp);
-        string pw = matched != null && !string.IsNullOrEmpty(matched.SavedPassword)
-            ? matched.SavedPassword
-            : QuickConnectPassword;
-
-        var dev = DeviceBook.AddOrUpdateDevice(
-            id: matched?.Id,
-            alias: matched?.Alias ?? peer.DeviceName,
-            target: target,
-            port: peer.Port,
-            savedPassword: pw
-        );
+        var dev = DeviceBook.DeviceForDiscovered(peer.DeviceName, peer.EndpointId, target, peer.Port);
         ConnectDevice(dev, autoOpenDesktop);
     }
 
@@ -1633,8 +1597,7 @@ public sealed class AppState : ObservableBase, IDisposable
         sess.OnStatusLog = msg => StatusLog = msg;
         sess.OnReauthPinNeeded = failedSess =>
         {
-            QuickConnectTarget = DeviceCodeFormatter.FormatInput(failedSess.Target);
-            QuickConnectPassword = "";
+            PrepareQuickConnect(DeviceCodeFormatter.FormatInput(failedSess.Target));
             SelectedSessionId = failedSess.Id;
             OnPropertyChanged(nameof(QuickStatusSession));
         };
@@ -1654,8 +1617,7 @@ public sealed class AppState : ObservableBase, IDisposable
                 remoteDevId,
                 remoteKey,
                 connectedSess.Target,
-                connectedSess.Port,
-                QuickConnectPassword
+                connectedSess.Port
             );
             connectedSess.Alias = saved.Alias;
             SelectedSessionId = connectedSess.Id;
@@ -1710,7 +1672,6 @@ public sealed class AppState : ObservableBase, IDisposable
         OnPropertyChanged(nameof(ConnectedHostCount));
         OnPropertyChanged(nameof(TotalOpenRemoteWindows));
         OnPropertyChanged(nameof(IsAnyActive));
-        OnPropertyChanged(nameof(SidebarSummaryText));
         StateMutated?.Invoke();
     }
 
@@ -1748,6 +1709,8 @@ public sealed class AppState : ObservableBase, IDisposable
         if (IsHostRunning && !string.IsNullOrEmpty(snap.CoordStatus))
         {
             _rawCoordStatus = snap.CoordStatus;
+            if (_inAppHostRunning)
+                _inAppRawCoordStatus = snap.CoordStatus;
             CoordStatusText = L10n.TranslateCoreMessage(snap.CoordStatus);
         }
 
@@ -1893,6 +1856,9 @@ public sealed class AppState : ObservableBase, IDisposable
         HostPort = res.Value.BoundPort;
         HostPin = res.Value.Pin;
         OnPropertyChanged(nameof(MaskedHostPin));
+        _inAppHostRunning = true;
+        _inAppHostPort = res.Value.BoundPort;
+        _inAppRawCoordStatus = "";
         IsHostRunning = true;
         if (_preventDisplaySleep)
             SleepPreventer.SetEnabled(true);
@@ -1936,6 +1902,9 @@ public sealed class AppState : ObservableBase, IDisposable
         CaptureManager.NetworkTier = StreamNetworkTier.Lan;
         HostBridge.StopHost();
         SleepPreventer.SetEnabled(false);
+        _inAppHostRunning = false;
+        _inAppHostPort = 0;
+        _inAppRawCoordStatus = "";
         IsHostRunning = false;
         _rawCoordStatus = "";
         CoordStatusText = L10n.T("host.coord_off");
@@ -2161,6 +2130,9 @@ public sealed class AppState : ObservableBase, IDisposable
                         _appListWatcher.Stop();
                         HostBridge.StopHost();
                         SleepPreventer.SetEnabled(false);
+                        _inAppHostRunning = false;
+                        _inAppHostPort = 0;
+                        _inAppRawCoordStatus = "";
                     }
                     IsServiceModeActive = true;
                     bool shouldSyncWan = initialSync || !_serviceInitialSyncDone || enteredServiceMode;
@@ -2689,6 +2661,9 @@ public sealed class AppState : ObservableBase, IDisposable
 
     public void CopyMyDeviceCode()
         => CopyTextWithoutSyncEcho(MyFormattedDeviceCode, L10n.F("state.copied_code", MyFormattedDeviceCode));
+
+    public void CopyDeviceAddress(ManagedRemoteDevice device)
+        => CopyTextWithoutSyncEcho(device.FormattedTarget, L10n.F("state.copied_code", device.FormattedTarget));
 
     public void CopyInvitationBundle()
     {

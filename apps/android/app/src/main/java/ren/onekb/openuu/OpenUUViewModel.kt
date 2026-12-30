@@ -393,7 +393,6 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
         val updater = AppUpdater(
             appContext = appContext,
             scope = viewModelScope,
-            coordUrlProvider = { _identity.value.wanConfig.coordUrl.ifBlank { "https://openuu.1kb.ren" } },
             onLog = { msg -> appendLog(msg) }
         )
     }
@@ -1917,7 +1916,8 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
         val resolved = _streamQualityPreset.value.resolveForLink(
             linkMode = link,
             rttMs = _linkRttMs.value,
-            previous = lastSentStreamQuality.takeIf { link == lastQualityLink }
+            previous = lastSentStreamQuality.takeIf { link == lastQualityLink },
+            webrtc = linkTransport == "webrtc"
         )
         if (!force && resolved == lastSentStreamQuality) {
             lastQualityLink = link
@@ -2409,6 +2409,11 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
 
     fun upsertDeviceBookEntry(entry: DeviceBookEntry) {
         _deviceBook.value = deviceBookRepo.upsert(entry)
+        probeDeviceBookOnline()
+    }
+
+    fun saveDiscoveredPeer(peer: DiscoveredPeer) {
+        _deviceBook.value = deviceBookRepo.saveDiscovered(peer)
         probeDeviceBookOnline()
     }
 

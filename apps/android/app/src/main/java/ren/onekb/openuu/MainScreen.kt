@@ -636,20 +636,7 @@ private fun HostsHomeScreen(
                                         }
                                     },
                                     onSaveLanPeer = if (row.bookEntry == null && row.lanPeer != null) {
-                                        {
-                                            val lp = row.lanPeer
-                                            val tgt = lp.deviceCode.takeIf { it.length == 9 } ?: lp.primaryAddress
-                                            viewModel.upsertDeviceBookEntry(
-                                                DeviceBookEntry(
-                                                    id = UUID.randomUUID().toString(),
-                                                    alias = lp.deviceName,
-                                                    target = tgt,
-                                                    port = lp.port,
-                                                    remoteDeviceId = lp.deviceId,
-                                                    deviceCode = lp.deviceCode
-                                                )
-                                            )
-                                        }
+                                        { viewModel.saveDiscoveredPeer(row.lanPeer) }
                                     } else {
                                         null
                                     },
@@ -1211,19 +1198,10 @@ private fun buildUnifiedHostRows(
         }
     }
 
-    fun findBookEntry(deviceId: String, deviceCode: String, ip: String): DeviceBookEntry? {
-        val normCode = deviceCode.filter { it.isDigit() }
-        return deviceBook.firstOrNull { d ->
-            (deviceId.isNotBlank() && d.remoteDeviceId == deviceId) ||
-                (normCode.length == 9 && d.deviceCode.filter { it.isDigit() } == normCode) ||
-                (ip.isNotBlank() && d.target == ip)
-        }
-    }
-
     // 1. LAN Discovered Peers (always online, green dot)
     for (peer in lanPeers) {
         val trusted = findTrusted(peer.deviceId, peer.deviceCode)
-        val book = findBookEntry(peer.deviceId, peer.deviceCode, peer.primaryAddress)
+        val book = DeviceBookRepository.findDiscovered(deviceBook, peer)
         trusted?.let { consumedTrustedIds.add(it.deviceId) }
         book?.let { consumedBookIds.add(it.id) }
 
@@ -1245,18 +1223,12 @@ private fun buildUnifiedHostRows(
                 trustedPeer = trusted,
                 lanPeer = peer,
                 connectAction = { pin ->
-                    val smartTarget = peer.deviceCode.takeIf { it.filter(Char::isDigit).length == 9 }
-                        ?: peer.endpointId.takeIf { it.isNotBlank() }
-                        ?: book?.target?.takeIf { it.isNotBlank() }
-                        ?: trusted?.connectTarget?.takeIf { it.isNotBlank() }
-                        ?: peer.deviceId.takeIf { it.isNotBlank() }
-                        ?: peer.primaryAddress
-                    if (smartTarget.isNotBlank()) {
-                        // Prefer connectSmart so LAN direct (<2ms) is tried first and seamlessly
-                        // falls back to Iroh P2P/Relay if LAN UDP is blocked or multi-NIC (#33).
-                        viewModel.connectSmart(smartTarget, peer.port, pin)
-                    } else if (peer.primaryAddress.isNotBlank()) {
-                        viewModel.connectDirect(peer.primaryAddress, peer.port, pin)
+                    // 已保存的按原条目连，核心会核对公钥，密码不会交给冒名的设备。
+                    // connectSmart 先试局域网直连，不通再走 P2P / 中继（#33）。
+                    if (book != null) {
+                        viewModel.connectSmart(book.target, book.port, pin, book.remoteKey.orEmpty())
+                    } else {
+                        viewModel.connectSmart(peer.connectTarget, peer.port, pin)
                     }
                 }
             )
@@ -1741,7 +1713,7 @@ private fun SettingsAndLogsSheet(
                 ) {
                     Text("${L10n.t("brand.name")} v${BuildConfig.VERSION_NAME}", color = TextSecondary, fontSize = 13.sp)
                     TextButton(onClick = {
-                        val url = "https://openuu.1kb.ren/privacy.html"
+                        val url = "https://github.com/appdev/SoloPane/blob/main/PRIVACY.md"
                         runCatching { uriHandler.openUri(url) }.onFailure {
                             viewModel.copyToLocalClipboard(L10n.t("settings.privacy_policy"), url)
                         }
@@ -2365,7 +2337,6 @@ private fun SoftwareUpdateDialog(
     val info by updater.releaseInfo.collectAsState()
     val isChecking by updater.isChecking.collectAsState()
     val installState by updater.installState.collectAsState()
-    val mirrorTest by updater.mirrorTest.collectAsState()
     val hasUpdate = info?.hasUpdate == true
 
     AlertDialog(
@@ -2425,14 +2396,6 @@ private fun SoftwareUpdateDialog(
                         } ?: tr("upd.dlg.no_notes_short")
                         MarkdownReleaseNotesContent(markdown = mdText)
                     }
-                }
-
-                AnimatedVisibility(
-                    visible = installState is ApkInstallState.Downloading && mirrorTest.phase != MirrorTestPhase.Idle,
-                    enter = fadeIn(tween(220)) + expandVertically(tween(260)),
-                    exit = fadeOut(tween(160)) + shrinkVertically(tween(200))
-                ) {
-                    MirrorSpeedTestPanel(mirrorTest)
                 }
 
                 when (val st = installState) {
@@ -2533,205 +2496,6 @@ private fun SoftwareUpdateDialog(
             }
         }
     )
-}
-
-private val MirrorAmber = Color(0xFFFF9F0A)
-
-/** Pre-download mirror race: headline + latency badge, then one row per mirror. */
-@Composable
-private fun MirrorSpeedTestPanel(state: MirrorSpeedTestState) {
-    val active = state.active
-    val name = active?.label.orEmpty()
-    val headline = when (state.phase) {
-        MirrorTestPhase.Selected -> tr("upd.mirror.selected", name)
-        MirrorTestPhase.Untested -> tr("upd.mirror.untested", name)
-        MirrorTestPhase.Fallback -> tr("upd.mirror.fallback", name)
-        else -> tr("upd.mirror.testing")
-    }
-    val accent = when (state.phase) {
-        MirrorTestPhase.Selected -> StatusOnline
-        MirrorTestPhase.Untested, MirrorTestPhase.Fallback -> MirrorAmber
-        else -> StatusOffline
-    }
-
-    Surface(
-        color = BgObsidian,
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(0.5.dp, BorderHairline),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                MirrorPulseDot(color = accent, pulsing = state.phase == MirrorTestPhase.Testing)
-                Spacer(Modifier.width(8.dp))
-                Crossfade(
-                    targetState = headline,
-                    animationSpec = tween(220),
-                    modifier = Modifier.weight(1f),
-                    label = "mirrorHeadline"
-                ) { text ->
-                    Text(
-                        text,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                AnimatedVisibility(
-                    visible = active?.status == MirrorProbeStatus.Measured,
-                    enter = fadeIn(tween(200)) + scaleIn(tween(260), initialScale = 0.7f),
-                    exit = fadeOut(tween(150))
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            String.format(java.util.Locale.US, "%.1f MB/s", active?.mbps ?: 0.0),
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 10.sp,
-                            color = TextSecondary
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            tr("upd.mirror.ms", active?.ms ?: 0L),
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = StatusOnline,
-                            modifier = Modifier
-                                .background(StatusOnline.copy(alpha = 0.14f), RoundedCornerShape(50))
-                                .padding(horizontal = 7.dp, vertical = 1.dp)
-                        )
-                    }
-                }
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                state.probes.forEach { probe ->
-                    MirrorProbeRow(
-                        probe = probe,
-                        isActive = probe.id == state.activeId,
-                        phase = state.phase
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MirrorPulseDot(color: Color, pulsing: Boolean) {
-    val animatedColor by animateColorAsState(color, tween(300), label = "mirrorDotColor")
-    val alpha = if (pulsing) {
-        val transition = rememberInfiniteTransition(label = "mirrorPulse")
-        val a by transition.animateFloat(
-            initialValue = 1f,
-            targetValue = 0.3f,
-            animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
-            label = "mirrorPulseAlpha"
-        )
-        a
-    } else {
-        1f
-    }
-    Box(
-        modifier = Modifier
-            .size(7.dp)
-            .clip(CircleShape)
-            .background(animatedColor.copy(alpha = alpha))
-    )
-}
-
-@Composable
-private fun MirrorProbeRow(probe: MirrorProbeState, isActive: Boolean, phase: MirrorTestPhase) {
-    val degraded = phase == MirrorTestPhase.Fallback || phase == MirrorTestPhase.Untested
-    val isFastest = isActive && phase == MirrorTestPhase.Selected
-    val activeColor = if (degraded) MirrorAmber else StatusOnline
-    val bg by animateColorAsState(
-        if (isActive) SurfaceElevated else Color.Transparent,
-        tween(260),
-        label = "mirrorRowBg"
-    )
-    val border by animateColorAsState(
-        if (isActive) activeColor.copy(alpha = 0.55f) else BorderHairline,
-        tween(260),
-        label = "mirrorRowBorder"
-    )
-    val dotColor = when {
-        isActive && probe.status != MirrorProbeStatus.Unreachable && (degraded || probe.status == MirrorProbeStatus.Measured) -> activeColor
-        probe.status == MirrorProbeStatus.Unreachable -> StatusDanger
-        else -> StatusOffline
-    }
-
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(bg)
-            .border(BorderStroke(if (isActive) 1.dp else 0.5.dp, border), RoundedCornerShape(8.dp))
-            .padding(horizontal = 10.dp, vertical = 7.dp)
-    ) {
-        MirrorPulseDot(color = dotColor, pulsing = probe.status == MirrorProbeStatus.Testing)
-        Spacer(Modifier.width(8.dp))
-        Text(
-            probe.label,
-            fontSize = 12.sp,
-            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (probe.status == MirrorProbeStatus.Unreachable) TextMuted else TextPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false)
-        )
-        AnimatedVisibility(
-            visible = isFastest,
-            enter = fadeIn(tween(200)) + scaleIn(tween(260), initialScale = 0.5f),
-            exit = fadeOut(tween(150))
-        ) {
-            Text(
-                tr("upd.mirror.fastest"),
-                fontSize = 9.sp,
-                fontWeight = FontWeight.Bold,
-                color = BgObsidian,
-                modifier = Modifier
-                    .padding(start = 6.dp)
-                    .background(StatusOnline, RoundedCornerShape(50))
-                    .padding(horizontal = 5.dp, vertical = 0.5.dp)
-            )
-        }
-        Spacer(Modifier.weight(1f))
-        Crossfade(targetState = probe.status, animationSpec = tween(220), label = "mirrorValue") { status ->
-            when (status) {
-                MirrorProbeStatus.Testing -> {
-                    val transition = rememberInfiniteTransition(label = "mirrorShimmer")
-                    val a by transition.animateFloat(
-                        initialValue = 0.10f,
-                        targetValue = 0.24f,
-                        animationSpec = infiniteRepeatable(tween(800), RepeatMode.Reverse),
-                        label = "mirrorShimmerAlpha"
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(width = 30.dp, height = 7.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(TextPrimary.copy(alpha = a))
-                    )
-                }
-                MirrorProbeStatus.Measured -> Text(
-                    tr("upd.mirror.ms", probe.ms),
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
-                    fontWeight = if (isFastest) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (isFastest) StatusOnline else TextSecondary
-                )
-                MirrorProbeStatus.Outpaced -> Text(tr("upd.mirror.outpaced"), fontSize = 11.sp, color = TextSecondary)
-                MirrorProbeStatus.Unreachable -> Text(tr("upd.mirror.unreachable"), fontSize = 11.sp, color = TextMuted)
-            }
-        }
-    }
 }
 
 @Composable

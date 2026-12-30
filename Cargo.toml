@@ -15,7 +15,7 @@ exclude = [
 version = "0.15.0"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/onekb/OpenUU"
+repository = "https://github.com/appdev/SoloPane"
 
 [patch.crates-io]
 # Local str0m 0.26.0 fork (B2):

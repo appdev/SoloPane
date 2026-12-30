@@ -14,66 +14,18 @@ using OpenUU.Shared;
 
 public partial class MainWindow : Window
 {
-    public const string GithubRepoUrl = "https://github.com/onekb/OpenUU";
+    public const string GithubRepoUrl = "https://github.com/appdev/SoloPane";
     public static string SelfHostAiPrompt => L10n.T("net.selfhost_prompt");
-
-    private const string FilterAll = "__all__";
-    private const string FilterStarred = "__starred__";
-    private const string FilterConnected = "__connected__";
 
     private readonly AppState _state;
     private readonly System.Windows.Threading.DispatcherTimer _connectingTickTimer;
     private SoftwareUpdateDialog? _activeUpdateDialog;
     private bool _syncingUi;
     private bool _wanFormDirty;
-    private string _selectedGroupFilter = FilterAll;
-    private bool _isDrawerCollapsed;
-    private bool _isDraggingDrawerSplitter;
     private bool _isShowingAntiFraudDialog;
     private bool _isSavingUnlockSecret;
     private bool _unlockStatusErrorVisible;
-    private string? _lastLanPeersSignature;
-    private string? _lastRecentStripSignature;
-    private string? _lastGroupFilterSignature;
-    private string? _lastDevicesStructuralSignature;
-    private string? _lastDrawerTabsSignature;
-    private string? _lastDrawerAppsSignature;
-    private string? _lastDrawerActiveSessionId;
-    private readonly Dictionary<string, ActiveSessionQuickCardRefs> _activeSessionCards = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, ManagedDeviceCardRefs> _managedDeviceCards = new(StringComparer.Ordinal);
     public bool AllowTrueClose { get; set; }
-
-    private sealed class ActiveSessionQuickCardRefs
-    {
-        public required RemotePeerSession Session { get; set; }
-        public required Border Card { get; init; }
-        public required System.Windows.Shapes.Ellipse StatusDot { get; init; }
-        public required TextBlock AliasText { get; init; }
-        public required Border LinkBadgeBorder { get; init; }
-        public required TextBlock LinkBadgeText { get; init; }
-        public required TextBlock OpenWinText { get; init; }
-        public required System.Windows.Controls.Button BtnAudio { get; init; }
-        public required System.Windows.Controls.CheckBox ChkMuteHost { get; init; }
-        public required System.Windows.Controls.Button BtnRefresh { get; init; }
-        public required System.Windows.Controls.Button BtnDesk { get; init; }
-        public required System.Windows.Controls.Button BtnDisc { get; init; }
-        public required TextBlock StatusLine { get; init; }
-        public required ScrollViewer AppsScroller { get; init; }
-        public required StackPanel AppsRow { get; init; }
-        public bool UpdatingUi { get; set; }
-        public string? LastAppsSignature { get; set; }
-    }
-
-    private sealed class ManagedDeviceCardRefs
-    {
-        public required Border Card { get; init; }
-        public required TextBlock AliasText { get; init; }
-        public required TextBlock GroupTagText { get; init; }
-        public required TextBlock TargetText { get; init; }
-        public required System.Windows.Controls.Button StarBtn { get; init; }
-        public required TextBlock StatusText { get; init; }
-        public System.Windows.Controls.Button? SelectSessionBtn { get; init; }
-    }
 
     public MainWindow(AppState state)
     {
@@ -126,7 +78,7 @@ public partial class MainWindow : Window
             });
         };
 
-        QuickTargetBox.SubmitRequested += () => _state.ConnectFromQuickInput(autoOpenDesktop: false);
+        QuickTargetBox.SubmitRequested += () => QuickConnect(openDesktop: false);
         QuickTargetBox.TextChanged += (_, _) =>
         {
             if (!_syncingUi)
@@ -155,18 +107,24 @@ public partial class MainWindow : Window
         };
 
         StateChanged += (_, _) => UpdateMaxRestoreIcon();
+        KeyDown += OnWorkspaceKeyDown;
 
         Loaded += (_, _) =>
         {
             _state.StartDiscovery();
             _state.Updater.StartScheduledChecks();
             _state.CommunityFeed.StartScheduledRefresh();
+            PickInitialSelection();
             SyncAllFromState();
             RefreshLogsBox();
         };
 
         Closing += OnMainWindowClosing;
-        Closed += (_, _) => L10n.LanguageChanged -= OnLanguageChanged;
+        Closed += (_, _) =>
+        {
+            _hostHealthWindowClosed = true;
+            L10n.LanguageChanged -= OnLanguageChanged;
+        };
 
         L10n.LanguageChanged += OnLanguageChanged;
         _state.PropertyChanged += (_, _) => Dispatcher.BeginInvoke(SyncAllFromState);
@@ -207,20 +165,6 @@ public partial class MainWindow : Window
         }
     }
 
-    private void InvalidateDynamicSectionCaches()
-    {
-        _lastLanPeersSignature = null;
-        _lastRecentStripSignature = null;
-        _lastGroupFilterSignature = null;
-        _lastDevicesStructuralSignature = null;
-        _lastDrawerTabsSignature = null;
-        _lastDrawerAppsSignature = null;
-        _activeSessionCards.Clear();
-        ActiveSessionsCardsPanel.Children.Clear();
-        _managedDeviceCards.Clear();
-        DevicesWrapPanel.Children.Clear();
-    }
-
     private void OnLanguageChanged()
     {
         Dispatcher.BeginInvoke(() =>
@@ -229,8 +173,9 @@ public partial class MainWindow : Window
             SidebarBrandTitleText.Text = L10n.T("brand.name");
             DeployPromptText.Text = SelfHostAiPrompt;
             SettingsCurrentVerText.Text = L10n.F("upd.current_ver_full", AppVersion.Display);
-            InvalidateDynamicSectionCaches();
+            _sectionSignatures.Clear();
             RefreshTailscale();
+            RenderHostHealthCard();
             RebuildLocalizedCombos();
             SyncAllFromState();
         });
@@ -254,66 +199,13 @@ public partial class MainWindow : Window
         _syncingUi = true;
         try
         {
-            // Navigation Tabs
-            ApplyNavButtonStyle(NavRemoteBtn, _state.SelectedTab == SidebarTab.RemoteHome);
-            ApplyNavButtonStyle(NavDevicesBtn, _state.SelectedTab == SidebarTab.DeviceList);
-            ApplyNavButtonStyle(NavDiagnosticsBtn, _state.SelectedTab == SidebarTab.LinkDiagnostics);
-            ApplyNavButtonStyle(NavSecurityBtn, _state.SelectedTab == SidebarTab.SecurityPermissions);
-            ApplyNavButtonStyle(NavNetworkBtn, _state.SelectedTab == SidebarTab.NetworkLogs);
-            ApplyNavButtonStyle(NavSettingsBtn, _state.SelectedTab == SidebarTab.GeneralSettings);
-
-            PageRemoteHome.Visibility = _state.SelectedTab == SidebarTab.RemoteHome ? Visibility.Visible : Visibility.Collapsed;
-            PageDeviceList.Visibility = _state.SelectedTab == SidebarTab.DeviceList ? Visibility.Visible : Visibility.Collapsed;
             PageLinkDiagnostics.Visibility = _state.SelectedTab == SidebarTab.LinkDiagnostics ? Visibility.Visible : Visibility.Collapsed;
             PageSecurityPermissions.Visibility = _state.SelectedTab == SidebarTab.SecurityPermissions ? Visibility.Visible : Visibility.Collapsed;
             PageNetworkLogs.Visibility = _state.SelectedTab == SidebarTab.NetworkLogs ? Visibility.Visible : Visibility.Collapsed;
             PageGeneralSettings.Visibility = _state.SelectedTab == SidebarTab.GeneralSettings ? Visibility.Visible : Visibility.Collapsed;
 
-            PageHeaderTitle.Text = _state.HeaderTitle;
-            PageHeaderSubtitle.Text = _state.HeaderSubtitle;
-            TopAddDeviceBtn.Visibility = _state.ShowAddDeviceButton ? Visibility.Visible : Visibility.Collapsed;
-
-            // Update Devices Count Badge in Sidebar
-            if (NavDevicesBtn.Template.FindName("DevicesCountPill", NavDevicesBtn) is Border countPill &&
-                NavDevicesBtn.Template.FindName("DevicesCountText", NavDevicesBtn) is TextBlock countTxt)
-            {
-                int total = _state.DeviceBook.Devices.Count;
-                if (total > 0)
-                {
-                    countPill.Visibility = Visibility.Visible;
-                    int online = _state.OnlineDeviceCount;
-                    countTxt.Text = online > 0 ? $"{online}/{total}" : $"{total}";
-                    countPill.Background = online > 0
-                        ? (SolidColorBrush)FindResource("OnlineGreenSoft")
-                        : new SolidColorBrush(System.Windows.Media.Color.FromRgb(226, 232, 240));
-                    countTxt.Foreground = online > 0
-                        ? (SolidColorBrush)FindResource("OnlineGreen")
-                        : new SolidColorBrush(System.Windows.Media.Color.FromRgb(71, 85, 105));
-                    countPill.ToolTip = L10n.F("sidebar.devices_badge_tip", online, total, _state.ConnectedHostCount);
-                }
-                else
-                {
-                    countPill.Visibility = Visibility.Collapsed;
-                    countPill.ToolTip = null;
-                }
-            }
-
             TailService.Visibility = _state.Tailscale.Mode == TailMode.Plugin && _state.IsServiceModeActive
                 ? Visibility.Visible : Visibility.Collapsed;
-
-            // Sidebar Status Card
-            SidebarHostDot.Fill = _state.IsHostRunning
-                ? (SolidColorBrush)FindResource("OnlineGreen")
-                : new SolidColorBrush(System.Windows.Media.Color.FromRgb(245, 158, 11));
-            SidebarHostLabel.Text = _state.IsHostRunning ? L10n.T("sidebar.host_on") : L10n.T("sidebar.host_off");
-            SidebarHostToggleBtn.Content = _state.IsHostRunning ? L10n.T("sidebar.stop") : L10n.T("sidebar.start");
-            SidebarHostToggleBtn.Style = (Style)FindResource(_state.IsHostRunning ? "SecondaryButtonStyle" : "PrimaryButtonStyle");
-
-            SidebarClientDot.Fill = _state.ConnectedHostCount > 0
-                ? (SolidColorBrush)FindResource("AccentBrush")
-                : new SolidColorBrush(System.Windows.Media.Color.FromRgb(148, 163, 184));
-            SidebarClientSummary.Text = _state.SidebarSummaryText;
-            SidebarDisconnectAllBtn.Visibility = _state.ConnectedHostCount > 0 ? Visibility.Visible : Visibility.Collapsed;
 
             // Bottom Status Bar
             BottomStatusDot.Fill = _state.IsAnyActive
@@ -365,15 +257,9 @@ public partial class MainWindow : Window
             else if (!anyConnecting && _connectingTickTimer.IsEnabled)
                 _connectingTickTimer.Stop();
 
-            RebuildQuickConnectStatusBanner();
-            RebuildLanDiscoveryStrip();
-            RebuildActiveSessionsDockAndRecent();
+            SyncWorkspace();
 
-            if (_state.SelectedTab == SidebarTab.DeviceList)
-            {
-                RebuildDeviceBookPage();
-            }
-            else if (_state.SelectedTab == SidebarTab.LinkDiagnostics)
+            if (_state.SelectedTab == SidebarTab.LinkDiagnostics)
             {
                 RebuildLinkDiagnosticsPage();
             }
@@ -538,7 +424,7 @@ public partial class MainWindow : Window
                 ? commFeed!.GroupChat.EntryTitle
                 : L10n.T("community.join_group");
             SidebarGroupChatBtn.Visibility = showGroupBtn ? Visibility.Visible : Visibility.Collapsed;
-            SidebarGroupChatBtn.Tag = groupEntryTitle;
+            SidebarGroupChatBtn.Content = groupEntryTitle;
             SidebarGroupChatBtn.ToolTip = !string.IsNullOrWhiteSpace(commFeed?.GroupChat?.EntrySubtitle)
                 ? commFeed!.GroupChat.EntrySubtitle
                 : groupEntryTitle;
@@ -547,8 +433,7 @@ public partial class MainWindow : Window
                 ? commFeed!.Announcements.EntryTitle
                 : L10n.T("community.announcements");
             SidebarAnnouncementsBtn.Visibility = showAnnBtn ? Visibility.Visible : Visibility.Collapsed;
-            SidebarAnnouncementsBtn.Tag = annEntryTitle;
-            SidebarAnnouncementsBtn.Content = _state.CommunityFeed.HasUnreadAnnouncement
+            AnnouncementsDot.Visibility = _state.CommunityFeed.HasUnreadAnnouncement
                 ? Visibility.Visible
                 : Visibility.Collapsed;
             SidebarAnnouncementsBtn.ToolTip = _state.CommunityFeed.LatestAnnouncement?.Title ?? annEntryTitle;
@@ -591,1239 +476,6 @@ public partial class MainWindow : Window
             ? (SolidColorBrush)FindResource("AccentBrush")
             : (SolidColorBrush)FindResource("TextPrimary");
         btn.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
-    }
-
-    private void RebuildQuickConnectStatusBanner()
-    {
-        var statusSess = _state.QuickStatusSession;
-        bool isQuickConnecting = statusSess?.IsConnecting == true;
-        QuickConnectAppsBtn.Content = isQuickConnecting ? L10n.T("home.connecting_dots") : L10n.T("home.connect_pick_apps");
-        QuickConnectAppsBtn.IsEnabled = !isQuickConnecting;
-        QuickConnectDesktopBtn.IsEnabled = !isQuickConnecting;
-
-        if (statusSess == null)
-        {
-            QuickConnectStatusHost.Content = null;
-            QuickConnectStatusHost.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        if (statusSess.IsConnecting)
-        {
-            int secs = statusSess.ElapsedConnectingSeconds;
-            var banner = new Border
-            {
-                Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(255, 251, 235)),
-                BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(252, 211, 77)),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(9),
-                Padding = new Thickness(11, 9, 11, 9)
-            };
-
-            var grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            var leftCol = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
-            string header = secs > 0
-                ? L10n.F("home.connecting_header_sec", statusSess.Alias, secs)
-                : L10n.F("home.connecting_header", statusSess.Alias);
-            leftCol.Children.Add(new TextBlock
-            {
-                Text = header,
-                FontSize = 11.5,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(180, 83, 9))
-            });
-            leftCol.Children.Add(new TextBlock
-            {
-                Text = statusSess.StatusMessage,
-                FontSize = 12,
-                Foreground = (SolidColorBrush)FindResource("TextPrimary"),
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 2, 0, 0)
-            });
-            Grid.SetColumn(leftCol, 0);
-            grid.Children.Add(leftCol);
-
-            var cancelBtn = new System.Windows.Controls.Button
-            {
-                Content = L10n.T("btn.cancel"),
-                Padding = new Thickness(10, 4, 10, 4),
-                FontSize = 11.5,
-                VerticalAlignment = VerticalAlignment.Center,
-                Style = (Style)FindResource("SecondaryButtonStyle")
-            };
-            string sid = statusSess.Id;
-            cancelBtn.Click += (_, _) => _state.DisconnectSession(sid);
-            Grid.SetColumn(cancelBtn, 1);
-            grid.Children.Add(cancelBtn);
-
-            banner.Child = grid;
-            QuickConnectStatusHost.Content = banner;
-            QuickConnectStatusHost.Visibility = Visibility.Visible;
-        }
-        else if (statusSess.IsError)
-        {
-            var banner = new Border
-            {
-                Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(254, 242, 242)),
-                BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(252, 165, 165)),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(9),
-                Padding = new Thickness(11, 9, 11, 9)
-            };
-
-            var grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            var errTxt = new TextBlock
-            {
-                Text = $"⚠ {statusSess.ErrorMessage}",
-                FontSize = 11.5,
-                Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(185, 28, 28)),
-                TextWrapping = TextWrapping.Wrap,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 8, 0)
-            };
-            Grid.SetColumn(errTxt, 0);
-            grid.Children.Add(errTxt);
-
-            var closeBtn = new System.Windows.Controls.Button
-            {
-                Content = "✕",
-                Padding = new Thickness(7, 2, 7, 2),
-                FontSize = 11,
-                VerticalAlignment = VerticalAlignment.Top,
-                Style = (Style)FindResource("SecondaryButtonStyle")
-            };
-            var captured = statusSess;
-            closeBtn.Click += (_, _) => captured.ClearError();
-            Grid.SetColumn(closeBtn, 1);
-            grid.Children.Add(closeBtn);
-
-            banner.Child = grid;
-            QuickConnectStatusHost.Content = banner;
-            QuickConnectStatusHost.Visibility = Visibility.Visible;
-        }
-    }
-
-    private void RebuildLanDiscoveryStrip()
-    {
-        if (_state.DiscoveredPeers.Count == 0)
-        {
-            if (_lastLanPeersSignature != "")
-            {
-                LanPeersHostPanel.Children.Clear();
-                _lastLanPeersSignature = "";
-            }
-            LanDiscoverySection.Visibility = Visibility.Collapsed;
-            return;
-        }
-        LanDiscoverySection.Visibility = Visibility.Visible;
-
-        string sig = string.Join("\n", _state.DiscoveredPeers.Select(p => $"{p.DeviceName}\t{p.PreferredIp}:{p.Port}"));
-        if (sig == _lastLanPeersSignature)
-            return;
-        _lastLanPeersSignature = sig;
-        LanPeersHostPanel.Children.Clear();
-
-        foreach (var peer in _state.DiscoveredPeers)
-        {
-            var card = new Border
-            {
-                Background = (SolidColorBrush)FindResource("CardBg"),
-                BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(134, 239, 172)),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(10),
-                Padding = new Thickness(12, 8, 12, 8),
-                Margin = new Thickness(0, 0, 10, 0)
-            };
-
-            var row = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal };
-            row.Children.Add(new System.Windows.Shapes.Ellipse
-            {
-                Width = 8,
-                Height = 8,
-                Fill = (SolidColorBrush)FindResource("OnlineGreen"),
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 8, 0)
-            });
-            var info = new StackPanel { Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center };
-            info.Children.Add(new TextBlock
-            {
-                Text = peer.DeviceName,
-                FontSize = 12.5,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = (SolidColorBrush)FindResource("TextPrimary")
-            });
-            info.Children.Add(new TextBlock
-            {
-                Text = $"{peer.PreferredIp}:{peer.Port}",
-                FontSize = 10.5,
-                FontFamily = new System.Windows.Media.FontFamily("Consolas"),
-                Foreground = (SolidColorBrush)FindResource("TextSecondary")
-            });
-            row.Children.Add(info);
-
-            var connBtn = new System.Windows.Controls.Button
-            {
-                Content = L10n.T("btn.connect"),
-                Padding = new Thickness(10, 4, 10, 4),
-                FontSize = 11.5,
-                Style = (Style)FindResource("PrimaryButtonStyle")
-            };
-            var captured = peer;
-            connBtn.Click += (_, _) => _state.ConnectDiscoveredPeer(captured, autoOpenDesktop: false);
-            row.Children.Add(connBtn);
-
-            card.Child = row;
-            LanPeersHostPanel.Children.Add(card);
-        }
-    }
-
-    private void RebuildActiveSessionsDockAndRecent()
-    {
-        if (_state.ConnectedSessions.Count > 0)
-        {
-            if (_lastRecentStripSignature != "")
-            {
-                RecentDevicesStripPanel.Children.Clear();
-                _lastRecentStripSignature = "";
-            }
-
-            ActiveSessionsHomeSection.Visibility = Visibility.Visible;
-            RecentDevicesHomeSection.Visibility = Visibility.Collapsed;
-            ActiveSessionsHomeHeading.Text = L10n.F("home.active_sessions_heading", _state.ConnectedSessions.Count);
-
-            var activeIds = new HashSet<string>(_state.ConnectedSessions.Select(s => s.Id), StringComparer.Ordinal);
-            foreach (var staleId in _activeSessionCards.Keys.Where(id => !activeIds.Contains(id)).ToList())
-            {
-                _activeSessionCards.Remove(staleId);
-            }
-
-            bool orderMatches = ActiveSessionsCardsPanel.Children.Count == _state.ConnectedSessions.Count;
-            for (int i = 0; i < _state.ConnectedSessions.Count; i++)
-            {
-                var sess = _state.ConnectedSessions[i];
-                if (!_activeSessionCards.TryGetValue(sess.Id, out var refs))
-                {
-                    refs = CreateActiveSessionQuickCard(sess);
-                    _activeSessionCards[sess.Id] = refs;
-                    orderMatches = false;
-                }
-                UpdateActiveSessionQuickCard(refs, sess);
-                if (orderMatches && !ReferenceEquals(ActiveSessionsCardsPanel.Children[i], refs.Card))
-                {
-                    orderMatches = false;
-                }
-            }
-
-            if (!orderMatches)
-            {
-                ActiveSessionsCardsPanel.Children.Clear();
-                foreach (var sess in _state.ConnectedSessions)
-                {
-                    ActiveSessionsCardsPanel.Children.Add(_activeSessionCards[sess.Id].Card);
-                }
-            }
-        }
-        else
-        {
-            if (_activeSessionCards.Count > 0 || ActiveSessionsCardsPanel.Children.Count > 0)
-            {
-                _activeSessionCards.Clear();
-                ActiveSessionsCardsPanel.Children.Clear();
-            }
-
-            ActiveSessionsHomeSection.Visibility = Visibility.Collapsed;
-            if (_state.DeviceBook.Devices.Count > 0)
-            {
-                RecentDevicesHomeSection.Visibility = Visibility.Visible;
-                ManageAllDevicesLinkBtn.Content = L10n.F("home.manage_all_count", _state.DeviceBook.Devices.Count);
-
-                var topDevices = _state.DeviceBook.Devices.Take(6).ToList();
-                string recentSig = string.Join(
-                    "\n",
-                    topDevices.Select(d => $"{d.Id}\t{d.Alias}\t{d.FormattedTarget}\t{_state.DeviceBook.GetPresence(d.Id).IsOnline()}")
-                );
-                if (recentSig == _lastRecentStripSignature)
-                    return;
-                _lastRecentStripSignature = recentSig;
-                RecentDevicesStripPanel.Children.Clear();
-
-                foreach (var dev in topDevices)
-                {
-                    var presence = _state.DeviceBook.GetPresence(dev.Id);
-                    var card = new Border
-                    {
-                        Background = (SolidColorBrush)FindResource("CardBg"),
-                        BorderBrush = (SolidColorBrush)FindResource("CardBorder"),
-                        BorderThickness = new Thickness(1),
-                        CornerRadius = new CornerRadius(10),
-                        Padding = new Thickness(12, 8, 12, 8),
-                        Margin = new Thickness(0, 0, 10, 0)
-                    };
-                    var row = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal };
-                    row.Children.Add(new System.Windows.Shapes.Ellipse
-                    {
-                        Width = 8,
-                        Height = 8,
-                        Fill = presence.IsOnline()
-                            ? (SolidColorBrush)FindResource("OnlineGreen")
-                            : new SolidColorBrush(System.Windows.Media.Color.FromRgb(148, 163, 184)),
-                        VerticalAlignment = VerticalAlignment.Center,
-                        Margin = new Thickness(0, 0, 8, 0)
-                    });
-
-                    var txtCol = new StackPanel { Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
-                    txtCol.Children.Add(new TextBlock { Text = dev.Alias, FontSize = 12.5, FontWeight = FontWeights.SemiBold });
-                    txtCol.Children.Add(new TextBlock
-                    {
-                        Text = dev.FormattedTarget,
-                        FontSize = 10.5,
-                        FontFamily = new System.Windows.Media.FontFamily("Consolas"),
-                        Foreground = (SolidColorBrush)FindResource("TextSecondary")
-                    });
-                    row.Children.Add(txtCol);
-
-                    var capturedDev = dev;
-                    var btnApps = new System.Windows.Controls.Button
-                    {
-                        Content = L10n.T("home.quick_connect_btn"),
-                        Padding = new Thickness(10, 4, 10, 4),
-                        FontSize = 11.5,
-                        Margin = new Thickness(0, 0, 6, 0),
-                        Style = (Style)FindResource("PrimaryButtonStyle")
-                    };
-                    btnApps.Click += (_, _) => _state.ConnectDevice(capturedDev, autoOpenDesktop: false);
-
-                    var btnDesk = new System.Windows.Controls.Button
-                    {
-                        Content = L10n.T("home.desktop_short"),
-                        Padding = new Thickness(8, 4, 8, 4),
-                        FontSize = 11.5,
-                        Style = (Style)FindResource("SecondaryButtonStyle")
-                    };
-                    btnDesk.Click += (_, _) => _state.ConnectDevice(capturedDev, autoOpenDesktop: true);
-
-                    row.Children.Add(btnApps);
-                    row.Children.Add(btnDesk);
-                    card.Child = row;
-                    RecentDevicesStripPanel.Children.Add(card);
-                }
-            }
-            else
-            {
-                if (_lastRecentStripSignature != "")
-                {
-                    RecentDevicesStripPanel.Children.Clear();
-                    _lastRecentStripSignature = "";
-                }
-                RecentDevicesHomeSection.Visibility = Visibility.Collapsed;
-            }
-        }
-    }
-
-    private ActiveSessionQuickCardRefs CreateActiveSessionQuickCard(RemotePeerSession sess)
-    {
-        var card = new Border
-        {
-            Background = (SolidColorBrush)FindResource("CardBg"),
-            BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(134, 239, 172)),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(14),
-            Margin = new Thickness(0, 0, 0, 10)
-        };
-
-        var col = new StackPanel();
-        var topRow = new Grid();
-        topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var leftStack = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-
-        var statusDot = new System.Windows.Shapes.Ellipse
-        {
-            Width = 9,
-            Height = 9,
-            Margin = new Thickness(0, 0, 8, 0)
-        };
-        leftStack.Children.Add(statusDot);
-
-        var aliasText = new TextBlock
-        {
-            FontSize = 14,
-            FontWeight = FontWeights.Bold,
-            Margin = new Thickness(0, 0, 10, 0)
-        };
-        leftStack.Children.Add(aliasText);
-
-        var linkBadgeText = new TextBlock
-        {
-            FontSize = 11,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = (SolidColorBrush)FindResource("OnlineGreen")
-        };
-        var linkBadgeBorder = new Border
-        {
-            Background = (SolidColorBrush)FindResource("OnlineGreenSoft"),
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(8, 2, 8, 2),
-            Margin = new Thickness(0, 0, 10, 0),
-            Child = linkBadgeText
-        };
-        leftStack.Children.Add(linkBadgeBorder);
-
-        var openWinText = new TextBlock
-        {
-            FontSize = 11.5,
-            Foreground = (SolidColorBrush)FindResource("TextSecondary"),
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        leftStack.Children.Add(openWinText);
-        Grid.SetColumn(leftStack, 0);
-        topRow.Children.Add(leftStack);
-
-        var rightStack = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, HorizontalAlignment = System.Windows.HorizontalAlignment.Right };
-        var btnAudio = new System.Windows.Controls.Button
-        {
-            Padding = new Thickness(9, 4, 9, 4),
-            FontSize = 11.5,
-            Margin = new Thickness(0, 0, 8, 0),
-            Style = (Style)FindResource("SecondaryButtonStyle")
-        };
-        var chkMuteHost = new System.Windows.Controls.CheckBox
-        {
-            VerticalAlignment = VerticalAlignment.Center,
-            FontSize = 11.5,
-            Margin = new Thickness(0, 0, 10, 0)
-        };
-        var btnRefresh = new System.Windows.Controls.Button
-        {
-            Padding = new Thickness(10, 4, 10, 4),
-            FontSize = 11.5,
-            Margin = new Thickness(0, 0, 6, 0),
-            Style = (Style)FindResource("SecondaryButtonStyle")
-        };
-        var btnDesk = new System.Windows.Controls.Button
-        {
-            Padding = new Thickness(10, 4, 10, 4),
-            FontSize = 11.5,
-            Margin = new Thickness(0, 0, 6, 0),
-            Style = (Style)FindResource("SecondaryButtonStyle")
-        };
-        var btnDisc = new System.Windows.Controls.Button
-        {
-            Padding = new Thickness(10, 4, 10, 4),
-            FontSize = 11.5,
-            Style = (Style)FindResource("DangerButtonStyle")
-        };
-
-        rightStack.Children.Add(btnAudio);
-        rightStack.Children.Add(chkMuteHost);
-        rightStack.Children.Add(btnRefresh);
-        rightStack.Children.Add(btnDesk);
-        rightStack.Children.Add(btnDisc);
-        Grid.SetColumn(rightStack, 1);
-        topRow.Children.Add(rightStack);
-        col.Children.Add(topRow);
-
-        var statusLine = new TextBlock
-        {
-            FontSize = 12,
-            TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 10, 0, 0),
-            Visibility = Visibility.Collapsed
-        };
-        col.Children.Add(statusLine);
-
-        var appsRow = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal };
-        var scroller = new ScrollViewer
-        {
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            Margin = new Thickness(0, 10, 0, 0),
-            Content = appsRow,
-            Visibility = Visibility.Collapsed
-        };
-        UiAssist.SetHorizontalWheelScroll(scroller, true);
-        col.Children.Add(scroller);
-        card.Child = col;
-
-        var refs = new ActiveSessionQuickCardRefs
-        {
-            Session = sess,
-            Card = card,
-            StatusDot = statusDot,
-            AliasText = aliasText,
-            LinkBadgeBorder = linkBadgeBorder,
-            LinkBadgeText = linkBadgeText,
-            OpenWinText = openWinText,
-            BtnAudio = btnAudio,
-            ChkMuteHost = chkMuteHost,
-            BtnRefresh = btnRefresh,
-            BtnDesk = btnDesk,
-            BtnDisc = btnDisc,
-            StatusLine = statusLine,
-            AppsScroller = scroller,
-            AppsRow = appsRow
-        };
-
-        btnAudio.Click += (_, _) => refs.Session.IsAudioMuted = !refs.Session.IsAudioMuted;
-        chkMuteHost.Checked += (_, _) => { if (!refs.UpdatingUi) refs.Session.MuteHostSpeakers = true; };
-        chkMuteHost.Unchecked += (_, _) => { if (!refs.UpdatingUi) refs.Session.MuteHostSpeakers = false; };
-        btnRefresh.Click += (_, _) => refs.Session.RefreshApps();
-        btnDesk.Click += (_, _) => refs.Session.OpenFullDesktop();
-        btnDisc.Click += (_, _) => _state.DisconnectSession(refs.Session.Id);
-
-        return refs;
-    }
-
-    private void UpdateActiveSessionQuickCard(ActiveSessionQuickCardRefs refs, RemotePeerSession sess)
-    {
-        refs.UpdatingUi = true;
-        try
-        {
-            refs.Session = sess;
-            refs.StatusDot.Fill = sess.IsConnected ? (SolidColorBrush)FindResource("OnlineGreen") : (SolidColorBrush)FindResource("WarnAmber");
-            refs.AliasText.Text = sess.Alias;
-
-            if (!string.IsNullOrEmpty(sess.LinkBadge))
-            {
-                refs.LinkBadgeText.Text = sess.LinkBadge;
-                refs.LinkBadgeText.Foreground = sess.IsDirect switch {
-                    true => System.Windows.Media.Brushes.SeaGreen, false => System.Windows.Media.Brushes.DarkOrange, null => System.Windows.Media.Brushes.Gray
-                };
-                refs.LinkBadgeBorder.Visibility = Visibility.Visible;
-            }
-            else
-            {
-                refs.LinkBadgeBorder.Visibility = Visibility.Collapsed;
-            }
-
-            refs.OpenWinText.Text = L10n.F("home.open_win_count", sess.OpenWindowCount);
-
-            refs.BtnAudio.Content = sess.IsAudioMuted ? L10n.T("home.audio_muted") : L10n.T("home.audio_on");
-            refs.BtnAudio.ToolTip = L10n.T("home.audio_tip");
-            refs.BtnAudio.IsEnabled = sess.IsConnected;
-
-            refs.ChkMuteHost.Content = L10n.T("home.mute_host_chk");
-            refs.ChkMuteHost.ToolTip = L10n.T("home.mute_host_tip");
-            refs.ChkMuteHost.IsChecked = sess.MuteHostSpeakers;
-            refs.ChkMuteHost.IsEnabled = sess.IsConnected && !sess.IsAudioMuted;
-
-            refs.BtnRefresh.Content = L10n.T("home.refresh_apps");
-            refs.BtnRefresh.IsEnabled = sess.IsConnected;
-
-            refs.BtnDesk.Content = L10n.T("home.full_desktop");
-            refs.BtnDesk.IsEnabled = sess.IsConnected;
-
-            refs.BtnDisc.Content = sess.IsConnecting ? L10n.T("btn.cancel_connect") : L10n.T("btn.disconnect");
-
-            if (sess.IsConnecting)
-            {
-                int secs = sess.ElapsedConnectingSeconds;
-                refs.StatusLine.Text = secs > 0
-                    ? L10n.F("home.connecting_step_sec", sess.StatusMessage, secs)
-                    : $"⏳ {sess.StatusMessage}";
-                refs.StatusLine.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(180, 83, 9));
-                refs.StatusLine.Visibility = Visibility.Visible;
-                refs.AppsScroller.Visibility = Visibility.Collapsed;
-            }
-            else if (sess.RemoteApps.Count == 0)
-            {
-                refs.StatusLine.Text = L10n.T("home.syncing_apps");
-                refs.StatusLine.Foreground = (SolidColorBrush)FindResource("TextSecondary");
-                refs.StatusLine.Visibility = Visibility.Visible;
-                refs.AppsScroller.Visibility = Visibility.Collapsed;
-                refs.LastAppsSignature = "";
-                refs.AppsRow.Children.Clear();
-            }
-            else
-            {
-                refs.StatusLine.Visibility = Visibility.Collapsed;
-                refs.AppsScroller.Visibility = Visibility.Visible;
-
-                string appsSig = $"{sess.IconRevision}\n" + string.Join("\n", sess.RemoteApps.Select(a => $"{a.BundleId}\t{a.Name}"));
-                if (appsSig != refs.LastAppsSignature)
-                {
-                    refs.LastAppsSignature = appsSig;
-                    refs.AppsRow.Children.Clear();
-                    foreach (var app in sess.RemoteApps)
-                    {
-                        var chip = new System.Windows.Controls.Button
-                        {
-                            Margin = new Thickness(0, 0, 8, 2),
-                            Padding = new Thickness(11, 5, 11, 5),
-                            Style = (Style)FindResource("SecondaryButtonStyle"),
-                            Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(240, 249, 255)),
-                            BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(186, 230, 253)),
-                            BorderThickness = new Thickness(1)
-                        };
-                        var chipContent = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal };
-                        if (app.DisplayIcon != null)
-                        {
-                            var img = new System.Windows.Controls.Image
-                            {
-                                Source = app.DisplayIcon,
-                                Width = 20,
-                                Height = 20,
-                                Margin = new Thickness(0, 0, 6, 0)
-                            };
-                            RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
-                            chipContent.Children.Add(img);
-                        }
-                        chipContent.Children.Add(new TextBlock
-                        {
-                            Text = app.Name,
-                            FontSize = 12,
-                            FontWeight = FontWeights.Medium,
-                            VerticalAlignment = VerticalAlignment.Center
-                        });
-                        chip.Content = chipContent;
-                        var capturedApp = app;
-                        chip.Click += (_, _) => refs.Session.OpenApp(capturedApp);
-                        refs.AppsRow.Children.Add(chip);
-                    }
-                }
-            }
-        }
-        finally
-        {
-            refs.UpdatingUi = false;
-        }
-    }
-
-    private double ClampDrawerHeight(double requested)
-    {
-        double h = Math.Max(100.0, requested);
-        if (PageDeviceList.ActualHeight > 220.0)
-        {
-            double maxAllowed = Math.Max(140.0, PageDeviceList.ActualHeight - 135.0);
-            h = Math.Min(h, maxAllowed);
-        }
-        return h;
-    }
-
-    private void RebuildDeviceBookPage()
-    {
-        // 1. Group Filter Pills
-        var groups = new List<string> { FilterAll, FilterStarred, FilterConnected };
-        var customGroups = _state.DeviceBook.Devices.Select(d => d.GroupTag)
-            .Concat(DeviceBookStore.DefaultGroups)
-            .Where(g => !string.IsNullOrWhiteSpace(g))
-            .Distinct(StringComparer.Ordinal);
-        foreach (var g in customGroups)
-        {
-            if (!groups.Contains(g)) groups.Add(g);
-        }
-
-        string groupFilterSig = $"{_selectedGroupFilter}\n" + string.Join("\t", groups);
-        if (groupFilterSig != _lastGroupFilterSignature)
-        {
-            _lastGroupFilterSignature = groupFilterSig;
-            GroupFilterPillsPanel.Children.Clear();
-            foreach (var grp in groups)
-            {
-                bool active = _selectedGroupFilter == grp;
-                string displayLabel = grp switch
-                {
-                    FilterAll => L10n.T("filter.all"),
-                    FilterStarred => L10n.T("filter.starred"),
-                    FilterConnected => L10n.T("filter.connected"),
-                    _ => L10n.DisplayGroupTag(grp)
-                };
-                var pill = new System.Windows.Controls.Button
-                {
-                    Content = displayLabel,
-                    Margin = new Thickness(0, 0, 6, 0),
-                    Padding = new Thickness(12, 5, 12, 5),
-                    FontSize = 12,
-                    Style = (Style)FindResource(active ? "PrimaryButtonStyle" : "SecondaryButtonStyle")
-                };
-                string capturedGrp = grp;
-                pill.Click += (_, _) =>
-                {
-                    _selectedGroupFilter = capturedGrp;
-                    RebuildDeviceBookPage();
-                };
-                GroupFilterPillsPanel.Children.Add(pill);
-            }
-        }
-
-        // 2. Filtered Device Cards
-        string q = (DeviceSearchBox.Text ?? "").Trim().ToLowerInvariant();
-        string qNoSpace = new string(q.Where(c => !char.IsWhiteSpace(c)).ToArray());
-
-        var filtered = _state.DeviceBook.Devices.Where(dev =>
-        {
-            bool matchesGroup = _selectedGroupFilter switch
-            {
-                FilterAll => true,
-                FilterStarred => dev.IsFavorite,
-                FilterConnected => _state.GetSession(dev.Id)?.IsConnected == true,
-                _ => dev.GroupTag == _selectedGroupFilter
-            };
-            if (!matchesGroup) return false;
-            if (string.IsNullOrEmpty(q)) return true;
-            return dev.Alias.ToLowerInvariant().Contains(q) ||
-                   dev.Target.ToLowerInvariant().Contains(q) ||
-                   dev.Target.ToLowerInvariant().Contains(qNoSpace) ||
-                   dev.FormattedTarget.ToLowerInvariant().Contains(q) ||
-                   dev.Notes.ToLowerInvariant().Contains(q) ||
-                   dev.GroupTag.ToLowerInvariant().Contains(q) ||
-                   L10n.DisplayGroupTag(dev.GroupTag).ToLowerInvariant().Contains(q);
-        }).ToList();
-
-        if (filtered.Count == 0)
-        {
-            if (_lastDevicesStructuralSignature != "")
-            {
-                _managedDeviceCards.Clear();
-                DevicesWrapPanel.Children.Clear();
-                _lastDevicesStructuralSignature = "";
-            }
-            EmptyDevicesPlaceholder.Visibility = Visibility.Visible;
-            DevicesGridScroller.Visibility = Visibility.Collapsed;
-            EmptyDevicesTitle.Text = _state.DeviceBook.Devices.Count == 0 ? L10n.T("dev.empty_title") : L10n.T("dev.empty_nomatch");
-        }
-        else
-        {
-            EmptyDevicesPlaceholder.Visibility = Visibility.Collapsed;
-            DevicesGridScroller.Visibility = Visibility.Visible;
-
-            string structSig = string.Join(
-                "\n",
-                filtered.Select(d =>
-                {
-                    var s = _state.GetSession(d.Id);
-                    return $"{d.Id}\t{s?.IsConnected == true}\t{s?.IsConnecting == true}";
-                })
-            );
-
-            if (structSig != _lastDevicesStructuralSignature)
-            {
-                _lastDevicesStructuralSignature = structSig;
-                _managedDeviceCards.Clear();
-                DevicesWrapPanel.Children.Clear();
-                foreach (var dev in filtered)
-                {
-                    var refs = CreateManagedDeviceCard(dev);
-                    _managedDeviceCards[dev.Id] = refs;
-                    UpdateManagedDeviceCard(refs, dev);
-                    DevicesWrapPanel.Children.Add(refs.Card);
-                }
-            }
-            else
-            {
-                foreach (var dev in filtered)
-                {
-                    if (_managedDeviceCards.TryGetValue(dev.Id, out var refs))
-                    {
-                        UpdateManagedDeviceCard(refs, dev);
-                    }
-                }
-            }
-        }
-
-        // 3. Bottom Multi-Host App Launcher Drawer
-        if (_state.ConnectedSessions.Count == 0)
-        {
-            _isDraggingDrawerSplitter = false;
-            DrawerContentRow.MinHeight = 0;
-            DrawerSplitterRow.Height = new GridLength(0);
-            DrawerContentRow.Height = new GridLength(0);
-            if (_lastDrawerTabsSignature != "" || _lastDrawerAppsSignature != "")
-            {
-                DrawerSessionTabsPanel.Children.Clear();
-                DrawerAppsWrapPanel.Children.Clear();
-                _lastDrawerTabsSignature = "";
-                _lastDrawerAppsSignature = "";
-                _lastDrawerActiveSessionId = null;
-            }
-        }
-        else
-        {
-            DrawerContentRow.MinHeight = 42;
-            DrawerSplitterRow.Height = new GridLength(8);
-            if (!_isDraggingDrawerSplitter)
-            {
-                DevicesGridRow.Height = new GridLength(1, GridUnitType.Star);
-                DrawerContentRow.Height = _isDrawerCollapsed
-                    ? new GridLength(42)
-                    : new GridLength(ClampDrawerHeight(_state.DrawerHeight));
-            }
-            DrawerCollapseBtn.Content = _isDrawerCollapsed ? "▴" : "▾";
-            RebuildDrawerContents();
-        }
-    }
-
-    private ManagedDeviceCardRefs CreateManagedDeviceCard(ManagedRemoteDevice initialDev)
-    {
-        string devId = initialDev.Id;
-        ManagedRemoteDevice CurrentDev() =>
-            _state.DeviceBook.Devices.FirstOrDefault(d => d.Id == devId) ?? initialDev;
-
-        var sess = _state.GetSession(devId);
-        bool isConn = sess?.IsConnected == true;
-        bool isConnecting = sess?.IsConnecting == true;
-
-        var card = new Border
-        {
-            Width = 315,
-            Margin = new Thickness(0, 0, 14, 14),
-            Padding = new Thickness(14),
-            CornerRadius = new CornerRadius(12),
-            Background = (SolidColorBrush)FindResource("CardBg")
-        };
-
-        var col = new StackPanel();
-        var top = new Grid();
-        top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        var titleCol = new StackPanel();
-        var aliasRow = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal };
-        var aliasText = new TextBlock
-        {
-            FontSize = 14.5,
-            FontWeight = FontWeights.Bold,
-            MaxWidth = 175,
-            TextTrimming = TextTrimming.CharacterEllipsis
-        };
-        aliasRow.Children.Add(aliasText);
-
-        var groupTagText = new TextBlock
-        {
-            FontSize = 10.5,
-            Foreground = (SolidColorBrush)FindResource("TextSecondary")
-        };
-        aliasRow.Children.Add(new Border
-        {
-            Margin = new Thickness(6, 0, 0, 0),
-            Padding = new Thickness(6, 1, 6, 1),
-            CornerRadius = new CornerRadius(8),
-            Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(226, 232, 240)),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = groupTagText
-        });
-        titleCol.Children.Add(aliasRow);
-
-        var targetText = new TextBlock
-        {
-            FontSize = 11.5,
-            FontFamily = new System.Windows.Media.FontFamily("Consolas"),
-            Foreground = (SolidColorBrush)FindResource("TextSecondary"),
-            Margin = new Thickness(0, 2, 0, 0),
-            TextTrimming = TextTrimming.CharacterEllipsis
-        };
-        titleCol.Children.Add(targetText);
-        Grid.SetColumn(titleCol, 0);
-        top.Children.Add(titleCol);
-
-        var iconsRow = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top };
-        var starBtn = new System.Windows.Controls.Button
-        {
-            Style = (Style)FindResource("IconActionButtonStyle"),
-            FontSize = 14.5,
-            Margin = new Thickness(0, -2, 2, 0)
-        };
-        starBtn.Click += (_, _) => _state.DeviceBook.ToggleFavorite(devId);
-
-        var delBtn = new System.Windows.Controls.Button
-        {
-            Content = "✕",
-            ToolTip = L10n.T("dev.remove_tip"),
-            Style = (Style)FindResource("IconActionButtonStyle"),
-            FontSize = 11.5,
-            Foreground = (SolidColorBrush)FindResource("TextSecondary"),
-            Margin = new Thickness(0, -1, 0, 0)
-        };
-        delBtn.Click += (_, _) => _state.DeleteManagedDevice(CurrentDev());
-
-        var diagBtn = new System.Windows.Controls.Button
-        {
-            Content = "🩺",
-            ToolTip = L10n.T("devices.menu_diagnose"),
-            Style = (Style)FindResource("IconActionButtonStyle"),
-            FontSize = 12.5,
-            Foreground = (SolidColorBrush)FindResource("TextSecondary"),
-            Margin = new Thickness(0, -1, 2, 0)
-        };
-        diagBtn.Click += (_, _) => _state.OpenLinkDiagnostics(CurrentDev());
-
-        iconsRow.Children.Add(diagBtn);
-        iconsRow.Children.Add(starBtn);
-        iconsRow.Children.Add(delBtn);
-        Grid.SetColumn(iconsRow, 1);
-        top.Children.Add(iconsRow);
-        col.Children.Add(top);
-
-        var statusText = new TextBlock
-        {
-            FontSize = 11.5,
-            Margin = new Thickness(0, 10, 0, 10),
-            MaxHeight = 34,
-            TextWrapping = TextWrapping.Wrap,
-            TextTrimming = TextTrimming.CharacterEllipsis
-        };
-        col.Children.Add(statusText);
-
-        // Action Buttons
-        var actions = new Grid();
-        actions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        actions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(6) });
-        actions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        actions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(6) });
-        actions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        System.Windows.Controls.Button? btnPickRef = null;
-        if (isConn)
-        {
-            var btnPick = new System.Windows.Controls.Button
-            {
-                Padding = new Thickness(8, 6, 8, 6),
-                FontSize = 12,
-                Style = (Style)FindResource("PrimaryButtonStyle")
-            };
-            btnPick.Click += (_, _) =>
-            {
-                _state.SelectedSessionId = devId;
-                _isDrawerCollapsed = false;
-                RebuildDeviceBookPage();
-            };
-            btnPickRef = btnPick;
-
-            var btnDesk = new System.Windows.Controls.Button
-            {
-                Content = L10n.T("dev.remote_desktop"),
-                Padding = new Thickness(10, 6, 10, 6),
-                FontSize = 12,
-                Style = (Style)FindResource("SecondaryButtonStyle")
-            };
-            btnDesk.Click += (_, _) => _state.GetSession(devId)?.OpenFullDesktop();
-
-            var btnDisc = new System.Windows.Controls.Button
-            {
-                Content = L10n.T("btn.disconnect"),
-                Padding = new Thickness(10, 6, 10, 6),
-                FontSize = 12,
-                Style = (Style)FindResource("DangerButtonStyle")
-            };
-            btnDisc.Click += (_, _) => _state.DisconnectSession(devId);
-
-            Grid.SetColumn(btnPick, 0);
-            Grid.SetColumn(btnDesk, 2);
-            Grid.SetColumn(btnDisc, 4);
-            actions.Children.Add(btnPick);
-            actions.Children.Add(btnDesk);
-            actions.Children.Add(btnDisc);
-        }
-        else if (isConnecting)
-        {
-            var btnCancel = new System.Windows.Controls.Button
-            {
-                Content = L10n.T("btn.cancel_connect"),
-                Padding = new Thickness(8, 6, 8, 6),
-                FontSize = 12,
-                Style = (Style)FindResource("DangerButtonStyle")
-            };
-            btnCancel.Click += (_, _) => _state.DisconnectSession(devId);
-
-            var btnEdit = new System.Windows.Controls.Button
-            {
-                Content = L10n.T("btn.edit"),
-                Padding = new Thickness(10, 6, 10, 6),
-                FontSize = 12,
-                Style = (Style)FindResource("SecondaryButtonStyle")
-            };
-            btnEdit.Click += (_, _) => OpenEditDeviceDialog(CurrentDev());
-
-            Grid.SetColumn(btnCancel, 0);
-            Grid.SetColumnSpan(btnCancel, 3);
-            Grid.SetColumn(btnEdit, 4);
-            actions.Children.Add(btnCancel);
-            actions.Children.Add(btnEdit);
-        }
-        else
-        {
-            var btnConn = new System.Windows.Controls.Button
-            {
-                Content = L10n.T("dev.one_click_conn"),
-                Padding = new Thickness(8, 6, 8, 6),
-                FontSize = 12,
-                Style = (Style)FindResource("PrimaryButtonStyle")
-            };
-            btnConn.Click += (_, _) => _state.ConnectDevice(CurrentDev(), autoOpenDesktop: false);
-
-            var btnDesk = new System.Windows.Controls.Button
-            {
-                Content = L10n.T("dev.remote_desktop"),
-                Padding = new Thickness(10, 6, 10, 6),
-                FontSize = 12,
-                Style = (Style)FindResource("SecondaryButtonStyle")
-            };
-            btnDesk.Click += (_, _) => _state.ConnectDevice(CurrentDev(), autoOpenDesktop: true);
-
-            var btnEdit = new System.Windows.Controls.Button
-            {
-                Content = L10n.T("btn.edit"),
-                Padding = new Thickness(10, 6, 10, 6),
-                FontSize = 12,
-                Style = (Style)FindResource("SecondaryButtonStyle")
-            };
-            btnEdit.Click += (_, _) => OpenEditDeviceDialog(CurrentDev());
-
-            Grid.SetColumn(btnConn, 0);
-            Grid.SetColumn(btnDesk, 2);
-            Grid.SetColumn(btnEdit, 4);
-            actions.Children.Add(btnConn);
-            actions.Children.Add(btnDesk);
-            actions.Children.Add(btnEdit);
-        }
-
-        col.Children.Add(actions);
-        card.Child = col;
-        return new ManagedDeviceCardRefs
-        {
-            Card = card,
-            AliasText = aliasText,
-            GroupTagText = groupTagText,
-            TargetText = targetText,
-            StarBtn = starBtn,
-            StatusText = statusText,
-            SelectSessionBtn = btnPickRef
-        };
-    }
-
-    private void UpdateManagedDeviceCard(ManagedDeviceCardRefs refs, ManagedRemoteDevice dev)
-    {
-        var sess = _state.GetSession(dev.Id);
-        bool isConn = sess?.IsConnected == true;
-        bool isConnecting = sess?.IsConnecting == true;
-        bool isSelected = _state.SelectedSessionId == dev.Id && isConn;
-        var onlineState = _state.DeviceBook.GetPresence(dev.Id);
-
-        refs.Card.BorderThickness = new Thickness(isSelected ? 1.8 : 1.0);
-        refs.Card.BorderBrush = isConn
-            ? (SolidColorBrush)FindResource(isSelected ? "AccentBrush" : "OnlineGreen")
-            : (SolidColorBrush)FindResource("CardBorder");
-
-        refs.AliasText.Text = dev.Alias;
-        refs.GroupTagText.Text = L10n.DisplayGroupTag(dev.GroupTag);
-        refs.TargetText.Text = dev.FormattedTarget;
-
-        refs.StarBtn.Content = dev.IsFavorite ? "★" : "☆";
-        refs.StarBtn.ToolTip = dev.IsFavorite ? L10n.T("dev.unstar_tip") : L10n.T("dev.star_tip");
-        refs.StarBtn.Foreground = dev.IsFavorite
-            ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(234, 179, 8))
-            : (SolidColorBrush)FindResource("TextSecondary");
-
-        bool isErr = sess?.IsError == true;
-        string statusStr;
-        if (isConn)
-        {
-            statusStr = L10n.F("dev.status_controlling", string.IsNullOrEmpty(sess?.LinkBadge) ? L10n.T("dev.status_connected") : sess!.LinkBadge);
-        }
-        else if (isConnecting)
-        {
-            int secs = sess?.ElapsedConnectingSeconds ?? 0;
-            string msg = string.IsNullOrEmpty(sess?.StatusMessage) ? L10n.T("dev.status_connecting") : sess!.StatusMessage;
-            statusStr = secs > 0 ? $"⏳ {msg} ({secs}s)" : $"⏳ {msg}";
-        }
-        else if (isErr)
-        {
-            statusStr = $"⚠ {sess!.ErrorMessage}";
-        }
-        else
-        {
-            statusStr = $"● {onlineState.GetLabel()}";
-            if (!string.IsNullOrEmpty(dev.SavedPassword))
-                statusStr += L10n.T("dev.saved_pw_tag");
-        }
-
-        SolidColorBrush statusBrush = isConn || (!isConnecting && !isErr && onlineState.IsOnline())
-            ? (SolidColorBrush)FindResource("OnlineGreen")
-            : isConnecting
-                ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(180, 83, 9))
-                : isErr
-                    ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(185, 28, 28))
-                    : (SolidColorBrush)FindResource("TextSecondary");
-
-        refs.StatusText.Text = statusStr;
-        refs.StatusText.ToolTip = statusStr;
-        refs.StatusText.Foreground = statusBrush;
-
-        if (refs.SelectSessionBtn != null)
-        {
-            refs.SelectSessionBtn.Content = L10n.F("dev.pick_apps_count", sess?.RemoteApps.Count ?? 0);
-        }
-    }
-
-    private void RebuildDrawerContents()
-    {
-        var activeSess = _state.ConnectedSessions.FirstOrDefault(s => s.Id == _state.SelectedSessionId)
-                         ?? _state.ConnectedSessions.FirstOrDefault();
-
-        string tabIdsSig = string.Join("\n", _state.ConnectedSessions.Select(s => s.Id));
-        if (tabIdsSig != _lastDrawerTabsSignature || DrawerSessionTabsPanel.Children.Count != _state.ConnectedSessions.Count)
-        {
-            _lastDrawerTabsSignature = tabIdsSig;
-            DrawerSessionTabsPanel.Children.Clear();
-            foreach (var sess in _state.ConnectedSessions)
-            {
-                bool selected = activeSess?.Id == sess.Id;
-                var tab = new System.Windows.Controls.Button
-                {
-                    Content = string.IsNullOrEmpty(sess.LinkBadge) ? sess.Alias : $"{sess.Alias} · {sess.LinkBadge}",
-                    Margin = new Thickness(0, 0, 6, 0),
-                    Padding = new Thickness(11, 4, 11, 4),
-                    FontSize = 11.5,
-                    Style = (Style)FindResource(selected ? "PrimaryButtonStyle" : "SecondaryButtonStyle")
-                };
-                string sid = sess.Id;
-                tab.Click += (_, _) => _state.SelectedSessionId = sid;
-                DrawerSessionTabsPanel.Children.Add(tab);
-            }
-        }
-        else
-        {
-            for (int i = 0; i < _state.ConnectedSessions.Count; i++)
-            {
-                var sess = _state.ConnectedSessions[i];
-                if (DrawerSessionTabsPanel.Children[i] is System.Windows.Controls.Button tab)
-                {
-                    bool selected = activeSess?.Id == sess.Id;
-                    string label = string.IsNullOrEmpty(sess.LinkBadge) ? sess.Alias : $"{sess.Alias} · {sess.LinkBadge}";
-                    if (!Equals(tab.Content, label))
-                        tab.Content = label;
-                    tab.Style = (Style)FindResource(selected ? "PrimaryButtonStyle" : "SecondaryButtonStyle");
-                }
-            }
-        }
-
-        if (_isDrawerCollapsed || activeSess == null)
-        {
-            if (_lastDrawerAppsSignature != "__collapsed__")
-            {
-                DrawerAppsWrapPanel.Children.Clear();
-                _lastDrawerAppsSignature = "__collapsed__";
-            }
-            return;
-        }
-
-        bool switchedSession = _lastDrawerActiveSessionId != activeSess.Id;
-        _lastDrawerActiveSessionId = activeSess.Id;
-
-        if (activeSess.IsConnecting)
-        {
-            int secs = activeSess.ElapsedConnectingSeconds;
-            string msg = secs > 0
-                ? L10n.F("dev.drawer_conn_sec", activeSess.Alias, activeSess.StatusMessage, secs)
-                : L10n.F("dev.drawer_conn", activeSess.Alias, activeSess.StatusMessage);
-            string connSig = $"__conn__\t{activeSess.Id}\t{msg}";
-            if (connSig == _lastDrawerAppsSignature)
-                return;
-            _lastDrawerAppsSignature = connSig;
-            DrawerAppsWrapPanel.Children.Clear();
-            DrawerAppsWrapPanel.Children.Add(new TextBlock
-            {
-                Text = msg,
-                FontSize = 12.5,
-                Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(180, 83, 9)),
-                Margin = new Thickness(8)
-            });
-            return;
-        }
-
-        if (activeSess.RemoteApps.Count == 0)
-        {
-            string syncMsg = L10n.F("dev.drawer_syncing", activeSess.Alias);
-            string syncSig = $"__sync__\t{activeSess.Id}\t{syncMsg}";
-            if (syncSig == _lastDrawerAppsSignature)
-                return;
-            _lastDrawerAppsSignature = syncSig;
-            DrawerAppsWrapPanel.Children.Clear();
-            DrawerAppsWrapPanel.Children.Add(new TextBlock
-            {
-                Text = syncMsg,
-                FontSize = 12.5,
-                Foreground = (SolidColorBrush)FindResource("TextSecondary"),
-                Margin = new Thickness(8)
-            });
-            return;
-        }
-
-        string appsSig = $"{activeSess.Id}\t{activeSess.IconRevision}\n" + string.Join(
-            "\n",
-            activeSess.RemoteApps.Select(a => $"{a.BundleId}\t{a.Name}\t{a.WindowCount}")
-        );
-        if (appsSig == _lastDrawerAppsSignature)
-            return;
-        _lastDrawerAppsSignature = appsSig;
-
-        DrawerAppsWrapPanel.Children.Clear();
-        foreach (var app in activeSess.RemoteApps)
-        {
-            var appCard = new Border
-            {
-                Width = 240,
-                Margin = new Thickness(0, 0, 10, 10),
-                Padding = new Thickness(10, 7, 10, 7),
-                CornerRadius = new CornerRadius(8),
-                Background = (SolidColorBrush)FindResource("SubtleSurfaceBg"),
-                BorderBrush = (SolidColorBrush)FindResource("CardBorder"),
-                BorderThickness = new Thickness(1)
-            };
-            var row = new Grid();
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            if (app.DisplayIcon != null)
-            {
-                var img = new System.Windows.Controls.Image
-                {
-                    Source = app.DisplayIcon,
-                    Width = 28,
-                    Height = 28,
-                    Margin = new Thickness(0, 0, 8, 0)
-                };
-                RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
-                Grid.SetColumn(img, 0);
-                row.Children.Add(img);
-            }
-
-            var txt = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            txt.Children.Add(new TextBlock { Text = app.Name, FontSize = 12.5, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
-            txt.Children.Add(new TextBlock { Text = L10n.F("dev.app_win_count", app.WindowCount), FontSize = 10.5, Foreground = (SolidColorBrush)FindResource("TextSecondary") });
-            Grid.SetColumn(txt, 1);
-            row.Children.Add(txt);
-
-            var openBtn = new System.Windows.Controls.Button
-            {
-                Content = L10n.T("btn.open"),
-                Padding = new Thickness(10, 4, 10, 4),
-                FontSize = 11.5,
-                VerticalAlignment = VerticalAlignment.Center,
-                Style = (Style)FindResource("PrimaryButtonStyle")
-            };
-            var capturedApp = app;
-            var capturedSess = activeSess;
-            openBtn.Click += (_, _) => capturedSess.OpenApp(capturedApp);
-            Grid.SetColumn(openBtn, 2);
-            row.Children.Add(openBtn);
-
-            appCard.Child = row;
-            DrawerAppsWrapPanel.Children.Add(appCard);
-        }
-
-        if (switchedSession)
-        {
-            DrawerAppsScroller.ScrollToTop();
-        }
     }
 
     private void RebuildTrustedPeersCard()
@@ -1982,8 +634,6 @@ public partial class MainWindow : Window
 
     private void CloseWindow_Click(object sender, RoutedEventArgs e) => Close();
 
-    private void NavRemoteBtn_Click(object sender, RoutedEventArgs e) => _state.SelectedTab = SidebarTab.RemoteHome;
-    private void NavDevicesBtn_Click(object sender, RoutedEventArgs e) => _state.SelectedTab = SidebarTab.DeviceList;
     private void NavDiagnosticsBtn_Click(object sender, RoutedEventArgs e)
     {
         if (string.IsNullOrEmpty(_state.DiagSelectedDeviceId) || _state.SelectedDiagnosticDevice == null)
@@ -2000,7 +650,6 @@ public partial class MainWindow : Window
 
     private void ToggleHostBtn_Click(object sender, RoutedEventArgs e) => ToggleHostWithAntiFraudCheck();
     private void StartHostBtn_Click(object sender, RoutedEventArgs e) => StartHostWithAntiFraudCheck();
-    private void DisconnectAllBtn_Click(object sender, RoutedEventArgs e) => _state.DisconnectAllClientSessions();
 
     public void ToggleHostWithAntiFraudCheck()
     {
@@ -2052,9 +701,15 @@ public partial class MainWindow : Window
         _state.StartHost();
     }
 
-    private void CopyMyCodeBtn_Click(object sender, RoutedEventArgs e) => _state.CopyMyDeviceCode();
-    private void CopyInviteBtn_Click(object sender, RoutedEventArgs e) => _state.CopyInvitationBundle();
-    private void CopyTicketBtn_Click(object sender, RoutedEventArgs e) => _state.CopyMyHostTicket();
+    private void CopyMyCodeBtn_Click(object sender, RoutedEventArgs e) => CopyWithToast(_state.CopyMyDeviceCode);
+    private void CopyInviteBtn_Click(object sender, RoutedEventArgs e) => CopyWithToast(_state.CopyInvitationBundle);
+    private void CopyTicketBtn_Click(object sender, RoutedEventArgs e) => CopyWithToast(_state.CopyMyHostTicket);
+
+    private void CopyWithToast(Action copy)
+    {
+        copy();
+        ShowToast(_state.StatusLog);
+    }
 
     private void HostPinBox_TextChanged(object sender, TextChangedEventArgs e)
     {
@@ -2102,10 +757,10 @@ public partial class MainWindow : Window
                     && !captured.Target.Contains(':')
                     && !DeviceCodeFormatter.IsDeviceCodeLike(captured.Target)
                     && !captured.Target.StartsWith("openuu://", StringComparison.OrdinalIgnoreCase);
-                _state.QuickConnectTarget = isDirectCustomPort
+                string target = isDirectCustomPort
                     ? $"{captured.Target}:{captured.Port}"
                     : DeviceCodeFormatter.FormatInput(captured.Target);
-                _state.QuickConnectPassword = captured.SavedPassword;
+                _state.PrepareQuickConnect(target, captured.SavedPassword);
                 SyncAllFromState();
             };
             menu.Items.Add(mi);
@@ -2158,26 +813,15 @@ public partial class MainWindow : Window
         }
     }
 
-    private void QuickConnectAppsBtn_Click(object sender, RoutedEventArgs e)
-    {
-        _state.QuickConnectTarget = QuickTargetBox.Text;
-        _state.QuickConnectPassword = _state.IsQuickPasswordRevealed ? QuickPasswordBox.Text : QuickPasswordSecureBox.Password;
-        _state.ConnectFromQuickInput(autoOpenDesktop: false);
-    }
-
-    private void QuickConnectDesktopBtn_Click(object sender, RoutedEventArgs e)
-    {
-        _state.QuickConnectTarget = QuickTargetBox.Text;
-        _state.QuickConnectPassword = _state.IsQuickPasswordRevealed ? QuickPasswordBox.Text : QuickPasswordSecureBox.Password;
-        _state.ConnectFromQuickInput(autoOpenDesktop: true);
-    }
+    private void QuickConnectAppsBtn_Click(object sender, RoutedEventArgs e) => QuickConnect(openDesktop: false);
+    private void QuickConnectDesktopBtn_Click(object sender, RoutedEventArgs e) => QuickConnect(openDesktop: true);
 
     private void AddDeviceBtn_Click(object sender, RoutedEventArgs e)
     {
         var dlg = new DeviceEditorDialog(null) { Owner = this };
         if (dlg.ShowDialog() == true)
         {
-            _state.DeviceBook.AddOrUpdateDevice(
+            var added = _state.DeviceBook.AddOrUpdateDevice(
                 alias: dlg.ResultAlias,
                 target: dlg.ResultTarget,
                 port: dlg.ResultPort,
@@ -2187,6 +831,7 @@ public partial class MainWindow : Window
                 notes: dlg.ResultNotes
             );
             _state.ProbeAllSavedDevicesNow();
+            SelectDevice(added.Id);
         }
     }
 
@@ -2215,90 +860,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void DeviceSearchBox_TextChanged(object sender, TextChangedEventArgs e)
-    {
-        if (_syncingUi || !IsInitialized) return;
-        RebuildDeviceBookPage();
-    }
     private void RefreshOnlineBtn_Click(object sender, RoutedEventArgs e) => _state.ProbeAllSavedDevicesNow();
-
-    private void DrawerRefreshAppsBtn_Click(object sender, RoutedEventArgs e)
-    {
-        var active = _state.ConnectedSessions.FirstOrDefault(s => s.Id == _state.SelectedSessionId)
-                     ?? _state.ConnectedSessions.FirstOrDefault();
-        active?.RefreshApps();
-    }
-
-    private void DrawerCollapseBtn_Click(object sender, RoutedEventArgs e)
-    {
-        if (!_isDrawerCollapsed && DrawerContentRow.ActualHeight > 56.0)
-        {
-            _state.DrawerHeight = ClampDrawerHeight(DrawerContentRow.ActualHeight);
-        }
-        _isDrawerCollapsed = !_isDrawerCollapsed;
-        RebuildDeviceBookPage();
-    }
-
-    private void DrawerGridSplitter_DragStarted(object sender, System.Windows.Controls.Primitives.DragStartedEventArgs e)
-    {
-        _isDraggingDrawerSplitter = true;
-        if (_isDrawerCollapsed)
-        {
-            _isDrawerCollapsed = false;
-            DrawerCollapseBtn.Content = "▾";
-            RebuildDrawerContents();
-        }
-    }
-
-    private void DrawerGridSplitter_DragDelta(object sender, System.Windows.Controls.Primitives.DragDeltaEventArgs e)
-    {
-        if (_isDrawerCollapsed && DrawerContentRow.ActualHeight > 56.0)
-        {
-            _isDrawerCollapsed = false;
-            DrawerCollapseBtn.Content = "▾";
-            RebuildDrawerContents();
-        }
-    }
-
-    private void DrawerGridSplitter_DragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
-    {
-        _isDraggingDrawerSplitter = false;
-        if (_state.ConnectedSessions.Count == 0)
-            return;
-
-        double finalH = DrawerContentRow.ActualHeight;
-        DevicesGridRow.Height = new GridLength(1, GridUnitType.Star);
-        if (finalH <= 56.0)
-        {
-            _isDrawerCollapsed = true;
-            DrawerContentRow.Height = new GridLength(42);
-            DrawerCollapseBtn.Content = "▴";
-        }
-        else
-        {
-            _isDrawerCollapsed = false;
-            double clamped = ClampDrawerHeight(finalH);
-            _state.DrawerHeight = clamped;
-            DrawerContentRow.Height = new GridLength(clamped);
-            DrawerCollapseBtn.Content = "▾";
-        }
-        RebuildDrawerContents();
-    }
-
-    private void DrawerGridSplitter_MouseDoubleClick(object sender, MouseButtonEventArgs e)
-    {
-        if (_state.ConnectedSessions.Count == 0)
-            return;
-
-        _isDraggingDrawerSplitter = false;
-        _isDrawerCollapsed = false;
-        _state.DrawerHeight = 215.0;
-        DevicesGridRow.Height = new GridLength(1, GridUnitType.Star);
-        DrawerContentRow.Height = new GridLength(ClampDrawerHeight(215.0));
-        DrawerCollapseBtn.Content = "▾";
-        RebuildDrawerContents();
-        e.Handled = true;
-    }
 
     private void LanguageCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {

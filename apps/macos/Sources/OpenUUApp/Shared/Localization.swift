@@ -1028,7 +1028,7 @@ enum L10n {
         "quality.smooth": Entry(zhHans: "流畅", zhHant: "流暢", en: "Smooth"),
         "quality.low": Entry(zhHans: "极速", zhHant: "極速", en: "Fast"),
         "quality.auto.detail": Entry(zhHans: "智能降画质提速（随网络延迟自动调节）", zhHant: "智慧降畫質提速（隨網路延遲自動調節）", en: "Adaptive quality based on network latency"),
-        "quality.high.detail": Entry(zhHans: "高清锐利（最高 2560P · 60帧）", zhHant: "高清銳利（最高 2560P · 60fps）", en: "Crisp HD (up to 2560P · 60 FPS)"),
+        "quality.high.detail": Entry(zhHans: "高清锐利（最高 4K · 60帧）", zhHant: "高清銳利（最高 4K · 60fps）", en: "Crisp HD (up to 4K · 60 FPS)"),
         "quality.locked.detail": Entry(zhHans: "固定原画分辨率（长边最高 2560 像素），弱网时优先降帧", zhHant: "固定原畫解析度（長邊最高 2560 像素），網路不穩時優先降低影格率", en: "Keeps resolution fixed up to 2560 px on the long edge. Slower connections reduce the frame rate."),
         "quality.balanced.detail": Entry(zhHans: "清晰均衡（1080P · 45帧）", zhHant: "清晰均衡（1080P · 45fps）", en: "Balanced clarity (1080P · 45 FPS)"),
         "quality.smooth.detail": Entry(zhHans: "降画质省流（720P · 30帧）", zhHant: "降畫質省流（720P · 30fps）", en: "Data saver (720P · 30 FPS)"),
@@ -1227,7 +1227,7 @@ enum L10n {
         "net.selfhost_prompt": Entry(
             zhHans: """
             请帮我部署一套私有的 串门 跨网寻址（Coord）与打洞中继（Relay）服务器。
-            开源仓库地址：https://github.com/onekb/OpenUU （请先拉取或阅读仓库下的 deploy/ 目录与 README.md）。
+            开源仓库地址：https://github.com/appdev/SoloPane （请先拉取或阅读仓库下的 deploy/ 目录与 README.md）。
 
             部署要求：
             1. 云服务器方案请参考 `deploy/docker-compose.yml`、`deploy/Dockerfile.coord` 与 `deploy/Caddyfile`；零暴露公网 IP 方案请参考 `deploy/cloudflare-worker` 与 `deploy/cloudflare-relay-worker`（Cloudflare Workers + D1 + Tunnel）。
@@ -1237,7 +1237,7 @@ enum L10n {
             """,
             zhHant: """
             請幫我部署一套私有的 串門 跨網尋址（Coord）與打洞中繼（Relay）伺服器。
-            開源倉庫位址：https://github.com/onekb/OpenUU （請先拉取或閱讀倉庫下的 deploy/ 目錄與 README.md）。
+            開源倉庫位址：https://github.com/appdev/SoloPane （請先拉取或閱讀倉庫下的 deploy/ 目錄與 README.md）。
 
             部署要求：
             1. 雲端伺服器方案請參考 `deploy/docker-compose.yml`、`deploy/Dockerfile.coord` 與 `deploy/Caddyfile`；零暴露公網 IP 方案請參考 `deploy/cloudflare-worker` 與 `deploy/cloudflare-relay-worker`（Cloudflare Workers + D1 + Tunnel）。
@@ -1247,7 +1247,7 @@ enum L10n {
             """,
             en: """
             Please help me deploy a private SoloPane Signaling (Coord) and Traversal/Relay server.
-            Repository: https://github.com/onekb/OpenUU (please clone or inspect `deploy/` and `README.md` first).
+            Repository: https://github.com/appdev/SoloPane (please clone or inspect `deploy/` and `README.md` first).
 
             Requirements:
             1. For a VPS/cloud server, refer to `deploy/docker-compose.yml`, `deploy/Dockerfile.coord`, and `deploy/Caddyfile`. For a zero-exposed-IP setup, refer to `deploy/cloudflare-worker` and `deploy/cloudflare-relay-worker` (Cloudflare Workers + D1 + Tunnel).
@@ -1312,14 +1312,6 @@ enum L10n {
         ),
         "upd.phase.mounted_open": Entry(zhHans: "已挂载更新镜像，正在打开安装目录...", zhHant: "已掛載更新映像檔，正在開啟安裝目錄...", en: "Update image mounted, opening installer..."),
         "upd.phase.replacing": Entry(zhHans: "正在替换 串门 (%@) 并自动重启...", zhHant: "正在替換 串門 (%@) 並自動重啟...", en: "Installing SoloPane (%@) and relaunching..."),
-        "upd.mirror.testing": Entry(zhHans: "正在测速下载线路…", zhHant: "正在測速下載線路…", en: "Testing download mirrors…"),
-        "upd.mirror.selected": Entry(zhHans: "最快线路：%@", zhHant: "最快線路：%@", en: "Fastest mirror: %@"),
-        "upd.mirror.untested": Entry(zhHans: "测速未完成，正在尝试 %@", zhHant: "測速未完成，正在嘗試 %@", en: "Speed test inconclusive — trying %@"),
-        "upd.mirror.fallback": Entry(zhHans: "已切换到备用线路：%@", zhHant: "已切換到備用線路：%@", en: "Switched to backup mirror: %@"),
-        "upd.mirror.ms": Entry(zhHans: "%d ms", zhHant: "%d ms", en: "%d ms"),
-        "upd.mirror.outpaced": Entry(zhHans: "较慢", zhHant: "較慢", en: "Slower"),
-        "upd.mirror.unreachable": Entry(zhHans: "不可用", zhHant: "無法連線", en: "Unreachable"),
-        "upd.mirror.fastest": Entry(zhHans: "最快", zhHant: "最快", en: "Fastest"),
         "upd.sheet.found_title": Entry(zhHans: "发现新版本 %@", zhHant: "發現新版本 %@", en: "New Version Available: %@"),
         "upd.sheet.latest_title": Entry(zhHans: "当前已是最新版本", zhHant: "目前已是最新版本", en: "You're Up to Date"),
         "upd.sheet.current_badge": Entry(zhHans: "当前 %@", zhHant: "目前 %@", en: "Current %@"),

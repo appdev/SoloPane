@@ -8,7 +8,7 @@ use rand::RngCore;
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
-use tokio::time::{sleep_until, timeout, Instant};
+use tokio::time::{sleep_until, timeout, timeout_at, Instant};
 
 use super::{addr_priority, build_stun_binding_request, parse_stun_binding_response, STUN_SERVERS};
 
@@ -99,14 +99,25 @@ type Lookups = JoinSet<Option<(String, SocketAddr)>>;
 /// Send in socket order, then receive concurrently. Completion order says
 /// nothing about the router's allocation order. Repeat on a second destination
 /// to distinguish a sequential cone allocator from destination-dependent NAT.
-pub(crate) async fn punch_mappings(
+/// Enforces a total wall-clock cap while preserving any valid mappings already
+/// gathered before the deadline.
+pub(crate) async fn punch_mappings_with_timeout(
     sockets: &[Arc<UdpSocket>],
     providers: &[&str],
+    limit: Duration,
 ) -> Vec<[Option<SocketAddr>; 2]> {
+    if sockets.is_empty() {
+        return Vec::new();
+    }
+    let deadline = Instant::now() + limit;
     let mut lookups = resolve_all(providers);
     let mut requests: Vec<Vec<Request>> = (0..sockets.len()).map(|_| Vec::new()).collect();
     let mut servers = Vec::new();
-    while let Some(result) = lookups.join_next().await {
+    while let Some(result) = tokio::select! {
+        biased;
+        _ = sleep_until(deadline) => None,
+        res = lookups.join_next() => res,
+    } {
         let Ok(Some((name, to))) = result else {
             continue;
         };
@@ -114,87 +125,125 @@ pub(crate) async fn punch_mappings(
             continue;
         }
         servers.push(to.ip());
+        let mut timed_out = false;
         for (socket, batch) in sockets.iter().zip(&mut requests) {
             let tx_id = rand::random();
             let packet = build_stun_binding_request(&tx_id);
-            let failed = socket.send_to(&packet, to).await.is_err();
+            let failed = match timeout_at(deadline, socket.send_to(&packet, to)).await {
+                Ok(Ok(_)) => false,
+                Ok(Err(_)) => true,
+                Err(_) => {
+                    timed_out = true;
+                    true
+                }
+            };
             batch.push(Request {
                 name: name.clone(),
                 to,
                 tx_id,
                 answered: failed,
             });
+            if timed_out {
+                break;
+            }
         }
-        if servers.len() == 2 {
+        if timed_out || servers.len() == 2 {
             break;
         }
+    }
+    let mut mapped = vec![[None; 2]; sockets.len()];
+    if servers.is_empty() || Instant::now() >= deadline {
+        return mapped;
     }
     let mut readers = JoinSet::new();
     for (i, batch) in requests.into_iter().enumerate() {
         let socket = Arc::clone(&sockets[i]);
-        readers.spawn(async move { (i, punch_replies(&socket, batch).await) });
+        readers.spawn(async move { (i, punch_replies(&socket, batch, deadline).await) });
     }
-    let mut mapped = vec![[None; 2]; sockets.len()];
     while let Some(result) = readers.join_next().await {
         if let Ok((i, sample)) = result {
             mapped[i] = sample;
         }
     }
     // Replace a silent second provider as one ordered batch so port steps stay comparable.
-    if mapped.iter().any(|pair| matches!(pair, [Some(_), None])) {
-        while let Some(result) = lookups.join_next().await {
+    if Instant::now() < deadline && mapped.iter().any(|pair| matches!(pair, [Some(_), None])) {
+        while let Some(result) = tokio::select! {
+            biased;
+            _ = sleep_until(deadline) => None,
+            res = lookups.join_next() => res,
+        } {
             let Ok(Some((name, to))) = result else { continue };
             if servers.contains(&to.ip()) { continue; }
             let mut replacement = vec![None; sockets.len()];
             for (i, socket) in sockets.iter().enumerate() {
                 let tx_id = rand::random();
                 let packet = build_stun_binding_request(&tx_id);
-                if socket.send_to(&packet, to).await.is_err() { continue; }
+                match timeout_at(deadline, socket.send_to(&packet, to)).await {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(_)) => continue,
+                    Err(_) => break,
+                }
                 let request = Request { name: name.clone(), to, tx_id, answered: false };
                 let socket = Arc::clone(socket);
-                readers.spawn(async move { (i, punch_replies(&socket, vec![request]).await) });
+                readers.spawn(async move { (i, punch_replies(&socket, vec![request], deadline).await) });
             }
             while let Some(Ok((i, pair))) = readers.join_next().await {
                 replacement[i] = pair[0];
             }
             if replacement.iter().all(Option::is_some) {
                 for (pair, second) in mapped.iter_mut().zip(replacement) { pair[1] = second; }
+            } else {
+                // Keep valid fallback measurements for previously silent sockets without
+                // mixing partial replacement replies into the ordered series (`pair[1]`).
+                for (pair, second) in mapped.iter_mut().zip(replacement) {
+                    if *pair == [None; 2] && second.is_some() {
+                        pair[0] = second;
+                    }
+                }
             }
             break;
         }
     }
     // Fast DNS doesn't imply a working provider. Race the original server
     // list on silent sockets, without mixing retries into the ordered series.
-    let mut retries = JoinSet::new();
-    for (i, pair) in mapped.iter().enumerate() {
-        if *pair == [None; 2] {
-            let socket = Arc::clone(&sockets[i]);
-            let lookups = resolve_all(providers);
-            retries.spawn(async move {
-                let result = collect(
-                    &socket,
-                    lookups,
-                    Duration::ZERO,
-                    None,
-                    Duration::from_millis(420),
-                )
-                .await;
-                (i, result.samples.first().map(|s| s.addr))
-            });
+    let now = Instant::now();
+    if now < deadline {
+        let retry_deadline = deadline.min(now + Duration::from_millis(420));
+        let retry_limit = retry_deadline.saturating_duration_since(now);
+        let mut retries = JoinSet::new();
+        for (i, pair) in mapped.iter().enumerate() {
+            if *pair == [None; 2] {
+                let socket = Arc::clone(&sockets[i]);
+                let lookups = resolve_all(providers);
+                retries.spawn(async move {
+                    let sample = timeout_at(
+                        retry_deadline,
+                        collect(&socket, lookups, Duration::ZERO, None, retry_limit),
+                    )
+                    .await
+                    .ok()
+                    .and_then(|result| result.samples.first().map(|s| s.addr));
+                    (i, sample)
+                });
+            }
         }
-    }
-    while let Some(result) = retries.join_next().await {
-        if let Ok((i, sample)) = result {
-            mapped[i][0] = sample;
+        while let Some(result) = retries.join_next().await {
+            if let Ok((i, sample)) = result {
+                mapped[i][0] = sample;
+            }
         }
     }
     mapped
 }
 
-async fn punch_replies(socket: &UdpSocket, mut batch: Vec<Request>) -> [Option<SocketAddr>; 2] {
+async fn punch_replies(
+    socket: &UdpSocket,
+    mut batch: Vec<Request>,
+    hard_deadline: Instant,
+) -> [Option<SocketAddr>; 2] {
     let mut found = [None; 2];
     let mut buf = [0u8; 2048];
-    let mut deadline = Instant::now() + REPLY_LIMIT;
+    let mut deadline = (Instant::now() + REPLY_LIMIT).min(hard_deadline);
     let mut replies = None;
     while batch.iter().any(|r| !r.answered) {
         tokio::select! {
@@ -731,9 +780,104 @@ mod tests {
                 .await
                 .unwrap();
         };
-        let (samples, _) = tokio::join!(punch_replies(&client, batch), respond);
+        let (samples, _) = tokio::join!(
+            punch_replies(&client, batch, Instant::now() + Duration::from_secs(2)),
+            respond
+        );
         assert_eq!(samples.map(|a| a.unwrap().port()), [4000, 4001]);
         assert_eq!(DIAL_GRACE, Duration::from_millis(95));
+    }
+
+    #[tokio::test]
+    async fn punch_timeout_preserves_partial_valid_mappings_and_rejects_spoofed_replies() {
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let spoof = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let name = server.local_addr().unwrap().to_string();
+        let mut sockets = Vec::new();
+        for _ in 0..3 {
+            sockets.push(Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap()));
+        }
+        let s0_addr = sockets[0].local_addr().unwrap();
+        let s1_addr = sockets[1].local_addr().unwrap();
+        let respond = async {
+            let mut got = Vec::new();
+            for _ in 0..3 {
+                let mut req = [0u8; 20];
+                let (_, from) = server.recv_from(&mut req).await.unwrap();
+                got.push((from, req));
+            }
+            for (from, req) in got {
+                if from == s0_addr {
+                    // Spoofed source and wrong transaction ID must still be rejected.
+                    spoof.send_to(&reply(&req, 5111), from).await.unwrap();
+                    let mut bad_tx = req;
+                    bad_tx[8] ^= 0xFF;
+                    server.send_to(&reply(&bad_tx, 5222), from).await.unwrap();
+                    server.send_to(&reply(&req, 5000), from).await.unwrap();
+                } else if from == s1_addr {
+                    // Slow socket responds before the 180ms cap; socket 2 stays silent.
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    server.send_to(&reply(&req, 5001), from).await.unwrap();
+                }
+            }
+        };
+        let names = [name.as_str()];
+        let start = Instant::now();
+        let (result, _) = timeout(Duration::from_secs(2), async {
+            tokio::join!(
+                punch_mappings_with_timeout(&sockets, &names, Duration::from_millis(180)),
+                respond
+            )
+        })
+        .await
+        .unwrap();
+        assert!(start.elapsed() < Duration::from_millis(500));
+        assert_eq!(result[0][0].unwrap().port(), 5000);
+        assert!(result[0][1].is_none());
+        assert_eq!(result[1][0].unwrap().port(), 5001);
+        assert!(result[1][1].is_none());
+        assert_eq!(result[2], [None, None]);
+    }
+
+    #[tokio::test]
+    async fn punch_retry_respects_total_budget_and_keeps_slot_one_clean() {
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let name = server.local_addr().unwrap().to_string();
+        let sockets = vec![
+            Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap()),
+            Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap()),
+        ];
+        let s0_addr = sockets[0].local_addr().unwrap();
+        let s1_addr = sockets[1].local_addr().unwrap();
+        let respond = async {
+            // Initial batch: answer only socket 0; drop socket 1 so it enters retry.
+            for _ in 0..2 {
+                let mut req = [0u8; 20];
+                let (_, from) = server.recv_from(&mut req).await.unwrap();
+                if from == s0_addr {
+                    server.send_to(&reply(&req, 6000), from).await.unwrap();
+                }
+            }
+            // Retry batch for silent socket 1: answer within remaining total budget.
+            let mut req = [0u8; 20];
+            let (_, from) = server.recv_from(&mut req).await.unwrap();
+            assert_eq!(from, s1_addr);
+            server.send_to(&reply(&req, 6001), from).await.unwrap();
+        };
+        let names = [name.as_str()];
+        let (result, _) = timeout(Duration::from_secs(2), async {
+            tokio::join!(
+                punch_mappings_with_timeout(&sockets, &names, Duration::from_millis(900)),
+                respond
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(result[0][0].unwrap().port(), 6000);
+        assert!(result[0][1].is_none());
+        // Retry result stays in slot 0 (never pollutes slot 1 for batch prediction).
+        assert_eq!(result[1][0].unwrap().port(), 6001);
+        assert!(result[1][1].is_none());
     }
 
     #[tokio::test]
@@ -757,7 +901,10 @@ mod tests {
         };
         let names = [name.as_str()];
         let (result, _) = timeout(Duration::from_secs(2), async {
-            tokio::join!(punch_mappings(&sockets, &names), respond)
+            tokio::join!(
+                punch_mappings_with_timeout(&sockets, &names, Duration::from_secs(1)),
+                respond
+            )
         })
         .await
         .unwrap();

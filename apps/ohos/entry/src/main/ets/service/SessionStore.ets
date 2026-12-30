@@ -951,7 +951,7 @@ export class SessionStore {
       this.prefs.qualityMode,
       locked ? 2560 : 0,
       locked ? 60 : 0,
-      locked ? 8500 : 0,
+      locked ? 30000 : 0,
       !locked && this.prefs.preferHevc && !this.hevcUnsupported,
       this.hevcUnsupported
     );

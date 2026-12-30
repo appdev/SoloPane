@@ -495,9 +495,6 @@ final class MobileSessionViewModel: ObservableObject {
         appendLog(L10n.f("vm.core_ready", finalDeviceName, MobileAppVersion.display))
 
         #if !OPENUU_APP_STORE
-        updater.coordURLProvider = { [weak self] in
-            self?.wanConfig.coord_url ?? OpenUUConstants.defaultCoordURL
-        }
         updater.onLog = { [weak self] msg in
             self?.appendLog(L10n.f("vm.upd_prefix", msg))
         }
@@ -1112,7 +1109,9 @@ final class MobileSessionViewModel: ObservableObject {
 
     func syncStreamQualityToHost(force: Bool = false) {
         guard phase.isConnected else { return }
-        let resolved = streamQualityPreset.resolveForLink(linkMode: currentLinkMode, rttMs: linkRttMs)
+        let resolved = streamQualityPreset.resolveForLink(
+            linkMode: currentLinkMode, rttMs: linkRttMs, webrtc: currentLinkTransport == "webrtc"
+        )
         if !force && resolved == lastSentStreamQuality { return }
         lastSentStreamQuality = resolved
         bridge.sendStreamQuality(resolved)

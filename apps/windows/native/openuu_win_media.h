@@ -24,6 +24,17 @@ typedef struct OpenUUWaveOutPlayer OpenUUWaveOutPlayer;
 /// Initialize Media Foundation for the current process. Safe to call multiple times.
 OPENUU_MEDIA_API int32_t openuu_media_startup(void);
 
+/// Read-only probe of registered Media Foundation video encoders without activating any MFT
+/// or allocating encoder/GPU resources.
+/// Writes non-negative counts for registered H.264 hardware, HEVC hardware, and H.264 software
+/// MFTs (any output pointer may be NULL).
+/// Returns 0 on success, <0 if COM/Media Foundation initialization or enumeration fails.
+OPENUU_MEDIA_API int32_t openuu_probe_video_encoder_mfts(
+    int32_t *out_h264_hw_count,
+    int32_t *out_hevc_hw_count,
+    int32_t *out_h264_sw_count
+);
+
 /// Create a low-latency H.264 (codec=1) or HEVC (codec=2, auto-falls back to H.264 if unavailable) encoder.
 /// Writes the actual negotiated codec (1=H.264, 2=HEVC) into `*out_actual_codec` and hardware flag into `*out_is_hw`.
 OPENUU_MEDIA_API OpenUUWinEncoder *openuu_encoder_create(
@@ -32,6 +43,17 @@ OPENUU_MEDIA_API OpenUUWinEncoder *openuu_encoder_create(
     int32_t fps,
     int32_t bitrate_bps,
     uint8_t preferred_codec,
+    uint8_t *out_actual_codec,
+    uint8_t *out_is_hw
+);
+
+/// Create a synchronous software-only H.264 encoder (skips hardware MFTs and HEVC).
+/// Writes the actual codec (1=H.264) into `*out_actual_codec` and 0 into `*out_is_hw`.
+OPENUU_MEDIA_API OpenUUWinEncoder *openuu_encoder_create_software(
+    int32_t width,
+    int32_t height,
+    int32_t fps,
+    int32_t bitrate_bps,
     uint8_t *out_actual_codec,
     uint8_t *out_is_hw
 );
@@ -65,7 +87,8 @@ OPENUU_MEDIA_API int32_t openuu_encoder_attach_dxgi(
 
 /// Capture and encode the latest DXGI desktop frame directly on the GPU (zero CPU readback),
 /// including GPU HDR->SDR tone-mapping when the display is FP16/HDR.
-/// Returns: >0 encoded bytes, 0 unchanged/no output, -10 secure desktop, -20 GPU path unavailable (fallback to CPU).
+/// Returns: >0 encoded bytes, 0 unchanged/no output, -6 output buffer too small, -10 secure desktop,
+/// -20 GPU path unavailable (fallback to CPU), -21 MFT hard error after D3D11 detach.
 OPENUU_MEDIA_API int32_t openuu_encoder_encode_dxgi(
     OpenUUWinEncoder *enc,
     OpenUUDxgiCapturer *cap,

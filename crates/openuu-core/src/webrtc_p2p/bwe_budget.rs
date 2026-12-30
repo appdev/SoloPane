@@ -27,7 +27,7 @@ const LOW_RECOVERY_CAP_KBPS: u32 = 5_000;
 pub const DEFAULT_QUALITY_CAP_KBPS: u32 = 30_000;
 /// Minimum per-window bitrate when splitting across multiple active windows.
 pub const PER_WINDOW_MIN_KBPS: u32 = 500;
-/// Resolution/FPS hints carried in CC budgets (hosts must adjust bitrate only when `cc == true`).
+/// Defaults before the host monitor applies Auto's stable capture limits.
 const BUDGET_EDGE: u32 = 2560;
 const BUDGET_FPS: u32 = 60;
 
@@ -259,14 +259,88 @@ impl RtpRate {
             max_long_edge: BUDGET_EDGE,
             max_fps: BUDGET_FPS,
             max_bitrate_kbps: crate::transport::window_share(total, active_windows, focused).max(PER_WINDOW_MIN_KBPS),
+            total_bitrate_kbps: total,
             cc: true,
         }
+    }
+}
+
+// Changing capture size can force an IDR. Bitrate follows congestion immediately,
+// while Auto waits for a sustained change in this window's usable share.
+#[derive(Default)]
+pub(crate) struct AutoCapture {
+    tier: Option<usize>,
+    pending: Option<(usize, Instant)>,
+}
+
+impl AutoCapture {
+    pub(crate) fn apply(&mut self, mut budget: RelayBudget, now: Instant) -> RelayBudget {
+        if !budget.cc || budget.max_bitrate_kbps == 0 {
+            *self = Self::default();
+            return budget;
+        }
+        // Encoder kbps after transport overhead, long edge, fps.
+        const TIERS: [(u32, u32, u32); 7] = [
+            (0, 1280, 24), (3_000, 1920, 30), (5_000, 1920, 45),
+            (8_000, 2560, 45), (12_000, 2560, 60),
+            (20_000, 3840, 45), (30_000, 3840, 60),
+        ];
+        let kbps = budget.max_bitrate_kbps;
+        let target = TIERS.partition_point(|&(min, _, _)| kbps >= min) - 1;
+        let current = self.tier.get_or_insert(target.min(4));
+        if target == *current {
+            self.pending = None;
+        } else {
+            let (next, since) = self.pending.get_or_insert((target, now));
+            if (*next > *current) != (target > *current) {
+                *since = now;
+                *next = target;
+            }
+            // A higher estimate must not inherit time spent at a lower tier.
+            *next = if target > *current { (*next).min(target) } else { target };
+            let hold = if *next < *current { 1 } else if *next >= 5 { 5 } else { 2 };
+            if now.saturating_duration_since(*since) >= Duration::from_secs(hold) {
+                *current = *next;
+                self.pending = None;
+            }
+        }
+        (_, budget.max_long_edge, budget.max_fps) = TIERS[*current];
+        budget
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_capture_tracks_sustained_window_budget_and_resets_on_fallback() {
+        let start = Instant::now();
+        let mut capture = AutoCapture::default();
+        let mut sample = |ms, kbps| {
+            let budget = RelayBudget {
+                max_bitrate_kbps: kbps, total_bitrate_kbps: 30_000, cc: true,
+                ..Default::default()
+            };
+            let out = capture.apply(budget, start + Duration::from_millis(ms));
+            assert_eq!(out.max_bitrate_kbps, kbps);
+            assert_eq!(out.total_bitrate_kbps, 30_000);
+            (out.max_long_edge, out.max_fps)
+        };
+        assert_eq!(sample(0, 3_000), (1920, 30));
+        assert_eq!(sample(50, 8_000), (1920, 30));
+        assert_eq!(sample(2050, 10_000), (2560, 45));
+        assert_eq!(sample(2100, 2_000), (2560, 45));
+        assert_eq!(sample(2400, 8_000), (2560, 45));
+        assert_eq!(sample(2500, 20_000), (2560, 45));
+        assert_eq!(sample(7499, 20_000), (2560, 45));
+        assert_eq!(sample(7500, 20_000), (3840, 45));
+        assert_eq!(sample(7600, 5_000), (3840, 45));
+        assert_eq!(sample(8600, 5_000), (1920, 45));
+        let relay = RelayBudget { max_fps: 18, max_long_edge: 960, ..Default::default() };
+        assert_eq!(capture.apply(relay, start + Duration::from_secs(9)), relay);
+        assert_eq!(capture.tier, None);
+    }
 
     #[test]
     fn probe_spike_does_not_skip_tiers_and_cap_disables_probing() {
@@ -334,6 +408,10 @@ mod tests {
         assert_eq!(rate.split_budget(2, true).max_bitrate_kbps, 10_000);
         assert_eq!(rate.split_budget(1, true).max_bitrate_kbps, 13_000);
         assert_eq!(rate.split_budget(100, true).max_bitrate_kbps, PER_WINDOW_MIN_KBPS);
+        // Opening windows changes the shares, not what the link can carry.
+        for windows in [1, 2, 100] {
+            assert_eq!(rate.split_budget(windows, true).total_bitrate_kbps, 13_000);
+        }
     }
 
     #[test]

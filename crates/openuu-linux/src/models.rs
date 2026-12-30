@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -62,6 +63,9 @@ impl StreamNetworkTier {
 pub struct ClientStreamQualityConfig {
     #[serde(skip)]
     pub cc: bool,
+    /// Set by the host while High quality may use the native size (up to 3840 px).
+    #[serde(skip)]
+    pub native_detail: bool,
     pub mode: u32, // 0=Auto, 1=High, 2=Balanced, 3=Smooth, 4=Low, 5=Locked Original
     pub max_long_edge: u32,
     pub max_fps: u32,
@@ -74,6 +78,7 @@ impl Default for ClientStreamQualityConfig {
     fn default() -> Self {
         Self {
             cc: false,
+            native_detail: false,
             mode: 0,
             max_long_edge: 0,
             max_fps: 0,
@@ -91,7 +96,7 @@ impl ClientStreamQualityConfig {
                 mode,
                 max_long_edge: 2560,
                 max_fps: 60,
-                max_bitrate_kbps: 8500,
+                max_bitrate_kbps: 30_000,
                 ..Self::default()
             },
             0..=4 => Self { mode, ..Self::default() },
@@ -105,6 +110,9 @@ pub struct RelayBudget {
     pub max_long_edge: u32,
     pub max_fps: u32,
     pub max_bitrate_kbps: u32,
+    /// What the whole link can carry. `max_bitrate_kbps` is one window's share of it.
+    #[serde(default)]
+    pub total_bitrate_kbps: u32,
     #[serde(default)]
     pub cc: bool,
 }
@@ -118,7 +126,7 @@ impl RelayBudget {
             }
         }
         q.cc = self.cc;
-        if !self.cc {
+        if !self.cc || q.mode == 0 {
             if q.mode != LOCKED_ORIGINAL {
                 q.max_long_edge = cap(q.max_long_edge, self.max_long_edge);
             }
@@ -126,6 +134,29 @@ impl RelayBudget {
         }
         q.max_bitrate_kbps = cap(q.max_bitrate_kbps, self.max_bitrate_kbps);
         q
+    }
+}
+
+/// Decides when High quality may leave the 2560 px cap on a direct link. Every size change
+/// costs an IDR, so 20 Mbps has to hold for 5 s first, and only a drop below 15 Mbps goes back.
+/// Feed it the budget of the whole link: a menu or a second window shrinks the shares, not the link.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeDetailGate {
+    open: bool,
+    fast_since: Option<Instant>,
+}
+
+impl NativeDetailGate {
+    pub fn is_open(&self, now: Instant) -> bool {
+        self.open
+            || self
+                .fast_since
+                .is_some_and(|t| now.saturating_duration_since(t) >= Duration::from_secs(5))
+    }
+
+    pub fn update(&mut self, kbps: u32, now: Instant) {
+        self.open = self.is_open(now) && kbps >= 15_000;
+        self.fast_since = (kbps >= 20_000).then(|| self.fast_since.unwrap_or(now));
     }
 }
 

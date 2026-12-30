@@ -43,17 +43,6 @@ public static class SidebarTabExtensions
         SidebarTab.GeneralSettings => L10n.T("nav.settings"),
         _ => L10n.T("nav.remote")
     };
-
-    public static string GetSubtitle(this SidebarTab tab) => tab switch
-    {
-        SidebarTab.RemoteHome => L10n.T("nav.remote_sub"),
-        SidebarTab.DeviceList => L10n.T("nav.devices_sub"),
-        SidebarTab.LinkDiagnostics => L10n.T("nav.diagnostics_sub"),
-        SidebarTab.SecurityPermissions => L10n.T("nav.security_sub"),
-        SidebarTab.NetworkLogs => L10n.T("nav.network_sub"),
-        SidebarTab.GeneralSettings => L10n.T("nav.settings_sub"),
-        _ => ""
-    };
 }
 
 internal static class StreamQualityModes
@@ -665,6 +654,9 @@ public sealed class ControlEventMessage
 
     [JsonPropertyName("max_bitrate_kbps")]
     public uint? MaxBitrateKbps { get; set; }
+
+    [JsonPropertyName("total_bitrate_kbps")]
+    public uint? TotalBitrateKbps { get; set; }
 
     [JsonPropertyName("cc")]
     public bool? Cc { get; set; }

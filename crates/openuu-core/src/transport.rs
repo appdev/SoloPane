@@ -130,7 +130,7 @@ use crate::wan::{
 };
 use crate::webrtc_p2p::{
     accept_browser_webrtc_offer, publish_native_webrtc_offer, MediaSinks, WebRtcBridgeHandle,
-    DC_KIND_AUDIO, DC_KIND_VIDEO, NATIVE_OFFER_TAG,
+    DC_KIND_AUDIO, NATIVE_OFFER_TAG,
 };
 
 static CRYPTO_INIT: Once = Once::new();
@@ -2662,18 +2662,15 @@ fn spawn_session_loops(
                     old_stream.reset_zero();
                 }
             }
-            let frame_bytes = pending.frame.encode_frame();
             if let Some(handle) = bridge {
-                if !handle.try_send_media(DC_KIND_VIDEO, frame_bytes.clone()) {
+                let ts = pending.frame.timestamp_us;
+                let queued_at = pending.queued_at;
+                if !handle.try_send_video_frame(pending.frame) {
                     held.insert(win_id);
                     awaiting_idr.insert(win_id);
                     continue;
                 }
-                latency_for_video_tx.record_host_write(
-                    pending.frame.timestamp_us,
-                    pending.queued_at,
-                    true,
-                );
+                latency_for_video_tx.record_host_write(ts, queued_at, true);
                 continue;
             }
 
@@ -2684,6 +2681,7 @@ fn spawn_session_loops(
                 }
                 continue;
             }
+            let frame_bytes = pending.frame.encode_frame();
             let write_timeout = match (path.mode().is_some(), is_idr) {
                 (true, false) => Duration::from_millis(1000),
                 (true, true) => Duration::from_millis(2000),

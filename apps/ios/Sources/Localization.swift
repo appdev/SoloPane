@@ -778,7 +778,7 @@ enum L10n {
         "settings.selfhost_prompt": Entry(
             zhHans: """
             请帮我部署一套私有的 串门 跨网寻址（Coord）与打洞中继（Relay）服务器。
-            开源仓库地址：https://github.com/onekb/OpenUU （请先拉取或阅读仓库下的 deploy/ 目录与 README.md）。
+            开源仓库地址：https://github.com/appdev/SoloPane （请先拉取或阅读仓库下的 deploy/ 目录与 README.md）。
 
             部署要求：
             1. 云服务器方案请参考 `deploy/docker-compose.yml`、`deploy/Dockerfile.coord` 与 `deploy/Caddyfile`；零暴露公网 IP 方案请参考 `deploy/cloudflare-worker` 与 `deploy/cloudflare-relay-worker`（Cloudflare Workers + D1 + Tunnel）。
@@ -788,7 +788,7 @@ enum L10n {
             """,
             zhHant: """
             請幫我部署一套私有的 串門 跨網尋址（Coord）與打洞中繼（Relay）伺服器。
-            開源倉庫位址：https://github.com/onekb/OpenUU （請先拉取或閱讀倉庫下的 deploy/ 目錄與 README.md）。
+            開源倉庫位址：https://github.com/appdev/SoloPane （請先拉取或閱讀倉庫下的 deploy/ 目錄與 README.md）。
 
             部署要求：
             1. 雲端伺服器方案請參考 `deploy/docker-compose.yml`、`deploy/Dockerfile.coord` 與 `deploy/Caddyfile`；零暴露公網 IP 方案請參考 `deploy/cloudflare-worker` 與 `deploy/cloudflare-relay-worker`（Cloudflare Workers + D1 + Tunnel）。
@@ -798,7 +798,7 @@ enum L10n {
             """,
             en: """
             Please help me deploy a private SoloPane Signaling (Coord) and Traversal/Relay server.
-            Repository: https://github.com/onekb/OpenUU (please clone or inspect `deploy/` and `README.md` first).
+            Repository: https://github.com/appdev/SoloPane (please clone or inspect `deploy/` and `README.md` first).
 
             Requirements:
             1. For a VPS/cloud server, refer to `deploy/docker-compose.yml`, `deploy/Dockerfile.coord`, and `deploy/Caddyfile`. For a zero-exposed-IP setup, refer to `deploy/cloudflare-worker` and `deploy/cloudflare-relay-worker`.
@@ -871,14 +871,6 @@ enum L10n {
             en: "No detailed release notes available. Visit GitHub Releases for the full changelog."
         ),
         "upd.sheet.download": Entry(zhHans: "一键下载更新包 (%@)", zhHant: "一鍵下載更新檔 (%@)", en: "Download Update (%@)"),
-        "upd.mirror.testing": Entry(zhHans: "正在测速下载线路…", zhHant: "正在測速下載線路…", en: "Testing download mirrors…"),
-        "upd.mirror.selected": Entry(zhHans: "最快线路：%@", zhHant: "最快線路：%@", en: "Fastest mirror: %@"),
-        "upd.mirror.untested": Entry(zhHans: "测速未完成，暂用 %@", zhHant: "測速未完成，暫用 %@", en: "Speed test inconclusive — using %@"),
-        "upd.mirror.ms": Entry(zhHans: "%d ms", zhHant: "%d ms", en: "%d ms"),
-        "upd.mirror.outpaced": Entry(zhHans: "较慢", zhHant: "較慢", en: "Slower"),
-        "upd.mirror.unreachable": Entry(zhHans: "不可用", zhHant: "無法連線", en: "Unreachable"),
-        "upd.mirror.fastest": Entry(zhHans: "最快", zhHant: "最快", en: "Fastest"),
-        "upd.mirror.retest": Entry(zhHans: "重新测速", zhHant: "重新測速", en: "Re-test"),
         "upd.sheet.install_via": Entry(zhHans: "%@ 一键安装", zhHant: "%@ 一鍵安裝", en: "Install via %@"),
         "upd.sheet.skip": Entry(zhHans: "忽略此版本", zhHant: "略過此版本", en: "Skip Version"),
         "upd.sheet.recheck": Entry(zhHans: "重新检查更新", zhHant: "重新檢查更新", en: "Check Again"),

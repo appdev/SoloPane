@@ -56,6 +56,14 @@
 #define D3D11_CREATE_DEVICE_VIDEO_SUPPORT 0x800
 #endif
 
+#ifndef MF_E_NO_EVENTS_AVAILABLE
+#define MF_E_NO_EVENTS_AVAILABLE ((HRESULT)0xC00D3E80L)
+#endif
+
+#ifndef RPC_E_CHANGED_MODE
+#define RPC_E_CHANGED_MODE ((HRESULT)0x80010106L)
+#endif
+
 // MF_LOW_LATENCY {9C27891A-ED7A-40E1-88E8-B22727A024EE}
 static const GUID kOpenUUMfLowLatency =
     {0x9c27891a, 0xed7a, 0x40e1, {0x88, 0xe8, 0xb2, 0x27, 0x27, 0xa0, 0x24, 0xee}};
@@ -1404,7 +1412,8 @@ void extract_encoder_sequence_header(OpenUUWinEncoder *enc, uint8_t targetCodec,
 bool try_init_encoder_mft(
     OpenUUWinEncoder *enc,
     uint8_t targetCodec,
-    bool hardwareOnly
+    bool hardwareOnly,
+    bool requireSync = false
 ) {
     MFT_REGISTER_TYPE_INFO outInfo = {};
     outInfo.guidMajorType = MFMediaType_Video;
@@ -1440,6 +1449,10 @@ bool try_init_encoder_mft(
         if (SUCCEEDED(mft->GetAttributes(&attrs)) && attrs) {
             UINT32 asyncVal = 0;
             if (SUCCEEDED(attrs->GetUINT32(MF_TRANSFORM_ASYNC, &asyncVal)) && asyncVal != 0) {
+                if (requireSync) {
+                    activates[i]->ShutdownObject();
+                    continue;
+                }
                 isAsync = true;
                 attrs->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, TRUE);
             }
@@ -1981,6 +1994,43 @@ int32_t copy_decoded_frame_to_bgra(
     return 1;
 }
 
+bool count_registered_video_encoders(
+    const GUID &subtype,
+    UINT32 flags,
+    int32_t *outCount
+) {
+    if (!outCount) return false;
+    *outCount = 0;
+
+    MFT_REGISTER_TYPE_INFO outInfo = {};
+    outInfo.guidMajorType = MFMediaType_Video;
+    outInfo.guidSubtype = subtype;
+
+    IMFActivate **activates = nullptr;
+    UINT32 count = 0;
+    HRESULT hr = MFTEnumEx(
+        MFT_CATEGORY_VIDEO_ENCODER,
+        flags,
+        nullptr,
+        &outInfo,
+        &activates,
+        &count
+    );
+    if (activates) {
+        for (UINT32 i = 0; i < count; ++i) {
+            if (activates[i]) {
+                activates[i]->Release();
+            }
+        }
+        CoTaskMemFree(activates);
+    }
+    if (FAILED(hr)) {
+        return false;
+    }
+    *outCount = static_cast<int32_t>(count);
+    return true;
+}
+
 } // namespace
 
 extern "C" {
@@ -1991,12 +2041,59 @@ OPENUU_MEDIA_API int32_t openuu_media_startup(void) {
     return SUCCEEDED(g_mfInitHr) ? 0 : -1;
 }
 
-OPENUU_MEDIA_API OpenUUWinEncoder *openuu_encoder_create(
+OPENUU_MEDIA_API int32_t openuu_probe_video_encoder_mfts(
+    int32_t *out_h264_hw_count,
+    int32_t *out_hevc_hw_count,
+    int32_t *out_h264_sw_count
+) {
+    if (out_h264_hw_count) *out_h264_hw_count = 0;
+    if (out_hevc_hw_count) *out_hevc_hw_count = 0;
+    if (out_h264_sw_count) *out_h264_sw_count = 0;
+
+    HRESULT coHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const bool shouldUninitCom = SUCCEEDED(coHr);
+    if (FAILED(coHr) && coHr != RPC_E_CHANGED_MODE) {
+        return -1;
+    }
+    struct ComUninitGuard {
+        bool active;
+        ~ComUninitGuard() {
+            if (active) CoUninitialize();
+        }
+    } comGuard{ shouldUninitCom };
+
+    std::call_once(g_mfInitOnce, []() {
+        g_mfInitHr = MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET);
+    });
+    if (FAILED(g_mfInitHr)) {
+        return -2;
+    }
+
+    const UINT32 hwFlags = MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER;
+    const UINT32 swFlags = MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_LOCALMFT | MFT_ENUM_FLAG_SORTANDFILTER;
+
+    int32_t h264Hw = 0;
+    int32_t hevcHw = 0;
+    int32_t h264Sw = 0;
+    if (!count_registered_video_encoders(MFVideoFormat_H264, hwFlags, &h264Hw) ||
+        !count_registered_video_encoders(MFVideoFormat_HEVC, hwFlags, &hevcHw) ||
+        !count_registered_video_encoders(MFVideoFormat_H264, swFlags, &h264Sw)) {
+        return -3;
+    }
+
+    if (out_h264_hw_count) *out_h264_hw_count = h264Hw;
+    if (out_hevc_hw_count) *out_hevc_hw_count = hevcHw;
+    if (out_h264_sw_count) *out_h264_sw_count = h264Sw;
+    return 0;
+}
+
+static OpenUUWinEncoder *create_encoder_impl(
     int32_t width,
     int32_t height,
     int32_t fps,
     int32_t bitrate_bps,
     uint8_t preferred_codec,
+    bool software_only,
     uint8_t *out_actual_codec,
     uint8_t *out_is_hw
 ) {
@@ -2018,12 +2115,15 @@ OPENUU_MEDIA_API OpenUUWinEncoder *openuu_encoder_create(
     enc->bitrate = bitrate_bps;
 
     auto tryAllCodecs = [&]() -> bool {
+        if (software_only) {
+            return try_init_encoder_mft(enc, 1, false, true);
+        }
         if (preferred_codec == 2) {
-            if (try_init_encoder_mft(enc, 2, true) || try_init_encoder_mft(enc, 2, false)) {
+            if (try_init_encoder_mft(enc, 2, true, false) || try_init_encoder_mft(enc, 2, false, false)) {
                 return true;
             }
         }
-        return try_init_encoder_mft(enc, 1, true) || try_init_encoder_mft(enc, 1, false);
+        return try_init_encoder_mft(enc, 1, true, false) || try_init_encoder_mft(enc, 1, false, false);
     };
 
     bool initialized = tryAllCodecs();
@@ -2042,6 +2142,29 @@ OPENUU_MEDIA_API OpenUUWinEncoder *openuu_encoder_create(
     if (out_actual_codec) *out_actual_codec = enc->codec;
     if (out_is_hw) *out_is_hw = enc->isHardware ? 1 : 0;
     return enc;
+}
+
+OPENUU_MEDIA_API OpenUUWinEncoder *openuu_encoder_create(
+    int32_t width,
+    int32_t height,
+    int32_t fps,
+    int32_t bitrate_bps,
+    uint8_t preferred_codec,
+    uint8_t *out_actual_codec,
+    uint8_t *out_is_hw
+) {
+    return create_encoder_impl(width, height, fps, bitrate_bps, preferred_codec, false, out_actual_codec, out_is_hw);
+}
+
+OPENUU_MEDIA_API OpenUUWinEncoder *openuu_encoder_create_software(
+    int32_t width,
+    int32_t height,
+    int32_t fps,
+    int32_t bitrate_bps,
+    uint8_t *out_actual_codec,
+    uint8_t *out_is_hw
+) {
+    return create_encoder_impl(width, height, fps, bitrate_bps, 1, true, out_actual_codec, out_is_hw);
 }
 
 OPENUU_MEDIA_API void openuu_encoder_destroy(OpenUUWinEncoder *enc) {
@@ -2159,9 +2282,20 @@ static int32_t encode_mf_sample_impl(
         for (int spin = 0; spin < 20; ++spin) {
             ComPtr<IMFMediaEvent> ev;
             HRESULT evHr = enc->eventGen->GetEvent(MF_EVENT_FLAG_NO_WAIT, &ev);
-            if (FAILED(evHr) || !ev) break;
+            if (evHr == MF_E_NO_EVENTS_AVAILABLE) break;
+            if (FAILED(evHr)) {
+                if (requestedKeyframe) enc->forceNextKeyframe = true;
+                return -7;
+            }
+            if (!ev) break;
             MediaEventType met = MEUnknown;
+            HRESULT evStatus = S_OK;
             ev->GetType(&met);
+            ev->GetStatus(&evStatus);
+            if (met == MEError || FAILED(evStatus)) {
+                if (requestedKeyframe) enc->forceNextKeyframe = true;
+                return -7;
+            }
             if (met == METransformHaveOutput) {
                 enc->pendingAsyncOutputs++;
             } else if (met == METransformNeedInput) {
@@ -2179,6 +2313,7 @@ static int32_t encode_mf_sample_impl(
     std::vector<uint8_t> rawAnnexB;
     bool sampleCleanPoint = false;
     bool gotEncodedSample = false;
+    bool mftOutputError = false;
     const int maxWaitMs = requestedKeyframe ? 30 : 15;
 
     for (int iter = 0; iter < 8 && !gotEncodedSample; ++iter) {
@@ -2198,13 +2333,23 @@ static int32_t encode_mf_sample_impl(
                 const double deadline = openuu_qpc_ms() + maxWaitMs;
                 while (openuu_qpc_ms() < deadline) {
                     ComPtr<IMFMediaEvent> ev;
-                    if (SUCCEEDED(enc->eventGen->GetEvent(MF_EVENT_FLAG_NO_WAIT, &ev)) && ev) {
+                    HRESULT evHr = enc->eventGen->GetEvent(MF_EVENT_FLAG_NO_WAIT, &ev);
+                    if (SUCCEEDED(evHr) && ev) {
                         MediaEventType met = MEUnknown;
+                        HRESULT evStatus = S_OK;
                         ev->GetType(&met);
+                        ev->GetStatus(&evStatus);
+                        if (met == MEError || FAILED(evStatus)) {
+                            mftOutputError = true;
+                            break;
+                        }
                         if (met == METransformHaveOutput) {
                             hasOutput = true;
                             break;
                         }
+                    } else if (FAILED(evHr) && evHr != MF_E_NO_EVENTS_AVAILABLE) {
+                        mftOutputError = true;
+                        break;
                     }
                     // Continue waiting even on iter > 0 right after MF_E_TRANSFORM_STREAM_CHANGE so Frame #0's
                     // IDR sample is returned immediately rather than spilling into Frame #1!
@@ -2216,16 +2361,22 @@ static int32_t encode_mf_sample_impl(
                         SwitchToThread();
                 }
             }
-            if (!hasOutput) break;
+            if (mftOutputError || !hasOutput) break;
         }
 
         MFT_OUTPUT_DATA_BUFFER outData = {};
         outData.dwStreamID = enc->outputStreamId;
         ComPtr<IMFSample> allocatedSample;
         if (!enc->providesOutputSamples) {
-            if (FAILED(MFCreateSample(&allocatedSample))) break;
+            if (FAILED(MFCreateSample(&allocatedSample))) {
+                mftOutputError = true;
+                break;
+            }
             ComPtr<IMFMediaBuffer> outMem;
-            if (FAILED(MFCreateMemoryBuffer(enc->outputSampleSize, &outMem))) break;
+            if (FAILED(MFCreateMemoryBuffer(enc->outputSampleSize, &outMem))) {
+                mftOutputError = true;
+                break;
+            }
             allocatedSample->AddBuffer(outMem.Get());
             outData.pSample = allocatedSample.Get();
         }
@@ -2238,11 +2389,17 @@ static int32_t encode_mf_sample_impl(
         }
 
         if (hrOut == MF_E_TRANSFORM_STREAM_CHANGE) {
-            ComPtr<IMFMediaType> newOutType;
-            if (SUCCEEDED(enc->mft->GetOutputAvailableType(enc->outputStreamId, 0, &newOutType)) && newOutType) {
-                enc->mft->SetOutputType(enc->outputStreamId, newOutType.Get(), 0);
-                extract_encoder_sequence_header(enc, enc->codec, newOutType.Get());
+            if (enc->providesOutputSamples && outData.pSample) {
+                outData.pSample->Release();
             }
+            ComPtr<IMFMediaType> newOutType;
+            HRESULT hrAvail = enc->mft->GetOutputAvailableType(enc->outputStreamId, 0, &newOutType);
+            if (FAILED(hrAvail) || !newOutType ||
+                FAILED(enc->mft->SetOutputType(enc->outputStreamId, newOutType.Get(), 0))) {
+                mftOutputError = true;
+                break;
+            }
+            extract_encoder_sequence_header(enc, enc->codec, newOutType.Get());
             ComPtr<IMFMediaType> curOut;
             if (SUCCEEDED(enc->mft->GetOutputCurrentType(enc->outputStreamId, &curOut)) && curOut) {
                 extract_encoder_sequence_header(enc, enc->codec, curOut.Get());
@@ -2257,10 +2414,17 @@ static int32_t encode_mf_sample_impl(
             }
             continue;
         }
-        if (hrOut == MF_E_TRANSFORM_NEED_MORE_INPUT || FAILED(hrOut)) {
+        if (hrOut == MF_E_TRANSFORM_NEED_MORE_INPUT) {
             if (enc->providesOutputSamples && outData.pSample) {
                 outData.pSample->Release();
             }
+            break;
+        }
+        if (FAILED(hrOut)) {
+            if (enc->providesOutputSamples && outData.pSample) {
+                outData.pSample->Release();
+            }
+            mftOutputError = true;
             break;
         }
 
@@ -2288,9 +2452,22 @@ static int32_t encode_mf_sample_impl(
         }
     }
 
+    if (mftOutputError) {
+        if (requestedKeyframe) enc->forceNextKeyframe = true;
+        return -7;
+    }
+
     if (hrIn == MF_E_NOTACCEPTING) {
         // Retry input now that an output sample was drained
         hrIn = enc->mft->ProcessInput(enc->inputStreamId, inSample, 0);
+        if (FAILED(hrIn) && hrIn != MF_E_NOTACCEPTING) {
+            if (requestedKeyframe) enc->forceNextKeyframe = true;
+            return -5;
+        }
+        if (hrIn == MF_E_NOTACCEPTING && rawAnnexB.empty() && !enc->isAsync) {
+            if (requestedKeyframe) enc->forceNextKeyframe = true;
+            return -5;
+        }
     }
 
     if (rawAnnexB.empty()) {
@@ -2567,6 +2744,10 @@ OPENUU_MEDIA_API int32_t openuu_encoder_encode_dxgi(
                     sizeChanged = true;
                 } else {
                     gotNewFrame = copy_dxgi_desktop_to_gpu_bgra(cap, desktopTex.Get(), srcDesc);
+                    if (gotNewFrame) {
+                        cap->stagingValid = false;
+                        cap->forceInitialFrame = true;
+                    }
                 }
             }
         }
@@ -2661,6 +2842,13 @@ OPENUU_MEDIA_API int32_t openuu_encoder_encode_dxgi(
     inSample->SetSampleDuration(10000000LL / std::max(1, enc->fps));
 
     int32_t rc = encode_mf_sample_impl(enc, inSample.Get(), out_buf, out_buf_capacity, out_is_keyframe);
+    if (rc == -5 || rc == -7) {
+        detach_encoder_d3d11(enc);
+        return -21;
+    }
+    if (rc == -6) {
+        return -6;
+    }
     if (rc < 0) {
         detach_encoder_d3d11(enc);
         return -20;

@@ -225,6 +225,12 @@ impl InputChannelSender {
     /// Encodes an input event (raw protobuf `ControlEnvelope` bytes) into an `"openuu-input"`
     /// packet, piggybacking up to 3 unacked recent discrete events.
     pub fn encode_event(&mut self, payload: Bytes, discrete: bool, now: Instant) -> Bytes {
+        if !discrete && self.pending_discrete.is_empty() {
+            let seq = self.next_move_seq;
+            self.next_move_seq = self.next_move_seq.wrapping_add(1).max(1);
+            return encode_data_entries(&[(ENTRY_MOVE, seq, payload)]);
+        }
+
         let mut entries: Vec<(u8, u32, Bytes)> = Vec::with_capacity(4);
 
         // Piggyback recent unacked small discrete events (oldest first so host receives in order).
@@ -725,5 +731,41 @@ mod tests {
         assert!(!r.route(&mv, 16, true, t0 + Duration::from_secs(1)));
         // After HELD_KEY_MAX_AGE (5s), stale held key expires and openuu-input activates.
         assert!(r.route(&mv, 16, true, t0 + HELD_KEY_MAX_AGE));
+    }
+
+    #[test]
+    fn move_without_pending_discrete_matches_slice_encoding_and_preserves_order() {
+        let t0 = Instant::now();
+        let mut tx = InputChannelSender::default();
+        let mut rx = InputChannelReceiver::default();
+        tx.on_ack(0);
+
+        let p1_payload = Bytes::from_static(b"mv-1");
+        let pkt1 = tx.encode_event(p1_payload.clone(), false, t0);
+        assert_eq!(pkt1, encode_data_entries(&[(ENTRY_MOVE, 1, p1_payload.clone())]));
+
+        // Wraparound skips 0 just like the general path.
+        tx.next_move_seq = u32::MAX;
+        let p2_payload = Bytes::from_static(b"mv-max");
+        let pkt2 = tx.encode_event(p2_payload.clone(), false, t0 + Duration::from_millis(2));
+        assert_eq!(
+            pkt2,
+            encode_data_entries(&[(ENTRY_MOVE, u32::MAX, p2_payload.clone())])
+        );
+        let p3_payload = Bytes::from_static(b"mv-wrap");
+        let pkt3 = tx.encode_event(p3_payload.clone(), false, t0 + Duration::from_millis(4));
+        assert_eq!(pkt3, encode_data_entries(&[(ENTRY_MOVE, 1, p3_payload.clone())]));
+
+        // Receiver delivers in-order move and ignores stale move.
+        let (d1, ack1) = rx.on_packet(&pkt1, t0);
+        assert_eq!(d1, vec![p1_payload]);
+        assert!(ack1.is_none());
+
+        // Once a discrete event is pending, subsequent moves take the piggyback path in order.
+        let _k1 = tx.encode_event(Bytes::from_static(b"k1"), true, t0 + Duration::from_millis(10));
+        let pkt4 = tx.encode_event(Bytes::from_static(b"mv-4"), false, t0 + Duration::from_millis(20));
+        let (d4, ack4) = rx.on_packet(&pkt4, t0 + Duration::from_millis(25));
+        assert_eq!(d4, vec![Bytes::from_static(b"k1"), Bytes::from_static(b"mv-4")]);
+        assert_eq!(decode_ack(&ack4.unwrap()), Some(1));
     }
 }

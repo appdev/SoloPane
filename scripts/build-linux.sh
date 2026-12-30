@@ -106,8 +106,8 @@ Architecture: ${DEB_ARCH}
 Installed-Size: ${INSTALLED_KB}
 Depends: libc6, libdbus-1-3, libgtk-4-1, libadwaita-1-0, libgstreamer1.0-0, libgstreamer-plugins-base1.0-0, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-libav, libpulse0, libx11-6, libxcomposite1, libxdamage1, libxfixes3, libxtst6, libxrandr2
 Recommends: gstreamer1.0-plugins-bad, gstreamer1.0-plugins-ugly, gstreamer1.0-pipewire, gstreamer1.0-gtk4, xdg-desktop-portal
-Maintainer: SoloPane Contributors <https://github.com/onekb/OpenUU>
-Homepage: https://openuu.1kb.ren
+Maintainer: SoloPane Contributors <https://github.com/appdev/SoloPane>
+Homepage: https://github.com/appdev/SoloPane/releases/latest
 Description: Low-latency P2P single-window and full-desktop remote control
  SoloPane provides P2P QUIC/WebRTC single-application window and full-screen
  remote control across Linux (X11 & Wayland), macOS, Windows, iOS, and Android.

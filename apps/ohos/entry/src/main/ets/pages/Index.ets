@@ -32,6 +32,8 @@ import {
 } from '../model/Models';
 import { SessionStore } from '../service/SessionStore';
 
+const RELEASES_URL: string = 'https://github.com/appdev/SoloPane/releases/latest';
+
 // macOS / HarmonyOS NEXT refined neutral light palette
 const C_CANVAS: string = '#F5F6F8';
 const C_SIDEBAR: string = '#ECEEF2';
@@ -2241,7 +2243,7 @@ struct Index {
         this.CardTitle({
           icon: $r('sys.symbol.checkmark_shield'),
           title: this.t('settings.about'),
-          subtitle: `${this.t('brand.name')} for HarmonyOS · v0.12.1 (Core v${this.coreVersion})`,
+          subtitle: `${this.t('brand.name')} for HarmonyOS · v${this.coreVersion}`,
           tone: 'green'
         })
 
@@ -2252,7 +2254,7 @@ struct Index {
             Text(this.t('settings.website'))
               .fontSize(12)
               .fontColor(C_TEXT_SEC)
-            Text('https://openuu.1kb.ren')
+            Text(RELEASES_URL)
               .fontSize(13)
               .fontWeight(FontWeight.Medium)
               .fontFamily('monospace')
@@ -2266,7 +2268,7 @@ struct Index {
             .fontSize(12)
             .onClick(() => {
               SessionStore.getInstance().copyTextToLocalClipboard(
-                'https://openuu.1kb.ren',
+                RELEASES_URL,
                 this.t('settings.copied_url')
               );
             })

@@ -156,51 +156,6 @@ public static class UpdateCheckPolicyExtensions
     };
 }
 
-public sealed class DownloadMirror
-{
-    [JsonPropertyName("id")]
-    public string Id { get; set; } = "";
-
-    [JsonPropertyName("label")]
-    public string Label { get; set; } = "";
-
-    [JsonPropertyName("url")]
-    public string Url { get; set; } = "";
-}
-
-public enum MirrorProbeStatus
-{
-    Testing,
-    Measured,
-    /// <summary>Still running when a faster mirror answered, so the race was stopped.</summary>
-    Outpaced,
-    Unreachable
-}
-
-public enum MirrorTestPhase
-{
-    Idle,
-    Testing,
-    Selected,
-    /// <summary>Every probe failed; downloads go through mirrors in default order.</summary>
-    Untested,
-    /// <summary>The selected mirror failed mid-download and a backup took over.</summary>
-    Fallback
-}
-
-public sealed record MirrorProbeState(string Id, string Label, MirrorProbeStatus Status, long Ms = 0, double Mbps = 0);
-
-/// <summary>Immutable snapshot of the pre-download mirror race; replaced wholesale so PropertyChanged fires.</summary>
-public sealed record MirrorSpeedTestState(MirrorTestPhase Phase, IReadOnlyList<MirrorProbeState> Probes, string? ActiveId)
-{
-    public static readonly MirrorSpeedTestState Empty = new(MirrorTestPhase.Idle, Array.Empty<MirrorProbeState>(), null);
-
-    public MirrorProbeState? Active => Probes.FirstOrDefault(p => p.Id == ActiveId);
-
-    public MirrorSpeedTestState With(string id, MirrorProbeStatus status, long ms = 0, double mbps = 0) =>
-        this with { Probes = Probes.Select(p => p.Id == id ? p with { Status = status, Ms = ms, Mbps = mbps } : p).ToList() };
-}
-
 public sealed class ReleaseUpdateInfo
 {
     public bool HasUpdate { get; init; }
@@ -214,7 +169,6 @@ public sealed class ReleaseUpdateInfo
     public string HtmlUrl { get; init; } = AppUpdater.GithubReleasesPage;
     public string AssetName { get; init; } = "";
     public string DownloadUrl { get; init; } = "";
-    public List<DownloadMirror> DownloadMirrors { get; init; } = new();
     public long AssetSizeBytes { get; init; }
     public string AssetSha256 { get; init; } = "";
 
@@ -265,18 +219,15 @@ internal sealed class GithubAssetDto
     [JsonPropertyName("browser_download_url")]
     public string? BrowserDownloadUrl { get; set; }
 
-    [JsonPropertyName("download_urls")]
-    public List<DownloadMirror>? DownloadUrls { get; set; }
-
     [JsonPropertyName("digest")]
     public string? Digest { get; set; }
 }
 
 public sealed class AppUpdater : ObservableBase
 {
-    public const string GithubLatestApi = "https://api.github.com/repos/onekb/OpenUU/releases/latest";
-    public const string GithubReleasesListApi = "https://api.github.com/repos/onekb/OpenUU/releases?per_page=15";
-    public const string GithubReleasesPage = "https://github.com/onekb/OpenUU/releases/latest";
+    public const string GithubLatestApi = "https://api.github.com/repos/appdev/SoloPane/releases/latest";
+    public const string GithubReleasesListApi = "https://api.github.com/repos/appdev/SoloPane/releases?per_page=15";
+    public const string GithubReleasesPage = "https://github.com/appdev/SoloPane/releases/latest";
 
     private static readonly HttpClient SharedHttp = new()
     {
@@ -369,14 +320,6 @@ public sealed class AppUpdater : ObservableBase
         private set => SetField(ref _installErrorText, value);
     }
 
-    private MirrorSpeedTestState _mirrorTest = MirrorSpeedTestState.Empty;
-    public MirrorSpeedTestState MirrorTest
-    {
-        get => _mirrorTest;
-        private set => SetField(ref _mirrorTest, value);
-    }
-
-    public Func<string>? CoordUrlProvider { get; set; }
     public Action? OnPrefsChanged { get; set; }
     public Action<string>? OnLog { get; set; }
     public Action<bool>? OnShowUpdateDialogRequested { get; set; }
@@ -481,111 +424,86 @@ public sealed class AppUpdater : ObservableBase
         try
         {
             var activeChannel = Channel;
-            string coordBase = (CoordUrlProvider?.Invoke() ?? "https://openuu.1kb.ren").Trim().TrimEnd('/');
-            var endpoints = new List<(string Url, bool IsList)>();
-            if (!string.IsNullOrEmpty(coordBase))
+            bool isList = activeChannel == UpdateChannel.Beta;
+            string url = isList ? GithubReleasesListApi : GithubLatestApi;
+            string lastErr;
+            try
             {
-                string suffix = activeChannel == UpdateChannel.Beta ? "?channel=beta" : "";
-                endpoints.Add(($"{coordBase}/v1/latest-release{suffix}", false));
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(7));
+                using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                req.Headers.TryAddWithoutValidation("Accept", "application/vnd.github+json");
+                req.Headers.TryAddWithoutValidation("User-Agent", $"OpenUU-Windows/{AppVersion.Current}");
+
+                using var resp = await SharedHttp.SendAsync(req, HttpCompletionOption.ResponseContentRead, cts.Token);
+                resp.EnsureSuccessStatusCode();
+
+                string json = await resp.Content.ReadAsStringAsync(cts.Token);
+                GithubReleaseDto? dto;
+                if (isList)
+                {
+                    var list = JsonSerializer.Deserialize<List<GithubReleaseDto>>(json);
+                    dto = SelectBestRelease(list, activeChannel);
+                }
+                else
+                {
+                    var single = JsonSerializer.Deserialize<GithubReleaseDto>(json);
+                    dto = (single != null && !single.Draft) ? single : null;
+                }
+                if (dto == null || string.IsNullOrWhiteSpace(dto.TagName))
+                    throw new InvalidDataException(L10n.T("upd.err.unreachable"));
+
+                string rawTag = dto.TagName.Trim();
+                string curVer = AppVersion.FullSemVer;
+                string latestClean = rawTag.TrimStart('v', 'V');
+                bool newer = AppVersion.IsNewer(curVer, rawTag);
+                bool isPre = dto.Prerelease || rawTag.Contains('-');
+
+                var asset = PickWindowsAsset(dto.Assets);
+                string sha = (asset?.Digest ?? "")
+                    .Replace("sha256:", "", StringComparison.OrdinalIgnoreCase)
+                    .Trim()
+                    .ToLowerInvariant();
+
+                string primaryUrl = asset?.BrowserDownloadUrl ?? "";
+                var info = new ReleaseUpdateInfo
+                {
+                    HasUpdate = newer && !string.IsNullOrWhiteSpace(primaryUrl),
+                    IsPrerelease = isPre,
+                    CurrentVersion = curVer,
+                    LatestVersion = latestClean,
+                    TagName = rawTag.StartsWith('v') ? rawTag : $"v{rawTag}",
+                    Title = !string.IsNullOrWhiteSpace(dto.Name) ? dto.Name! : $"SoloPane {rawTag}",
+                    ReleaseNotes = (dto.Body ?? "").Trim(),
+                    PublishedAt = dto.PublishedAt ?? "",
+                    HtmlUrl = !string.IsNullOrWhiteSpace(dto.HtmlUrl) ? dto.HtmlUrl! : GithubReleasesPage,
+                    AssetName = asset?.Name ?? "",
+                    DownloadUrl = primaryUrl,
+                    AssetSizeBytes = asset?.Size ?? 0,
+                    AssetSha256 = sha
+                };
+
+                LastCheckEpochSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                OnPrefsChanged?.Invoke();
+                ReleaseInfo = info;
+
+                if (info.HasUpdate)
+                {
+                    StatusSummary = L10n.F("upd.status.found", info.TagName, AppVersion.Display);
+                    OnLog?.Invoke(L10n.F("upd.log.found", info.TagName));
+                    if (!suppressDialog && (manual || !string.Equals(SkippedVersion, info.LatestVersion, StringComparison.OrdinalIgnoreCase)))
+                        OnShowUpdateDialogRequested?.Invoke(manual);
+                }
+                else
+                {
+                    StatusSummary = L10n.F("upd.status.latest", AppVersion.Display);
+                    if (manual && !suppressDialog)
+                        OnShowUpdateDialogRequested?.Invoke(true);
+                }
+                return;
             }
-            endpoints.Add(activeChannel == UpdateChannel.Beta
-                ? (GithubReleasesListApi, true)
-                : (GithubLatestApi, false));
-
-            string lastErr = L10n.T("upd.err.unreachable");
-            foreach (var (url, isList) in endpoints)
+            catch (Exception ex)
             {
-                try
-                {
-                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(7));
-                    using var req = new HttpRequestMessage(HttpMethod.Get, url);
-                    req.Headers.TryAddWithoutValidation("Accept", "application/vnd.github+json");
-                    req.Headers.TryAddWithoutValidation("User-Agent", $"OpenUU-Windows/{AppVersion.Current}");
-
-                    using var resp = await SharedHttp.SendAsync(req, HttpCompletionOption.ResponseContentRead, cts.Token);
-                    if (!resp.IsSuccessStatusCode)
-                    {
-                        lastErr = $"HTTP {(int)resp.StatusCode}";
-                        continue;
-                    }
-
-                    string json = await resp.Content.ReadAsStringAsync(cts.Token);
-                    GithubReleaseDto? dto;
-                    if (isList)
-                    {
-                        var list = JsonSerializer.Deserialize<List<GithubReleaseDto>>(json);
-                        dto = SelectBestRelease(list, activeChannel);
-                    }
-                    else
-                    {
-                        var single = JsonSerializer.Deserialize<GithubReleaseDto>(json);
-                        dto = (single != null && !single.Draft) ? single : null;
-                    }
-                    if (dto == null || string.IsNullOrWhiteSpace(dto.TagName))
-                        continue;
-
-                    string rawTag = dto.TagName.Trim();
-                    string curVer = AppVersion.FullSemVer;
-                    string latestClean = rawTag.TrimStart('v', 'V');
-                    bool newer = AppVersion.IsNewer(curVer, rawTag);
-                    bool isPre = dto.Prerelease || rawTag.Contains('-');
-
-                    var asset = PickWindowsAsset(dto.Assets);
-                    string sha = (asset?.Digest ?? "")
-                        .Replace("sha256:", "", StringComparison.OrdinalIgnoreCase)
-                        .Trim()
-                        .ToLowerInvariant();
-
-                    string primaryUrl = asset?.BrowserDownloadUrl ?? "";
-                    var mirrors = (asset?.DownloadUrls ?? new List<DownloadMirror>())
-                        .Where(m => m != null && !string.IsNullOrWhiteSpace(m.Url))
-                        .ToList();
-                    if (mirrors.Count == 0 && !string.IsNullOrWhiteSpace(primaryUrl))
-                    {
-                        mirrors.Add(new DownloadMirror { Id = "default", Label = "Default", Url = primaryUrl });
-                    }
-
-                    var info = new ReleaseUpdateInfo
-                    {
-                        HasUpdate = newer && asset != null,
-                        IsPrerelease = isPre,
-                        CurrentVersion = curVer,
-                        LatestVersion = latestClean,
-                        TagName = rawTag.StartsWith('v') ? rawTag : $"v{rawTag}",
-                        Title = !string.IsNullOrWhiteSpace(dto.Name) ? dto.Name! : $"SoloPane {rawTag}",
-                        ReleaseNotes = (dto.Body ?? "").Trim(),
-                        PublishedAt = dto.PublishedAt ?? "",
-                        HtmlUrl = !string.IsNullOrWhiteSpace(dto.HtmlUrl) ? dto.HtmlUrl! : GithubReleasesPage,
-                        AssetName = asset?.Name ?? "",
-                        DownloadUrl = primaryUrl,
-                        DownloadMirrors = mirrors,
-                        AssetSizeBytes = asset?.Size ?? 0,
-                        AssetSha256 = sha
-                    };
-
-                    LastCheckEpochSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-                    OnPrefsChanged?.Invoke();
-                    ReleaseInfo = info;
-
-                    if (info.HasUpdate)
-                    {
-                        StatusSummary = L10n.F("upd.status.found", info.TagName, AppVersion.Display);
-                        OnLog?.Invoke(L10n.F("upd.log.found", info.TagName));
-                        if (!suppressDialog && (manual || !string.Equals(SkippedVersion, info.LatestVersion, StringComparison.OrdinalIgnoreCase)))
-                            OnShowUpdateDialogRequested?.Invoke(manual);
-                    }
-                    else
-                    {
-                        StatusSummary = L10n.F("upd.status.latest", AppVersion.Display);
-                        if (manual && !suppressDialog)
-                            OnShowUpdateDialogRequested?.Invoke(true);
-                    }
-                    return;
-                }
-                catch (Exception ex)
-                {
-                    lastErr = ex.Message;
-                }
+                lastErr = ex.Message;
             }
 
             if (manual)
@@ -668,100 +586,13 @@ public sealed class AppUpdater : ObservableBase
         _downloadCts = null;
         IsInstalling = false;
         InstallStatusText = "";
-        MirrorTest = MirrorSpeedTestState.Empty;
-    }
-
-    private async Task<List<DownloadMirror>> RankDownloadMirrorsAsync(List<DownloadMirror> mirrors, CancellationToken ct)
-    {
-        if (mirrors.Count <= 1)
-        {
-            MirrorTest = MirrorSpeedTestState.Empty;
-            return mirrors;
-        }
-
-        MirrorTest = new MirrorSpeedTestState(
-            MirrorTestPhase.Testing,
-            mirrors.Select(m => new MirrorProbeState(m.Id, m.Label, MirrorProbeStatus.Testing)).ToList(),
-            null);
-
-        using var raceCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        raceCts.CancelAfter(TimeSpan.FromSeconds(5));
-
-        var tasks = mirrors.Select(async mirror =>
-        {
-            var sw = Stopwatch.StartNew();
-            try
-            {
-                using var req = new HttpRequestMessage(HttpMethod.Get, mirror.Url);
-                req.Headers.TryAddWithoutValidation("User-Agent", $"OpenUU-Windows/{AppVersion.Current}");
-                req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 262143);
-                using var resp = await SharedHttp.SendAsync(req, HttpCompletionOption.ResponseContentRead, raceCts.Token);
-                if (!resp.IsSuccessStatusCode) return (Mirror: mirror, Ok: false, Mbps: 0.0, Ms: 0L);
-                byte[] chunk = await resp.Content.ReadAsByteArrayAsync(raceCts.Token);
-                if (chunk.Length == 0) return (Mirror: mirror, Ok: false, Mbps: 0.0, Ms: 0L);
-                sw.Stop();
-                double secs = Math.Max(0.001, sw.Elapsed.TotalSeconds);
-                double mbps = (chunk.Length / 1048576.0) / secs;
-                return (Mirror: mirror, Ok: true, Mbps: mbps, Ms: sw.ElapsedMilliseconds);
-            }
-            catch
-            {
-                return (Mirror: mirror, Ok: false, Mbps: 0.0, Ms: 0L);
-            }
-        }).ToList();
-
-        DownloadMirror? winner = null;
-        double winnerMbps = 0;
-        long winnerMs = 0;
-        while (tasks.Count > 0)
-        {
-            var finished = await Task.WhenAny(tasks);
-            tasks.Remove(finished);
-            var res = await finished;
-            if (res.Ok)
-            {
-                winner = res.Mirror;
-                winnerMbps = res.Mbps;
-                winnerMs = res.Ms;
-                raceCts.Cancel();
-                break;
-            }
-            MirrorTest = MirrorTest.With(res.Mirror.Id, MirrorProbeStatus.Unreachable);
-        }
-
-        if (winner == null)
-        {
-            MirrorTest = MirrorTest with { Phase = MirrorTestPhase.Untested, ActiveId = mirrors[0].Id };
-            return mirrors;
-        }
-
-        var settled = MirrorTest with
-        {
-            Probes = MirrorTest.Probes
-                .Select(p => p.Status == MirrorProbeStatus.Testing ? p with { Status = MirrorProbeStatus.Outpaced } : p)
-                .ToList()
-        };
-        MirrorTest = settled.With(winner.Id, MirrorProbeStatus.Measured, winnerMs, winnerMbps) with
-        {
-            Phase = MirrorTestPhase.Selected,
-            ActiveId = winner.Id
-        };
-        OnLog?.Invoke($"[Updater] Mirror speed test: selected {winner.Label} ({winnerMbps:F1} MB/s, {winnerMs}ms)");
-        var ordered = new List<DownloadMirror>(mirrors.Count) { winner };
-        ordered.AddRange(mirrors.Where(m => !string.Equals(m.Url, winner.Url, StringComparison.Ordinal)));
-        return ordered;
     }
 
     public async Task PerformOneClickUpdateAsync()
     {
         var info = ReleaseInfo;
         if (info == null || IsInstalling) return;
-        var baseMirrors = info.DownloadMirrors.Count > 0
-            ? info.DownloadMirrors
-            : (!string.IsNullOrWhiteSpace(info.DownloadUrl)
-                ? new List<DownloadMirror> { new() { Id = "default", Label = "Default", Url = info.DownloadUrl } }
-                : new List<DownloadMirror>());
-        if (baseMirrors.Count == 0)
+        if (string.IsNullOrWhiteSpace(info.DownloadUrl))
         {
             OpenReleaseInBrowser();
             return;
@@ -783,95 +614,58 @@ public sealed class AppUpdater : ObservableBase
             if (string.IsNullOrEmpty(ext)) ext = ".zip";
             string archivePath = Path.Combine(workDir, $"OpenUU-Update{ext}");
 
-            var orderedMirrors = await RankDownloadMirrorsAsync(baseMirrors, ct);
-            Exception? lastDownloadErr = null;
-            bool downloadedOk = false;
-
-            for (int mi = 0; mi < orderedMirrors.Count; mi++)
+            using (var req = new HttpRequestMessage(HttpMethod.Get, info.DownloadUrl))
             {
-                var mirror = orderedMirrors[mi];
-                if (mi > 0)
-                {
-                    DownloadProgressPct = 0;
-                    InstallStatusText = L10n.T("upd.dl.connecting");
-                    OnLog?.Invoke($"[Updater] Falling back to mirror: {mirror.Label}");
-                    var failedId = MirrorTest.ActiveId;
-                    var next = failedId != null ? MirrorTest.With(failedId, MirrorProbeStatus.Unreachable) : MirrorTest;
-                    MirrorTest = next with { Phase = MirrorTestPhase.Fallback, ActiveId = mirror.Id };
-                }
+                req.Headers.TryAddWithoutValidation("User-Agent", $"OpenUU-Windows/{AppVersion.Current}");
+                using var resp = await SharedHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+                resp.EnsureSuccessStatusCode();
 
-                try
+                long total = resp.Content.Headers.ContentLength ?? info.AssetSizeBytes;
+                await using var netStream = await resp.Content.ReadAsStreamAsync(ct);
+                await using var fileStream = new FileStream(archivePath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, useAsync: true);
+
+                var buf = new byte[65536];
+                long downloaded = 0;
+                var lastUiTick = Stopwatch.StartNew();
+
+                while (true)
                 {
-                    using (var req = new HttpRequestMessage(HttpMethod.Get, mirror.Url))
+                    int n = await netStream.ReadAsync(buf.AsMemory(0, buf.Length), ct);
+                    if (n <= 0) break;
+                    await fileStream.WriteAsync(buf.AsMemory(0, n), ct);
+                    downloaded += n;
+
+                    if (lastUiTick.ElapsedMilliseconds >= 80 || (total > 0 && downloaded >= total))
                     {
-                        req.Headers.TryAddWithoutValidation("User-Agent", $"OpenUU-Windows/{AppVersion.Current}");
-                        using var resp = await SharedHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
-                        resp.EnsureSuccessStatusCode();
-
-                        long total = resp.Content.Headers.ContentLength ?? info.AssetSizeBytes;
-                        await using var netStream = await resp.Content.ReadAsStreamAsync(ct);
-                        await using var fileStream = new FileStream(archivePath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, useAsync: true);
-
-                        var buf = new byte[65536];
-                        long downloaded = 0;
-                        var lastUiTick = Stopwatch.StartNew();
-
-                        while (true)
+                        lastUiTick.Restart();
+                        double doneMb = downloaded / 1048576.0;
+                        if (total > 0)
                         {
-                            int n = await netStream.ReadAsync(buf.AsMemory(0, buf.Length), ct);
-                            if (n <= 0) break;
-                            await fileStream.WriteAsync(buf.AsMemory(0, n), ct);
-                            downloaded += n;
-
-                            if (lastUiTick.ElapsedMilliseconds >= 80 || (total > 0 && downloaded >= total))
-                            {
-                                lastUiTick.Restart();
-                                double doneMb = downloaded / 1048576.0;
-                                if (total > 0)
-                                {
-                                    double totMb = total / 1048576.0;
-                                    double pct = Math.Min(100.0, downloaded * 100.0 / total);
-                                    DownloadProgressPct = pct;
-                                    InstallStatusText = L10n.F("upd.dl.progress", doneMb, totMb, pct);
-                                }
-                                else
-                                {
-                                    InstallStatusText = L10n.F("upd.dl.progress_unknown", doneMb);
-                                }
-                            }
+                            double totMb = total / 1048576.0;
+                            double pct = Math.Min(100.0, downloaded * 100.0 / total);
+                            DownloadProgressPct = pct;
+                            InstallStatusText = L10n.F("upd.dl.progress", doneMb, totMb, pct);
+                        }
+                        else
+                        {
+                            InstallStatusText = L10n.F("upd.dl.progress_unknown", doneMb);
                         }
                     }
-
-                    // Security hardening (#22): fail-closed SHA-256 integrity verification before executing any update.
-                    if (string.IsNullOrWhiteSpace(info.AssetSha256))
-                        throw new InvalidOperationException("Update integrity digest (SHA-256) is missing; refusing to install unverified binary.");
-
-                    InstallStatusText = L10n.T("upd.dl.verifying");
-                    await using (var verifyStream = File.OpenRead(archivePath))
-                    {
-                        byte[] hashBytes = await SHA256.HashDataAsync(verifyStream, ct);
-                        string hex = Convert.ToHexString(hashBytes).ToLowerInvariant();
-                        if (!string.Equals(hex, info.AssetSha256, StringComparison.OrdinalIgnoreCase))
-                            throw new InvalidOperationException(L10n.T("upd.dl.sha_mismatch"));
-                    }
-
-                    downloadedOk = true;
-                    break;
-                }
-                catch (OperationCanceledException)
-                {
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    lastDownloadErr = ex;
-                    OnLog?.Invoke($"[Updater] Mirror {mirror.Label} failed: {ex.Message}");
-                    try { if (File.Exists(archivePath)) File.Delete(archivePath); } catch { }
                 }
             }
 
-            if (!downloadedOk)
-                throw lastDownloadErr ?? new InvalidOperationException("All download mirrors failed.");
+            // Security hardening (#22): fail-closed SHA-256 integrity verification before executing any update.
+            if (string.IsNullOrWhiteSpace(info.AssetSha256))
+                throw new InvalidOperationException("Update integrity digest (SHA-256) is missing; refusing to install unverified binary.");
+
+            InstallStatusText = L10n.T("upd.dl.verifying");
+            await using (var verifyStream = File.OpenRead(archivePath))
+            {
+                byte[] hashBytes = await SHA256.HashDataAsync(verifyStream, ct);
+                string hex = Convert.ToHexString(hashBytes).ToLowerInvariant();
+                if (!string.Equals(hex, info.AssetSha256, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException(L10n.T("upd.dl.sha_mismatch"));
+            }
 
             string targetDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             string targetExe = Path.Combine(targetDir, "OpenUU.exe");

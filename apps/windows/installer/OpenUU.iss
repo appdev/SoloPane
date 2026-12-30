@@ -16,7 +16,7 @@
 
 #define MyAppName "SoloPane"
 #define MyAppPublisher "SoloPane"
-#define MyAppURL "https://openuu.1kb.ren"
+#define MyAppURL "https://github.com/appdev/SoloPane/releases/latest"
 #define MyAppExeName "OpenUU.exe"
 
 [Setup]
@@ -26,8 +26,8 @@ AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} v{#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
-AppSupportURL=https://github.com/onekb/OpenUU/issues
-AppUpdatesURL=https://github.com/onekb/OpenUU/releases/latest
+AppSupportURL=https://github.com/appdev/SoloPane/issues
+AppUpdatesURL=https://github.com/appdev/SoloPane/releases/latest
 DefaultDirName={autopf}\{#MyAppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin

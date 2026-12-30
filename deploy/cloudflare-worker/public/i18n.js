@@ -66,12 +66,9 @@
       "lang.label": "简体中文",
       "lang.short": "简",
 
-      "hero.announce": "全新 · 鸿蒙 NEXT 原生控制端开启公测（PC / 平板 / 手机）›",
-      "tail.title": "Tailscale 独立插件",
+      "tail.title": "Tailscale 设置",
       "tail.system": "已在电脑上登录 Tailscale？打开 串门「设置 → Tailscale」，选择「系统客户端」即可，无需安装插件。",
-      "tail.install": "也可以在设置里直接下载安装独立插件。若下载较慢，请按系统与芯片选择与 串门 版本一致的文件，在设置里点「从文件安装」，选择「独立插件」并在 Tailscale 官网登录。",
-      "tail.mirrors": "切换下载线路",
-      "tail.link": "Tailscale 接入与下载",
+      "tail.link": "Tailscale 设置",
       "hero.h1": "把另一台电脑上的软件，<br />直接拉到眼前用。",
       "hero.sub": "免费开源的远程控制。只把远端电脑的<strong>某一个窗口</strong>拉到本机并排用，也能在电脑上操控<strong>安卓手机</strong>。",
       "hero.dl.macos": "免费下载 Mac 版",
@@ -91,30 +88,11 @@
       "plat.harmony": "鸿蒙 NEXT",
       "plat.web": "网页版",
       "plat.new": "新",
-      "hero.dl.harmonyos": "加入鸿蒙版公测",
-      "hero.more.harmonyos": "查看鸿蒙版 3 种安装方式 ›",
       "dl.hm_title": "鸿蒙 PC / 平板 / 手机",
-      "dl.hm_desc": "HarmonyOS NEXT 原生控制端，远控 Mac、Windows、Linux 电脑。华为应用市场公测中，也可扫码或下载未签名 .hap 安装。",
-      "dl.hm_btn": "加入华为应用市场公测 ↗",
-      "dl.hm_more": "查看全部 3 种安装方式 ›",
       "hm.eyebrow": "HarmonyOS NEXT · 原生控制端",
-      "hm.h3": "鸿蒙 PC / 平板 / 手机，三种方式任选安装",
-      "hm.sub": "原生鸿蒙控制端，随时远控家里或公司的 Mac、Windows、Linux 电脑。推荐通过华为应用市场公测安装。",
       "hm.dev_pc": "鸿蒙 PC",
       "hm.dev_tablet": "平板",
       "hm.dev_phone": "手机",
-      "hm.o1_tag": "方案一 · 推荐",
-      "hm.o1_h": "华为应用市场公开测试",
-      "hm.o1_p": "鸿蒙 PC / 平板 / 手机点击即直达 AppGallery 公测页，免开发者模式一键安装（正式上架版审核中）。",
-      "hm.o1_btn": "打开 AppGallery 公测页",
-      "hm.o1_note": "邀请链接直达 · 无需开发者模式",
-      "hm.o2_tag": "方案二 · 扫码",
-      "hm.o2_h": "扫码加入公测",
-      "hm.o2_p": "用鸿蒙手机或平板的相机 / 扫一扫识别下方二维码，即可打开同一公测页。",
-      "hm.o2_title": "已在手机上浏览？点二维码直接打开公测页",
-      "hm.o2_alt": "串门 鸿蒙版华为应用市场公测二维码",
-      "hm.o2_note": "已在手机上浏览？直接点二维码也能打开",
-      "hm.o3_tag": "方案三 · 开发者 / 极客",
       "hm.o3_h": "未签名 .hap 自签包",
       "hm.o3_p": "无受限 ACL 权限，支持使用自己的华为开发者调试证书改包名自签安装。",
       "hm.o3_btn": "下载未签名 .hap",
@@ -131,13 +109,12 @@
       "hm.modal_view": "显示方式",
       "hm.modal_view_rich": "排版",
       "hm.modal_view_raw": "纯文本",
-      "hm.verify": "官方鸿蒙应用标识：包名 <code>ren.onekb.openuu</code> · 华为 AppGallery APP ID <code>6917624071734714463</code> · 官方支持邮箱 <a href=\"mailto:1@1kb.ren\">1@1kb.ren</a>",
       "hm_sign_prompt": `你是我的鸿蒙（HarmonyOS NEXT）开发助手。请一步步帮我把 串门 的未签名安装包自签名，并安装到我已连接的鸿蒙设备（PC / 平板 / 手机）上。
 
 背景信息：
-- 安装包：SoloPane-v0.15.0-HarmonyOS-unsigned-arm64.hap（arm64，约 26 MB）
-- 下载地址：https://openuu.1kb.ren/v1/r2/v0.15.0/SoloPane-v0.15.0-HarmonyOS-unsigned-arm64.hap（如果本地还没有，请先用 curl 下载到当前目录）
-- 项目源码：https://github.com/onekb/OpenUU
+- 安装包：{hapName}
+- 下载地址：{hapUrl}（如果本地还没有，请先用 curl 下载到当前目录）
+- 项目源码：https://github.com/appdev/SoloPane
 - 原包名 ren.onekb.openuu 已被官方注册，我必须换成自己的唯一包名（例如 com.<我的名字>.openuu）。串门 只使用普通系统权限，没有任何受限 ACL 权限，所以用免费的调试证书即可安装。
 
 请按以下步骤执行：
@@ -474,17 +451,6 @@
       "dl.web_desc": "免安装控制端，在 Chrome、Edge、Safari 26+、Firefox 中直接连接远端电脑。Chrome / Edge 116+ 可安装为 PWA 并弹出独立窗口。",
       "dl.web_btn": "在浏览器中打开 →",
       "dl.web_zip": "自托管静态包 (.zip) ›",
-      "dl.mirror.label": "下载线路",
-      "dl.mirror.testing": "正在测速，为你挑选最快的下载线路…",
-      "dl.mirror.auto": "已自动选择最快线路 {name} · {ms} ms",
-      "dl.mirror.manual": "当前使用 {name} 线路下载",
-      "dl.mirror.failed": "线路测速未完成，暂时使用 {name} 下载",
-      "dl.mirror.fastest": "最快",
-      "dl.mirror.unreachable": "不可用",
-      "dl.mirror.untested": "未测速",
-      "dl.mirror.ms": "{ms} ms",
-      "dl.mirror.retest": "重新测速",
-      "dl.mirror.retest_title": "重新测试所有下载线路",
       "dl.sub_q": "需要查看历史版本、SHA-256 校验值或自行编译？",
       "dl.sub_rel": "GitHub Releases 全部版本 ›",
 
@@ -519,7 +485,6 @@
       "notice.sub": "请只通过以下渠道获取 串门 及相关信息，保护好你的设备与财产安全。",
       "notice.alert": "串门 <strong>并未在苹果 App Store 上架过</strong>，谨防上当受骗。除下列官方渠道外，其他任何网站、应用、账号或群组均与本项目无关。",
       "notice.repo_label": "开源地址",
-      "notice.site_label": "唯一官网",
       "notice.contact_label": "唯一联络方式",
       "notice.contact_hint": "仅支持 GitHub Issues，其他自称官方的联系方式均不可信",
       "notice.group_label": "官方群组",
@@ -540,7 +505,7 @@
       "footer.health_down_title": "暂时无法访问连接服务（/health）",
 
       "self_host_prompt": `请帮我部署一套私有的 串门 跨网寻址（Coord）与打洞中继（Relay）服务器。
-开源仓库地址：https://github.com/onekb/OpenUU （请先拉取或阅读仓库下的 deploy/ 目录与 README.md）。
+开源仓库地址：https://github.com/appdev/SoloPane （请先拉取或阅读仓库下的 deploy/ 目录与 README.md）。
 
 部署要求：
 1. 云服务器方案请参考 \`deploy/docker-compose.yml\`、\`deploy/Dockerfile.coord\` 与 \`deploy/Caddyfile\`；零暴露公网 IP 方案请参考 \`deploy/cloudflare-worker\` 与 \`deploy/cloudflare-relay-worker\`（Cloudflare Workers + D1 + Tunnel）。
@@ -570,12 +535,9 @@
       "lang.label": "繁體中文",
       "lang.short": "繁",
 
-      "hero.announce": "全新 · 鴻蒙 NEXT 原生控制端開放公測（PC / 平板 / 手機）›",
-      "tail.title": "Tailscale 獨立外掛程式",
+      "tail.title": "Tailscale 設定",
       "tail.system": "已在電腦上登入 Tailscale？開啟 串門「設定 → Tailscale」，選擇「系統用戶端」即可，無需安裝外掛程式。",
-      "tail.install": "也可以在設定直接下載安裝獨立外掛程式。若下載較慢，請依系統與晶片選擇與 串門 版本相符的檔案，在設定點選「從檔案安裝」，選擇「獨立外掛程式」並在 Tailscale 官網登入。",
-      "tail.mirrors": "切換下載來源",
-      "tail.link": "Tailscale 接入與下載",
+      "tail.link": "Tailscale 設定",
       "hero.h1": "把另一台電腦上的軟體，<br />直接拉到眼前用。",
       "hero.sub": "免費開源的遠端控制。只把遠端電腦的<strong>某一個視窗</strong>拉到本機並排用，也能在電腦上操控 <strong>Android 手機</strong>。",
       "hero.dl.macos": "免費下載 Mac 版",
@@ -595,30 +557,11 @@
       "plat.harmony": "鴻蒙 NEXT",
       "plat.web": "網頁版",
       "plat.new": "新",
-      "hero.dl.harmonyos": "加入鴻蒙版公測",
-      "hero.more.harmonyos": "查看鴻蒙版 3 種安裝方式 ›",
       "dl.hm_title": "鴻蒙 PC / 平板 / 手機",
-      "dl.hm_desc": "HarmonyOS NEXT 原生控制端，遠端控制 Mac、Windows、Linux 電腦。華為應用市場公測中，也可掃碼或下載未簽名 .hap 安裝。",
-      "dl.hm_btn": "加入華為應用市場公測 ↗",
-      "dl.hm_more": "查看全部 3 種安裝方式 ›",
       "hm.eyebrow": "HarmonyOS NEXT · 原生控制端",
-      "hm.h3": "鴻蒙 PC / 平板 / 手機，三種方式任選安裝",
-      "hm.sub": "原生鴻蒙控制端，隨時遠端控制家裡或公司的 Mac、Windows、Linux 電腦。推薦透過華為應用市場公測安裝。",
       "hm.dev_pc": "鴻蒙 PC",
       "hm.dev_tablet": "平板",
       "hm.dev_phone": "手機",
-      "hm.o1_tag": "方案一 · 推薦",
-      "hm.o1_h": "華為應用市場公開測試",
-      "hm.o1_p": "鴻蒙 PC / 平板 / 手機點擊即直達 AppGallery 公測頁，免開發者模式一鍵安裝（正式上架版審核中）。",
-      "hm.o1_btn": "開啟 AppGallery 公測頁",
-      "hm.o1_note": "邀請連結直達 · 無需開發者模式",
-      "hm.o2_tag": "方案二 · 掃碼",
-      "hm.o2_h": "掃碼加入公測",
-      "hm.o2_p": "用鴻蒙手機或平板的相機 / 掃一掃辨識下方 QR 碼，即可開啟同一公測頁。",
-      "hm.o2_title": "已在手機上瀏覽？點 QR 碼直接開啟公測頁",
-      "hm.o2_alt": "串門 鴻蒙版華為應用市場公測 QR 碼",
-      "hm.o2_note": "已在手機上瀏覽？直接點 QR 碼也能開啟",
-      "hm.o3_tag": "方案三 · 開發者 / 極客",
       "hm.o3_h": "未簽名 .hap 自簽套件",
       "hm.o3_p": "無受限 ACL 權限，支援使用自己的華為開發者除錯憑證修改套件名稱後自簽安裝。",
       "hm.o3_btn": "下載未簽名 .hap",
@@ -635,13 +578,12 @@
       "hm.modal_view": "顯示方式",
       "hm.modal_view_rich": "排版",
       "hm.modal_view_raw": "純文字",
-      "hm.verify": "官方鴻蒙應用標識：套件名 <code>ren.onekb.openuu</code> · 華為 AppGallery APP ID <code>6917624071734714463</code> · 官方支援信箱 <a href=\"mailto:1@1kb.ren\">1@1kb.ren</a>",
       "hm_sign_prompt": `你是我的鴻蒙（HarmonyOS NEXT）開發助手。請一步步幫我把 串門 的未簽名安裝包自簽名，並安裝到我已連接的鴻蒙裝置（PC / 平板 / 手機）上。
 
 背景資訊：
-- 安裝包：SoloPane-v0.15.0-HarmonyOS-unsigned-arm64.hap（arm64，約 26 MB）
-- 下載網址：https://openuu.1kb.ren/v1/r2/v0.15.0/SoloPane-v0.15.0-HarmonyOS-unsigned-arm64.hap（如果本機還沒有，請先用 curl 下載到目前目錄）
-- 專案原始碼：https://github.com/onekb/OpenUU
+- 安裝包：{hapName}
+- 下載網址：{hapUrl}（如果本機還沒有，請先用 curl 下載到目前目錄）
+- 專案原始碼：https://github.com/appdev/SoloPane
 - 原套件名稱 ren.onekb.openuu 已被官方註冊，我必須換成自己的唯一套件名稱（例如 com.<我的名字>.openuu）。串門 只使用一般系統權限，沒有任何受限 ACL 權限，所以用免費的除錯憑證即可安裝。
 
 請依以下步驟執行：
@@ -978,17 +920,6 @@
       "dl.web_desc": "免安裝控制端，在 Chrome、Edge、Safari 26+、Firefox 中直接連線遠端電腦。Chrome / Edge 116+ 可安裝為 PWA 並彈出獨立視窗。",
       "dl.web_btn": "在瀏覽器中開啟 →",
       "dl.web_zip": "自架靜態套件 (.zip) ›",
-      "dl.mirror.label": "下載線路",
-      "dl.mirror.testing": "正在測速，為你挑選最快的下載線路…",
-      "dl.mirror.auto": "已自動選擇最快線路 {name} · {ms} ms",
-      "dl.mirror.manual": "目前使用 {name} 線路下載",
-      "dl.mirror.failed": "線路測速未完成，暫時使用 {name} 下載",
-      "dl.mirror.fastest": "最快",
-      "dl.mirror.unreachable": "無法連線",
-      "dl.mirror.untested": "未測速",
-      "dl.mirror.ms": "{ms} ms",
-      "dl.mirror.retest": "重新測速",
-      "dl.mirror.retest_title": "重新測試所有下載線路",
       "dl.sub_q": "需要查看歷史版本、SHA-256 校驗值或自行編譯？",
       "dl.sub_rel": "GitHub Releases 全部版本 ›",
 
@@ -1023,7 +954,6 @@
       "notice.sub": "請只透過以下管道取得 串門 及相關資訊，保護好你的裝置與財產安全。",
       "notice.alert": "串門 <strong>從未在 Apple App Store 上架過</strong>，謹防受騙上當。除下列官方管道外，其他任何網站、App、帳號或群組皆與本專案無關。",
       "notice.repo_label": "開源位址",
-      "notice.site_label": "唯一官網",
       "notice.contact_label": "唯一聯絡方式",
       "notice.contact_hint": "僅支援 GitHub Issues，其他自稱官方的聯絡方式皆不可信",
       "notice.group_label": "官方群組",
@@ -1044,7 +974,7 @@
       "footer.health_down_title": "暫時無法存取連線服務（/health）",
 
       "self_host_prompt": `請幫我部署一套私有的 串門 跨網尋址（Coord）與打洞中繼（Relay）伺服器。
-開源倉庫網址：https://github.com/onekb/OpenUU （請先拉取或閱讀倉庫下的 deploy/ 目錄與 README.md）。
+開源倉庫網址：https://github.com/appdev/SoloPane （請先拉取或閱讀倉庫下的 deploy/ 目錄與 README.md）。
 
 部署需求：
 1. 雲端伺服器方案請參考 \`deploy/docker-compose.yml\`、\`deploy/Dockerfile.coord\` 與 \`deploy/Caddyfile\`；零暴露公網 IP 方案請參考 \`deploy/cloudflare-worker\` 與 \`deploy/cloudflare-relay-worker\`（Cloudflare Workers + D1 + Tunnel）。
@@ -1074,12 +1004,9 @@
       "lang.label": "English",
       "lang.short": "EN",
 
-      "hero.announce": "New · Native HarmonyOS NEXT client in open beta (PC / Tablet / Phone) ›",
-      "tail.title": "Standalone Tailscale plugin",
+      "tail.title": "Tailscale setup",
       "tail.system": "Already signed in to Tailscale on your Mac or Windows PC? In SoloPane, go to Settings → Tailscale and select System client. You can skip the plugin.",
-      "tail.install": "You can also install the standalone plugin in Settings. If the download is slow, get the file matching your OS, chip, and SoloPane version here. Choose Install from file in Settings, select Plugin and sign in on the Tailscale website.",
-      "tail.mirrors": "Change download mirror",
-      "tail.link": "Tailscale setup & downloads",
+      "tail.link": "Tailscale setup",
       "hero.h1": "Pull any app from another computer<br />straight onto your screen.",
       "hero.sub": "Free, open-source remote control. Pull a <strong>single app window</strong> from another computer next to your local apps, or control your <strong>Android phone</strong> from your desktop.",
       "hero.dl.macos": "Download for Mac",
@@ -1099,30 +1026,11 @@
       "plat.harmony": "HarmonyOS NEXT",
       "plat.web": "Web",
       "plat.new": "New",
-      "hero.dl.harmonyos": "Join the HarmonyOS beta",
-      "hero.more.harmonyos": "See all 3 HarmonyOS install options ›",
       "dl.hm_title": "HarmonyOS PC / Tablet / Phone",
-      "dl.hm_desc": "Native HarmonyOS NEXT client for controlling your Mac, Windows and Linux computers. Open beta on Huawei AppGallery, or install via QR code or an unsigned .hap.",
-      "dl.hm_btn": "Join the AppGallery beta ↗",
-      "dl.hm_more": "See all 3 install options ›",
       "hm.eyebrow": "HarmonyOS NEXT · Native client",
-      "hm.h3": "HarmonyOS PC, tablet & phone — three ways to install",
-      "hm.sub": "A native HarmonyOS client for remotely controlling your Mac, Windows and Linux computers at home or at work. We recommend installing through the Huawei AppGallery open beta.",
       "hm.dev_pc": "HarmonyOS PC",
       "hm.dev_tablet": "Tablet",
       "hm.dev_phone": "Phone",
-      "hm.o1_tag": "Option 1 · Recommended",
-      "hm.o1_h": "Huawei AppGallery open beta",
-      "hm.o1_p": "On a HarmonyOS PC, tablet or phone, one tap opens the AppGallery beta page for a one-click install — no developer mode needed (the public listing is under review).",
-      "hm.o1_btn": "Open the AppGallery beta page",
-      "hm.o1_note": "Direct invite link · No developer mode",
-      "hm.o2_tag": "Option 2 · QR code",
-      "hm.o2_h": "Scan to join the beta",
-      "hm.o2_p": "Scan the QR code below with your HarmonyOS phone or tablet camera or the Scan app to open the same beta page.",
-      "hm.o2_title": "Already on your phone? Tap the QR code to open the beta page",
-      "hm.o2_alt": "QR code for the SoloPane HarmonyOS open beta on Huawei AppGallery",
-      "hm.o2_note": "Already on your phone? Just tap the QR code",
-      "hm.o3_tag": "Option 3 · Developers",
       "hm.o3_h": "Unsigned .hap for self-signing",
       "hm.o3_p": "Requests no restricted ACL permissions, so you can change the bundle name and self-sign it with your own Huawei developer debug certificate.",
       "hm.o3_btn": "Download unsigned .hap",
@@ -1139,13 +1047,12 @@
       "hm.modal_view": "View mode",
       "hm.modal_view_rich": "Formatted",
       "hm.modal_view_raw": "Plain text",
-      "hm.verify": "Official HarmonyOS App Attribution: Package <code>ren.onekb.openuu</code> · Huawei AppGallery APP ID <code>6917624071734714463</code> · Official Support <a href=\"mailto:1@1kb.ren\">1@1kb.ren</a>",
       "hm_sign_prompt": `You are my HarmonyOS NEXT development assistant. Please walk me through self-signing the unsigned SoloPane package and installing it on my connected HarmonyOS device (PC / tablet / phone), one step at a time.
 
 Context:
-- Package: SoloPane-v0.15.0-HarmonyOS-unsigned-arm64.hap (arm64, about 26 MB)
-- Download URL: https://openuu.1kb.ren/v1/r2/v0.15.0/SoloPane-v0.15.0-HarmonyOS-unsigned-arm64.hap (if it isn't in the current directory yet, download it with curl first)
-- Source code: https://github.com/onekb/OpenUU
+- Package: {hapName}
+- Download URL: {hapUrl} (if it isn't in the current directory yet, download it with curl first)
+- Source code: https://github.com/appdev/SoloPane
 - The original bundle name ren.onekb.openuu is already registered, so I must use my own unique bundle name (e.g. com.<myname>.openuu). SoloPane only requests normal system permissions and no restricted ACL permissions, so a free debug certificate is enough.
 
 Please follow these steps:
@@ -1482,17 +1389,6 @@ Requirements:
       "dl.web_desc": "Zero-install controller that connects to remote computers from Chrome, Edge, Safari 26+, or Firefox. In Chrome / Edge 116+ you can install it as a PWA and pop windows out.",
       "dl.web_btn": "Open in browser →",
       "dl.web_zip": "Self-host bundle (.zip) ›",
-      "dl.mirror.label": "Download mirror",
-      "dl.mirror.testing": "Testing mirrors to find the fastest download…",
-      "dl.mirror.auto": "Fastest mirror selected: {name} · {ms} ms",
-      "dl.mirror.manual": "Downloading via {name}",
-      "dl.mirror.failed": "Couldn't test mirrors — downloading via {name}",
-      "dl.mirror.fastest": "Fastest",
-      "dl.mirror.unreachable": "Unreachable",
-      "dl.mirror.untested": "Not tested",
-      "dl.mirror.ms": "{ms} ms",
-      "dl.mirror.retest": "Re-test",
-      "dl.mirror.retest_title": "Test all download mirrors again",
       "dl.sub_q": "Looking for older releases, SHA-256 checksums, or building from source?",
       "dl.sub_rel": "All GitHub Releases ›",
 
@@ -1527,7 +1423,6 @@ Requirements:
       "notice.sub": "To keep your devices and money safe, get SoloPane and news about it only from the channels below.",
       "notice.alert": "SoloPane has <strong>never been published on the Apple App Store</strong>, so beware of scams. Apart from the official channels below, no other website, app, account, or group is affiliated with this project.",
       "notice.repo_label": "Source code",
-      "notice.site_label": "Official website",
       "notice.contact_label": "Only contact channel",
       "notice.contact_hint": "GitHub Issues only. Any other contact claiming to be official is not genuine.",
       "notice.group_label": "Community groups",
@@ -1548,7 +1443,7 @@ Requirements:
       "footer.health_down_title": "Signaling service (/health) is unreachable right now",
 
       "self_host_prompt": `Please help me deploy a private SoloPane WAN Signaling (Coord) and Traversal Relay server.
-Repository: https://github.com/onekb/OpenUU (please review the deploy/ directory and README.md first).
+Repository: https://github.com/appdev/SoloPane (please review the deploy/ directory and README.md first).
 
 Requirements:
 1. For VPS deployment, follow \`deploy/docker-compose.yml\`, \`deploy/Dockerfile.coord\`, and \`deploy/Caddyfile\`; for zero-exposed-IP deployment, follow \`deploy/cloudflare-worker\` and \`deploy/cloudflare-relay-worker\` (Cloudflare Workers + D1 + Tunnel).
@@ -1558,7 +1453,7 @@ Requirements:
     }
   };
 
-  const I18N_ASSET_VER = "20261228-1";
+  const I18N_ASSET_VER = "20261230-1";
   let currentLang = detectInitialLang();
   const pendingLoads = {};
 

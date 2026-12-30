@@ -25,7 +25,7 @@ public partial class MainWindow
                 ? "system_login" : tail.State;
             TailState.Text = L10n.T("tail." + status) + (tail.Local == null ? "" : " · " + tail.Local);
             TailService.Visibility = Show(plugin && _state.IsServiceModeActive);
-            TailInstall.Visibility = TailFile.Visibility = Show(plugin && tail.Available &&
+            TailFile.Visibility = Show(plugin && tail.Available &&
                 (!tail.Installed || tail.State is "verify" or "unavailable"));
             TailRemove.Visibility = Show(plugin && tail.Installed);
             TailLogin.Visibility = Show(plugin && tail.State is "login" or "browser");
@@ -57,7 +57,6 @@ public partial class MainWindow
             if (sender == TailLogin) tail.Login();
             if (sender == TailRetry) tail.Select(tail.Mode, tail.Only);
             if (sender == TailLogout) await tail.LogoutAsync();
-            if (sender == TailInstall) await tail.InstallAsync(null);
             if (sender == TailFile) {
                 var picker = new Microsoft.Win32.OpenFileDialog { Filter = "SoloPane Tailscale (*.exe)|*.exe" };
                 if (picker.ShowDialog(this) == true) await tail.InstallAsync(picker.FileName);
@@ -73,8 +72,6 @@ public partial class MainWindow
     private void UseTailPeer(object sender, RoutedEventArgs e)
     {
         if (TailNodes.SelectedItem is not TailPeer peer) return;
-        _state.QuickConnectPassword = "";
-        _state.QuickConnectTarget = peer.Ip;
-        _state.SelectedTab = SidebarTab.RemoteHome;
+        OpenQuickConnect(peer.Ip);
     }
 }

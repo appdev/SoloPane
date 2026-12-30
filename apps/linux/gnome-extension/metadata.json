@@ -3,6 +3,6 @@
   "name": "SoloPane Single-Window Bridge",
   "description": "Enables SoloPane Single-App Window Mode (window enumeration, popup tracking, and remote window resize) on GNOME Wayland.",
   "shell-version": ["45", "46", "47", "48", "49", "50"],
-  "url": "https://github.com/onekb/OpenUU",
+  "url": "https://github.com/appdev/SoloPane",
   "version": 1
 }

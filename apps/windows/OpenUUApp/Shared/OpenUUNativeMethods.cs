@@ -427,12 +427,29 @@ internal static unsafe class OpenUUNativeMethods
     internal static extern int openuu_media_startup();
 
     [DllImport(MediaDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int openuu_probe_video_encoder_mfts(
+        out int outH264HwCount,
+        out int outHevcHwCount,
+        out int outH264SwCount
+    );
+
+    [DllImport(MediaDll, CallingConvention = CallingConvention.Cdecl)]
     internal static extern IntPtr openuu_encoder_create(
         int width,
         int height,
         int fps,
         int bitrateBps,
         byte preferredCodec,
+        out byte outActualCodec,
+        out byte outIsHw
+    );
+
+    [DllImport(MediaDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr openuu_encoder_create_software(
+        int width,
+        int height,
+        int fps,
+        int bitrateBps,
         out byte outActualCodec,
         out byte outIsHw
     );

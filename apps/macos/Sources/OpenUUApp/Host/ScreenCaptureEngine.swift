@@ -73,6 +73,8 @@ struct RelayStreamBudget: Equatable, Sendable {
     let maxLongEdge: Int
     let maxFPS: Int
     let maxBitrateKbps: Int
+    /// What the whole link can carry. `maxBitrateKbps` is one window's share of it.
+    let totalBitrateKbps: Int
     /// When `true`, this budget is a hard congestion-control constraint (e.g. RTP BWE):
     /// honor bitrate across all quality modes without prematurely shrinking resolution/FPS.
     let cc: Bool
@@ -84,11 +86,12 @@ struct RelayStreamBudget: Equatable, Sendable {
             (maxBitrateKbps == 1200 || maxBitrateKbps == 2600 || maxBitrateKbps == 4900)
     }
 
-    init?(maxLongEdge: Int, maxFPS: Int, maxBitrateKbps: Int, cc: Bool = false) {
+    init?(maxLongEdge: Int, maxFPS: Int, maxBitrateKbps: Int, totalBitrateKbps: Int? = nil, cc: Bool = false) {
         guard maxLongEdge >= 2, maxFPS > 0, maxBitrateKbps > 0 else { return nil }
         self.maxLongEdge = maxLongEdge
         self.maxFPS = maxFPS
         self.maxBitrateKbps = maxBitrateKbps
+        self.totalBitrateKbps = max(maxBitrateKbps, totalBitrateKbps ?? 0)
         self.cc = cc
     }
 }
@@ -132,7 +135,8 @@ struct RelayResizePolicy {
         }
         pending = budget
         return RelayStreamBudget(maxLongEdge: previous.maxLongEdge,
-                                 maxFPS: budget.maxFPS, maxBitrateKbps: budget.maxBitrateKbps, cc: budget.cc)
+                                 maxFPS: budget.maxFPS, maxBitrateKbps: budget.maxBitrateKbps,
+                                 totalBitrateKbps: budget.totalBitrateKbps, cc: budget.cc)
     }
 
     mutating func finish() -> RelayStreamBudget? {
@@ -273,7 +277,37 @@ enum DirectRTTProfile: UInt32, CaseIterable, Sendable {
         }
     }
 
-    var maxFPS: Int { self == .fast || self == .medium ? 45 : 30 }
+    var maxFPS: Int {
+        switch self {
+        case .fast: 60
+        case .medium: 45
+        case .reducedFPS, .slow, .reducedBitrate: 30
+        }
+    }
+}
+
+/// Decides when High quality may leave the 2560 px cap on a direct link. Every size change
+/// costs an IDR, so 20 Mbps has to hold for 5 s first, and only a drop below 15 Mbps goes back.
+/// Feed it the budget of the whole link: a menu or a second window shrinks the shares, not the link.
+struct NativeDetailGate: Sendable {
+    static let holdSeconds: TimeInterval = 5
+    private var open = false
+    private var fastSince: TimeInterval?
+
+    func isOpen(at now: TimeInterval) -> Bool {
+        open || fastSince.map { now - $0 >= Self.holdSeconds } ?? false
+    }
+
+    /// Time left until the gate opens if the budget stays where it is.
+    func remaining(at now: TimeInterval) -> TimeInterval? {
+        guard !isOpen(at: now), let fastSince else { return nil }
+        return Self.holdSeconds - (now - fastSince)
+    }
+
+    mutating func update(kbps: Int, now: TimeInterval) {
+        open = isOpen(at: now) && kbps >= 15_000
+        fastSince = kbps >= 20_000 ? (fastSince ?? now) : nil
+    }
 }
 
 /// One timer drives both congestion recovery and relay startup. New pressure
@@ -369,7 +403,9 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             if relayBudget?.cc != true {
                 ccBelowFloorSince = nil
                 lockedCCEdgeCap = nil
+                nativeDetail = NativeDetailGate()
             } else if let budget = relayBudget {
+                nativeDetail.update(kbps: budget.totalBitrateKbps, now: ProcessInfo.processInfo.systemUptime)
                 lockedCCEdgeCap = Self.resolveLockedCCEdgeCap(
                     kbps: budget.maxBitrateKbps,
                     previous: lockedCCEdgeCap
@@ -379,12 +415,43 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     }
     /// Hysteresis-guarded long-edge ceiling for `.locked` on WAN Direct CC links.
     private var lockedCCEdgeCap: Int?
+    var nativeDetail = NativeDetailGate()
+    private(set) var pendingNativeDetail: DispatchWorkItem?
+    /// Set once this Mac could not encode the native size in hardware. Holds until the engine is replaced.
+    private var nativeSizeFailed = false
+    private var usesNativeSize: Bool {
+        guard !nativeSizeFailed else { return false }
+        return switch networkTier {
+        case .lan: true
+        case .wanDirect: nativeDetail.isOpen(at: ProcessInfo.processInfo.systemUptime)
+        case .wanRelay: false
+        }
+    }
+    private var highQualityFallbackEdge: Int { networkTier == .lan ? 3200 : 2560 }
+
+    private func canLeaveNativeSize(longEdge: Int) -> Bool {
+        !nativeSizeFailed && (clientQuality.mode == .high || autoDirectBudget != nil) && dynamicResolutionEnabled && !isFloatingPopover
+            && longEdge > highQualityFallbackEdge
+    }
+
+    /// Call when an encoder of this size does not work. True means a smaller size is worth another try.
+    func leaveNativeSize(longEdge: Int) -> Bool {
+        guard canLeaveNativeSize(longEdge: longEdge) else { return false }
+        nativeSizeFailed = true
+        OpenUULogger.shared.warn("CAPTURE", "native size \(longEdge)px not encodable, staying at \(highQualityFallbackEdge)px")
+        return true
+    }
     /// When a `cc` budget first fell below `ccResolutionDegradeFloorKbps` (1.5 Mbps). Written
     /// only by `refreshCCFloorState()`; dimension getters read it without side effects.
     private var ccBelowFloorSince: TimeInterval?
     private var pendingCCFloorCheck: DispatchWorkItem?
     // Direct paths can have a temporary startup or congestion budget.
     private var activeTransportBudget: RelayStreamBudget? { networkTier == .lan ? nil : relayBudget }
+    private var autoDirectBudget: RelayStreamBudget? {
+        guard networkTier == .wanDirect, clientQuality.mode == .auto, !isFloatingPopover,
+              let budget = relayBudget, budget.cc else { return nil }
+        return budget
+    }
 
     /// Hysteresis-guarded long-edge ceiling for `.locked` quality on `wanDirect` CC links:
     /// step down immediately at `<= 1500` (1920) / `<= 4000` (2560), and require a wider margin
@@ -397,8 +464,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         return 3840
     }
 
-    /// A `cc == true` budget adjusts bitrate only and never reduces FPS. Resolution may step
-    /// down only after severe congestion (< 1.5 Mbps) persists for 3 s. Non-cc budgets always apply.
+    /// Manual presets retain their size until severe congestion persists for 3 s.
     private static let ccResolutionDegradeFloorKbps = 1_500
 
     private func ccAllowsDegrade(_ budget: RelayStreamBudget) -> Bool {
@@ -434,11 +500,27 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         pendingCCFloorCheck = check
         captureQueue.asyncAfter(deadline: .now() + .milliseconds(3_050), execute: check)
     }
+
+    /// The budget is only sent when it changes, so a steady link needs a timer to open the gate.
+    private func scheduleNativeDetailCheck() {
+        pendingNativeDetail?.cancel()
+        pendingNativeDetail = nil
+        guard networkTier == .wanDirect, clientQuality.mode == .high, !isFloatingPopover,
+              let delay = nativeDetail.remaining(at: ProcessInfo.processInfo.systemUptime) else { return }
+        let check = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pendingNativeDetail = nil
+            self.reconcileLiveStreamParameters(allowDirectUpgrade: true)
+        }
+        pendingNativeDetail = check
+        captureQueue.asyncAfter(deadline: .now() + delay + 0.05, execute: check)
+    }
+
     private var directRTT: DirectRTTProfile?
     private var directProfile: DirectRTTProfile { directRTT ?? .resolve(linkRTTMs) }
     private var pendingDirectResize: DispatchWorkItem?
     private var relayProfile = RelayRTTProfile.resolve(0)
-    private var rateControl = CaptureRateControl(isRelay: false)
+    var rateControl = CaptureRateControl(isRelay: false)
     private var congestionLevel: Int { rateControl.level }
     private var rateUpdate: DispatchWorkItem?
     private var relayResize = RelayResizePolicy()
@@ -580,13 +662,17 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
 
             switch clientQuality.mode {
             case .auto:
+                if dynamicResolutionEnabled, let budget = autoDirectBudget {
+                    let ceiling = directProfile == .fast && !nativeSizeFailed ? 3840 : directProfile.maxLongEdge
+                    targetMaxPx = CGFloat(min(ceiling, budget.maxLongEdge))
+                }
                 if congestionLevel >= 2 {
                     targetMaxPx = min(targetMaxPx, 1280.0)
                 } else if congestionLevel == 1 {
                     targetMaxPx = min(targetMaxPx, 1600.0)
                 }
             case .high:
-                targetMaxPx = max(targetMaxPx, networkTier == .lan ? 3200.0 : 2560.0)
+                targetMaxPx = max(targetMaxPx, usesNativeSize ? 3840.0 : CGFloat(highQualityFallbackEdge))
             case .locked:
                 // Allow up to 4K native pixels (3840) on LAN and high-bandwidth direct links,
                 // but cap long edge with hysteresis under tight WAN CC budgets so a 4K Retina
@@ -677,6 +763,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
 
         switch clientQuality.mode {
         case .auto:
+            if let budget = autoDirectBudget { tierCap = min(tierCap, budget.maxFPS) }
             if congestionLevel >= 2 {
                 tierCap = min(tierCap, 24)
             }
@@ -823,10 +910,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         self.forceNextKeyframe = true
 
         resetRateControl()
-        let (encW, encH) = effectiveEncodeDimensions(for: window.frame.size)
-        self.expectedCaptureWidth = encW
-        self.expectedCaptureHeight = encH
-        try activateEncoder(width: Int32(encW), height: Int32(encH), fps: fps)
+        let (encW, encH) = try activateStartEncoder(for: window.frame.size, fps: fps)
 
         let effFPS = effectiveTargetFPS(baseFPS: fps, encodedPixels: encW * encH)
         let useBGRA = isFloatingPopover && !isNativeMenuPopover
@@ -980,10 +1064,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         self.forceNextKeyframe = true
 
         resetRateControl()
-        let (encW, encH) = effectiveEncodeDimensions(for: logicalSize)
-        self.expectedCaptureWidth = encW
-        self.expectedCaptureHeight = encH
-        try activateEncoder(width: Int32(encW), height: Int32(encH), fps: fps)
+        let (encW, encH) = try activateStartEncoder(for: logicalSize, fps: fps)
 
         let effFPS = effectiveTargetFPS(baseFPS: fps, encodedPixels: encW * encH)
         let config = SCStreamConfiguration()
@@ -1129,6 +1210,10 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         do {
             try activateEncoder(width: Int32(encW), height: Int32(encH), fps: fps)
         } catch {
+            if leaveNativeSize(longEdge: max(encW, encH)) {
+                handleDetectedWindowLogicalSize(newLogicalSize, fps: fps, forceReconfigure: true)
+                return
+            }
             OpenUULogger.shared.error("CAPTURE", "encoder resize failed code=\((error as NSError).code)")
             stream.stopCapture(completionHandler: nil)
             self.stream(stream, didStopWithError: error)
@@ -1184,6 +1269,10 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         }
     }
 
+    static func lanRTTBucket(_ ms: UInt32) -> Int {
+        ms >= 160 ? 3 : (ms >= 140 ? 2 : (ms >= 65 ? 1 : 0))
+    }
+
     func setNetworkTier(_ tier: StreamNetworkTier, rttMs: UInt32 = 0) {
         captureQueue.async { [weak self] in
             guard let self else { return }
@@ -1215,8 +1304,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 self.directRTT = profile
                 guard profile != previousProfile else { return }
             } else {
-                func bucket(_ ms: UInt32) -> Int { ms >= 140 ? 2 : (ms >= 65 ? 1 : 0) }
-                guard bucket(previousRTT) != bucket(rttMs) else { return }
+                guard Self.lanRTTBucket(previousRTT) != Self.lanRTTBucket(rttMs) else { return }
             }
             self.reconcileLiveStreamParameters()
         }
@@ -1248,6 +1336,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         pendingCCFloorCheck?.cancel()
         pendingCCFloorCheck = nil
         ccBelowFloorSince = nil
+        pendingNativeDetail?.cancel()
+        pendingNativeDetail = nil
         wanStatsStart = 0
         wanStatsBytes = 0
         wanStatsFrames = 0
@@ -1283,10 +1373,12 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             let previous = self.relayBudget
             self.relayBudget = immediate
             if (previous == nil) != (immediate == nil) { self.resetRateControl() }
-            self.reconcileLiveStreamParameters()
+            // Auto's larger capture size has already passed the core's stability timer.
+            let stableUpgrade = self.autoDirectBudget != nil && (immediate?.maxLongEdge ?? 0) > (previous?.maxLongEdge ?? 0)
+            self.reconcileLiveStreamParameters(allowDirectUpgrade: stableUpgrade)
             // A motionless desktop emits no more capture events. Give the
             // encoder a chance to refine the cached image at each higher rate.
-            if self.usesOriginalRelayRamp, let previous, let immediate,
+            if self.usesOriginalRelayRamp || self.autoDirectBudget != nil, let previous, let immediate,
                immediate.maxBitrateKbps > previous.maxBitrateKbps, self.lastEncodedPixelBuffer != nil {
                 self.scheduleIdleRefinement()
             }
@@ -1300,6 +1392,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         // local controller for uncapped paths and older peers.
         rateControl = CaptureRateControl(isRelay: networkTier == .wanRelay && !isFloatingPopover && activeTransportBudget == nil)
         scheduleRateUpdate()
+        scheduleNativeDetailCheck()
     }
 
     private func scheduleRateUpdate() {
@@ -1339,6 +1432,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
 
     private func reconcileLiveStreamParameters(allowDirectUpgrade: Bool = false) {
         refreshCCFloorState()
+        scheduleNativeDetailCheck()
         var (encW, encH) = effectiveEncodeDimensions(for: lastTrackedSize)
         let previousEdge = max(expectedCaptureWidth, expectedCaptureHeight)
         if networkTier == .wanDirect, !allowDirectUpgrade, !isFloatingPopover,
@@ -1416,8 +1510,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         }
     }
 
-    func applyDynamicBitrateProperties(session: VTCompressionSession, width: Int32, height: Int32, fps: Int) {
-        let targetBitrate = computeTargetBitrate(width: width, height: height, fps: fps)
+    func computeDataRateLimits(targetBitrate: Int) -> [(bytes: Int, seconds: Double)] {
         let isCCDirect = networkTier == .wanDirect && activeTransportBudget?.cc == true
         let isBackgroundWAN = desktopActivityState == .background && networkTier != .lan
         let burstMultiplier: Double = if isBackgroundWAN || networkTier == .wanRelay {
@@ -1446,7 +1539,6 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         // (one frame at 5 fps) so unfocused windows cannot emit 120–170 KB IDRs that starve the focused
         // window and collapse BWE. Keep 1 s only on active WAN Relay (keyframe allowance) and active CC direct
         // (where RTP pacer 2.5x / 128KB burst absorbs motion spikes without crushing scrolling detail).
-        let dataRateLimits: CFArray
         if isBackgroundWAN {
             let maxBackgroundIDRBytes = 48_000
             let shortWindowBytes = min(
@@ -1454,23 +1546,26 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 maxBackgroundIDRBytes,
                 max(4_096, Int(Double(peakBytesPerSec) * 0.24))
             )
-            dataRateLimits = [
-                shortWindowBytes as CFNumber,
-                0.2 as CFNumber,
-                peakBytesPerSec as CFNumber,
-                1.0 as CFNumber,
-            ] as CFArray
+            return [(shortWindowBytes, 0.2), (peakBytesPerSec, 1.0)]
         } else if networkTier == .wanRelay || isCCDirect {
-            dataRateLimits = [peakBytesPerSec as CFNumber, 1.0 as CFNumber] as CFArray
+            return [(peakBytesPerSec, 1.0)]
         } else {
-            let shortWindowBytes = min(peakBytesPerSec, max(4_096, Int(Double(peakBytesPerSec) * 0.24)))
-            dataRateLimits = [
-                shortWindowBytes as CFNumber,
-                0.2 as CFNumber,
-                peakBytesPerSec as CFNumber,
-                1.0 as CFNumber,
-            ] as CFArray
+            // Foreground healthy LAN gets a modest short-window headroom bump (0.24 -> 0.28)
+            // so scrolling first-frame detail stays crisp while keeping the 1 s ceiling intact.
+            let isHealthyForegroundLAN = networkTier == .lan
+                && desktopActivityState == .active
+                && congestionLevel == 0
+                && linkRTTMs < 160
+            let shortWindowRatio = isHealthyForegroundLAN ? 0.28 : 0.24
+            let shortWindowBytes = min(peakBytesPerSec, max(4_096, Int(Double(peakBytesPerSec) * shortWindowRatio)))
+            return [(shortWindowBytes, 0.2), (peakBytesPerSec, 1.0)]
         }
+    }
+
+    func applyDynamicBitrateProperties(session: VTCompressionSession, width: Int32, height: Int32, fps: Int) {
+        let targetBitrate = computeTargetBitrate(width: width, height: height, fps: fps)
+        let dataRateLimits = computeDataRateLimits(targetBitrate: targetBitrate)
+            .flatMap { [$0.bytes as CFNumber, $0.seconds as CFNumber] } as CFArray
         let fpsStatus = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: fps as CFNumber)
         // Ultra-long GOP: never inject periodic 60s IDR spikes that cause text breathing or waste WAN budget;
         // keyframes are emitted strictly on stream start, encoder resize/codec switch, or explicit client recovery.
@@ -1520,8 +1615,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
            clientQuality.mode == .auto || clientQuality.mode == .high || clientQuality.mode == .locked {
             // On cc=true RTP direct links, RtpRate already reserves 15% headroom and enforces
             // quality ceilings. Follow the BWE budget directly (capped only by a content-based
-            // upper bound up to 25 Mbps) so motion/scrolling stays crisp when bandwidth allows.
-            let contentCap = min(25_000_000, max(1_000_000, Int(Double(pixels) * 3.0 * fpsFactor)))
+            // upper bound up to 30 Mbps) so motion/scrolling stays crisp when bandwidth allows.
+            let contentCap = min(30_000_000, max(1_000_000, Int(Double(pixels) * 5.0 * fpsFactor)))
             bps = min(budget.maxBitrateKbps * 1_000, contentCap)
         } else {
             switch clientQuality.mode {
@@ -1818,6 +1913,33 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         }
     }
 
+    private func activateStartEncoder(for logicalSize: CGSize, fps: Int) throws -> (w: Int, h: Int) {
+        var size = effectiveEncodeDimensions(for: logicalSize)
+        do {
+            try activateEncoder(width: Int32(size.w), height: Int32(size.h), fps: fps)
+        } catch {
+            guard leaveNativeSize(longEdge: max(size.w, size.h)) else { throw error }
+            size = effectiveEncodeDimensions(for: logicalSize)
+            try activateEncoder(width: Int32(size.w), height: Int32(size.h), fps: fps)
+        }
+        expectedCaptureWidth = size.w
+        expectedCaptureHeight = size.h
+        return size
+    }
+
+    /// Sessions with low-latency rate control do not support this query, but they never run in software.
+    /// For the others a missing answer means software.
+    static func reportsHardwareEncoder(_ session: VTCompressionSession) -> Bool {
+        var value: CFTypeRef?
+        let status = VTSessionCopyProperty(
+            session,
+            key: kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
+            allocator: kCFAllocatorDefault,
+            valueOut: &value
+        )
+        return status == noErr && (value as? Bool) == true
+    }
+
     private func activateEncoder(width: Int32, height: Int32, fps: Int, forceH264: Bool = false) throws {
         let effFPS = effectiveTargetFPS(baseFPS: fps, encodedPixels: Int(width) * Int(height))
         // Always prefer universally-compatible H.264 for compact floating popovers/context menus so small
@@ -1841,6 +1963,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         ]
         let preferredCodec: CMVideoCodecType = wantHEVC ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264
         var usingHEVC = wantHEVC
+        var lowLatency = true
 
         var status = VTCompressionSessionCreate(
             allocator: kCFAllocatorDefault,
@@ -1859,6 +1982,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             let hevcFallbackSpec: [CFString: Any] = [
                 kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true
             ]
+            lowLatency = false
             status = VTCompressionSessionCreate(
                 allocator: kCFAllocatorDefault,
                 width: width,
@@ -1878,6 +2002,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             let h264FallbackSpec: [CFString: Any] = [
                 kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true
             ]
+            lowLatency = true
             status = VTCompressionSessionCreate(
                 allocator: kCFAllocatorDefault,
                 width: width,
@@ -1891,6 +2016,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 compressionSessionOut: &session
             )
             if status != noErr || session == nil {
+                lowLatency = false
                 status = VTCompressionSessionCreate(
                     allocator: kCFAllocatorDefault,
                     width: width,
@@ -1907,6 +2033,11 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         }
         guard status == noErr, let session else {
             throw NSError(domain: "OpenUUEncoder", code: Int(status))
+        }
+        // Software encoding cannot keep up at the native size.
+        if canLeaveNativeSize(longEdge: Int(max(width, height))), !lowLatency, !Self.reportsHardwareEncoder(session) {
+            VTCompressionSessionInvalidate(session)
+            throw NSError(domain: "OpenUUEncoder", code: Int(kVTCouldNotFindVideoEncoderErr))
         }
 
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
@@ -2042,6 +2173,9 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                     presentationTimeStamp: pts,
                     frameProperties: retryProps
                 )
+            } else if leaveNativeSize(longEdge: Int(max(fallbackW, fallbackH))) {
+                handleDetectedWindowLogicalSize(lastTrackedSize, fps: currentFPS, forceReconfigure: true)
+                return
             }
         }
 

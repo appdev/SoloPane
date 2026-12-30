@@ -265,7 +265,19 @@ public sealed class VideoDisplayRenderer : IDisposable
 
     private readonly object _enqueueLock = new();
     private bool _awaitingKeyframe;
-    private long _lastBacklogRequestMs = -600;
+    private readonly KeyframeRequestThrottle _keyframeThrottle = new();
+
+    private void RequestKeyframeThrottled(uint windowId)
+    {
+        if (_keyframeThrottle.TryAcquire(Environment.TickCount64))
+            OnRequestKeyframe?.Invoke(windowId);
+    }
+
+    private async Task RequestAfterDecodeErrorAsync(uint windowId)
+    {
+        if (await _keyframeThrottle.AcquireForDecodeAsync(_cts.Token).ConfigureAwait(false) && !_disposed)
+            OnRequestKeyframe?.Invoke(windowId);
+    }
 
     public void Enqueue(EncodedVideoPacket packet)
     {
@@ -279,11 +291,8 @@ public sealed class VideoDisplayRenderer : IDisposable
                 _awaitingKeyframe = !_channel.Writer.TryWrite(packet);
                 if (!_awaitingKeyframe && (key || _channel.Reader.Count <= 5)) return;
             }
-            long now = Environment.TickCount64;
-            if (now - _lastBacklogRequestMs < 600) return;
-            _lastBacklogRequestMs = now;
         }
-        OnRequestKeyframe?.Invoke(packet.WindowId);
+        RequestKeyframeThrottled(packet.WindowId);
     }
 
     public void Dispose()
@@ -474,11 +483,15 @@ public sealed class VideoDisplayRenderer : IDisposable
 
                     if (rc < 0)
                     {
-                        if (activeCodec == 2 && Interlocked.Read(ref _totalDecodedFrames) == 0 && (packet.Flags & 0x01) != 0)
+                        bool isInitialHevcKeyError = activeCodec == 2
+                            && Interlocked.Read(ref _totalDecodedFrames) == 0
+                            && (packet.Flags & 0x01) != 0;
+                        if (isInitialHevcKeyError)
                         {
                             consecutiveHevcKeyframeErrors++;
                             if (consecutiveHevcKeyframeErrors >= 3)
                             {
+                                _keyframeThrottle.CancelPending();
                                 OpenUUNativeMethods.openuu_decoder_destroy(decoder);
                                 decoder = IntPtr.Zero;
                                 hevcCreateFailed = true;
@@ -493,12 +506,13 @@ public sealed class VideoDisplayRenderer : IDisposable
                                 continue;
                             }
                         }
-                        OnRequestKeyframe?.Invoke(packet.WindowId);
+                        _ = RequestAfterDecodeErrorAsync(packet.WindowId);
                         continue;
                     }
 
                     if (rc == 1 && decW > 0 && decH > 0)
                     {
+                        _keyframeThrottle.CancelPending();
                         consecutiveHevcKeyframeErrors = 0;
                         Volatile.Write(ref _hevcFallbackActive, 0);
                         long total = Interlocked.Increment(ref _totalDecodedFrames);

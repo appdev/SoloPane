@@ -6,7 +6,7 @@
 <p align="center"><sub>中文名：串门 · evolved from OpenUU</sub></p>
 
 <p align="center">
-  <b>English</b> · <a href="./README.zh-CN.md">简体中文</a> · <a href="https://openuu.1kb.ren">Website</a>
+  <b>English</b> · <a href="./README.zh-CN.md">简体中文</a>
 </p>
 
 <p align="center">
@@ -21,7 +21,6 @@
 
 <p align="center">
   <b><a href="https://github.com/appdev/SoloPane/releases/latest">Download</a></b> ·
-  <b><a href="https://openuu.1kb.ren/web/">Open in Browser →</a></b> ·
   <a href="#single-app-window-mode">Single-App Windows</a> ·
   <a href="#desktop-workspace">Desktop</a> ·
   <a href="#mobile-snug-style-touch-workspace">Mobile</a> ·
@@ -43,7 +42,7 @@
 
 Most remote desktop tools trap the other computer's entire screen inside one window — giving you a second menu bar, a second Dock or taskbar, scaled-down text, and an extra box to click into before you can find the app you want.
 
-SoloPane streams individual app windows instead. Each remote app opens next to your local apps at its native size and behaves like a real local window. When you need the whole screen, **Full Desktop** is one click away — complete with multi-monitor switching (toolbar picker, per-device display memory, hot-unplug fallback, and `⌃⌥←/→` / `Ctrl+Alt+←/→` shortcuts) on macOS and Windows hosts. From the macOS or Linux app, you can also open several displays of a macOS, Windows, or Linux host at once, each in its own window; phones keep switching between displays one at a time. On every controller, the app list updates by itself as apps open and close on a macOS, Windows, or Linux host. Both sides need the latest version.
+SoloPane streams individual app windows instead. Each remote app opens next to your local apps at its native size and behaves like a real local window. When you need the whole screen, **Full Desktop** is one click away — complete with multi-monitor switching (toolbar picker, per-device display memory, hot-unplug fallback, and `⌃⌥←/→` / `Ctrl+Alt+←/→` shortcuts) on macOS and Windows hosts. From the macOS, Windows, or Linux app, you can also open several displays of a macOS, Windows, or Linux host at once, each in its own window; phones keep switching between displays one at a time. On every controller, the app list updates by itself as apps open and close on a macOS, Windows, or Linux host. Both sides need the latest version.
 
 | | Traditional remote desktop | SoloPane Single-App Window |
 | :--- | :--- | :--- |
@@ -69,7 +68,7 @@ Day-to-day highlights:
 
 The macOS, Windows, and Linux desktop apps act as both controller and host, ship in **10 languages** (switchable without a restart), and offer both **Stable** and **Beta** update channels.
 
-- **Device-first workspace.** The redesigned desktop workspace puts your devices and active remote sessions front and center. On macOS, switch between open remote apps and the Full Desktop directly inside the workspace deck while settings, security, network, and diagnostics stay neatly tucked into preferences. A device reached by code, IP or Tailscale stays a single entry once its key has been verified, and later connections look it up by that key, so a changed IP usually does not matter.
+- **Device-first workspace.** The redesigned desktop workspace puts your devices and active remote sessions front and center. On macOS, Windows, and Linux, switch between open remote apps and the Full Desktop directly inside the workspace while settings, security, network, and diagnostics stay neatly tucked into preferences. A device reached by code, IP or Tailscale stays a single entry once its key has been verified, and later connections look it up by that key, so a changed IP usually does not matter.
 - **Unattended access & background mode.** Enable **Launch at Login** and **Auto-Start Host Mode** so unattended machines remain reachable after a reboot.
   - **macOS**: Registers via `SMAppService`, supports top menu bar mode with hidden background Dock icon, and enters an idle power-saving state when all windows are closed (pausing background mDNS/feed polling while keeping Host listening active).
   - **Windows**: Optional `OpenUUService` (`NT AUTHORITY\SYSTEM`) starts at boot and follows the input desktop across `Win+L` lock screens and UAC prompts; portable mode uses a highest-privilege logon task.
@@ -113,7 +112,7 @@ On iOS, Android, and touch-capable mobile browsers, SoloPane defaults to a **Snu
   <img src="./docs/images/web-client-en.png" alt="SoloPane Browser Web Client with a WebRTC P2P session and a popped-out app window" width="100%" />
 </p>
 
-- **Zero install on the controller.** Open [openuu.1kb.ren/web](https://openuu.1kb.ren/web/) on any borrowed laptop, locked-down workstation, or ChromeOS device; close the tab to disconnect. (The remote host still runs native SoloPane.)
+- **Web controller.** Download `SoloPane-*-Web-Client.zip` from [GitHub Releases](https://github.com/appdev/SoloPane/releases/latest) and follow the included README for a local preview or HTTPS hosting. The remote computer still needs the native client.
 - **Direct WebRTC P2P with resilient recovery.** Authenticates via signaling/relay, then upgrades video and input to a direct WebRTC UDP path on LAN, IPv6, and most home networks — with out-of-order media chunk reassembly and automatic keyframe recovery when frames drop.
 - **Pop-out windows, PiP, and PWA.** Detach any app or Full Desktop into a standalone 1:1 OS window with live drag-to-resize, pin on top via Document Picture-in-Picture (Chrome / Edge 116+), or install as a PWA to hide browser chrome.
 - **Hardware decode & WebGL2 text sharpening.** WebCodecs H.264 / HEVC decode paired with client-side WebGL2 anti-ringing bicubic upscaling and luma-only Contrast-Adaptive Sharpening (`Off` / `Standard` / `Strong`), plus stereo audio, CJK IME, clipboard sync, drag-and-drop file transfer, and a shortcut bar.
@@ -122,6 +121,7 @@ On iOS, Android, and touch-capable mobile browsers, SoloPane defaults to a **Snu
 
 ## Networking, Video Quality, and Tailscale
 
+- **Automatic quality on WebRTC direct connections.** Auto uses each window’s available video bitrate after transport overhead. For example, an 8–10 Mbps budget targets up to 2560 px at 45 fps. Desktop hosts can move to 4K after at least 5 seconds at 20 Mbps or more. Viewer, hardware and latency limits still apply. No separate speed test is required.
 - **60 FPS hardware video & crisp static text.** H.264 / HEVC hardware encode and decode up to **60 FPS** with no paid tiers (including Windows D3D11VA hardware decode + AVX2 `NV12 → BGRA`). Hosts run 6-pass progressive residual text refinement after scrolling/dragging stops — then drop to `0 fps` idle — and use ultra-long GOP intervals to eliminate periodic keyframe pulsing.
 - **Multi-path racing & WAN WebRTC video.** Native clients race LAN QUIC (BBR congestion control), public IPv6/IPv4, and UDP hole punching, upgrading from relay to P2P in the background. Desktop WAN sessions prefer WebRTC RTP video and can stay alive even if the QUIC control stream closes. Opt-in **cross-subnet private IP direct probing** is also available for multi-VLAN and Site-to-Site VPN networks.
 - **No account or server required.** Works over the internet out of the box using default public coordination and relay nodes, or switch entirely to your own [self-hosted nodes](#self-hosting).
@@ -136,6 +136,8 @@ On iOS, Android, and touch-capable mobile browsers, SoloPane defaults to a **Snu
 - **Local proxy or VPN on macOS and Windows:** **Network & Logs → Allow direct P2P over physical adapters** is enabled by default so native P2P bypasses local TUN proxies (trying up to three physical IPv4 adapters and resolving Cloudflare's STUN hostname via DoH if the system returns a Fake-IP). Because STUN servers and peers may see your real public IP, turn this setting off, save, and restart SoloPane (and the Windows background service if enabled) whenever all traffic must stay inside a VPN.
 - **Automatic P2P upgrades:** Native controllers keep probing for a direct path while a relay carries the session and switch seamlessly once ready. On Android, a lower-left progress indicator runs for up to 60 seconds; on timeout, the session stays on the relay while background retries continue.
 - **Locked Original:** Choose **Locked Original** in the native quality menu to hold Original resolution (capped at a 2560 px long edge, subject to source/device/encoder limits) when bandwidth drops or routes switch. On slow links the host adapts bitrate and may lower frame rate down to 1 fps. Both peers must support this mode; switch back to **Original** or **Auto** to re-enable adaptive resolution.
+- **Windows encoder recovery:** If encoding repeatedly fails, the host rebuilds the encoder for the affected stream. If it fails again before stabilizing, or creation fails repeatedly, that stream switches to software H.264 for the rest of the session. Even with **Locked Original**, this limits the long edge to 1920 pixels and the frame rate to 30 fps. Reconnecting allows hardware encoding again.
+- **Native resolution on fast links:** With a desktop or HarmonyOS viewer, **Original** uses native resolution (up to a 3840 px long edge) on a LAN. A WebRTC direct link starts at up to 2560 px and rises to native resolution once the bandwidth budget of the whole link holds at 20 Mbps for 5 seconds, then returns to 2560 px when it falls below 15 Mbps. If the host cannot hardware-encode the native size, it stays at 3200 px on a LAN and 2560 px on a direct link. Android and iOS viewers stay at 2560 px.
 - **Adaptive relay quality:** On a single relay stream, **Original** preserves aspect ratio up to a 2560 px long edge, ramping its bitrate ceiling from 1.2 Mbps → 2.6 Mbps (after 1.5 s) → 4.9 Mbps (after 3.5 s). High latency or a still screen alone never lowers resolution, while sender stalls or sustained video backlog trigger temporary reduction. **Auto** starts up to 1280 px. Switching to a direct path removes relay caps.
 
 </details>
@@ -148,7 +150,7 @@ On iOS, Android, and touch-capable mobile browsers, SoloPane defaults to a **Snu
    - **macOS**: Grant **Screen Recording** and **Accessibility** permissions on first use.
    - **Windows**: Works out of the box (install the optional `SYSTEM` service for lock-screen / UAC access).
    - **Linux**: X11 works out of the box; GNOME Wayland prompts through the Screen Cast portal and installs the bundled GNOME Shell Extension for Single-App Window mode.
-2. **Connect from any controller** — native SoloPane app (macOS, Windows, Linux, HarmonyOS NEXT, iOS, Android) or the [Web Client](https://openuu.1kb.ren/web/):
+2. **Connect from any controller** — native SoloPane app (macOS, Windows, Linux, HarmonyOS NEXT, iOS, Android) or the [Web Client](https://github.com/appdev/SoloPane/releases/latest):
    - **Same LAN**: Select the auto-discovered device and enter its access password.
    - **Over the internet**: Enter the host's 9-digit device code and password, or paste its `openuu://` connection ticket.
 3. **Open a single app window or Full Desktop.** Trusted devices reconnect without re-entering the password. If a link feels slow or stays on relay, run **Link Check** in the desktop app for a diagnosis.
@@ -157,19 +159,19 @@ On iOS, Android, and touch-capable mobile browsers, SoloPane defaults to a **Snu
 
 ## Platforms and Download
 
-Prebuilt packages are published on [**GitHub Releases**](https://github.com/appdev/SoloPane/releases/latest) along with `SHA256SUMS.txt` for verification. The Web Client requires no download.
+Prebuilt packages are published on [**GitHub Releases**](https://github.com/appdev/SoloPane/releases/latest) along with `SHA256SUMS.txt` for verification. Available packages vary by release. Both stable and beta update checks use this repository.
 
 | Platform | Role | Package / Entry | Requirements |
 | :--- | :--- | :--- | :--- |
 | **macOS (Apple Silicon & Intel)** | Client & Host | `SoloPane-*-macOS-arm64.dmg` (Apple Silicon)<br />`SoloPane-*-macOS-x86_64.dmg` (Intel) | macOS 14.0+; Single-App Window, Full Desktop, menu bar mode, Launch at Login & auto-start Host |
 | **Windows (x64)** | Client & Host | `SoloPane-*-Windows-x64-Setup.exe` (installer)<br />`SoloPane-*-Windows-x64.zip` (portable) | Windows 10 / 11 64-bit; optional `SYSTEM` service for boot auto-start, `Win+L` lock-screen & UAC |
 | **Linux (X11 & Wayland)** | Client & Host | `SoloPane-*-Linux-amd64.deb` / `arm64.deb`<br />`SoloPane-*-Linux-x86_64.tar.gz` / `arm64.tar.gz` | Ubuntu 24.04 / 26.04+, Linux Mint 22.3+, and compatible distros; X11 `XComposite` and Wayland `xdg-desktop-portal` + PipeWire |
-| **HarmonyOS NEXT (PC / Tablet / Phone)** | Client | [AppGallery Open Beta](https://openuu.1kb.ren/#harmonyos)<br />`SoloPane-*-HarmonyOS-unsigned-arm64.hap` | HarmonyOS NEXT (`2in1` PC, Tablet & Phone, `arm64`) |
+| **HarmonyOS NEXT (PC / Tablet / Phone)** | Client | `SoloPane-*-HarmonyOS-unsigned-arm64.hap` | HarmonyOS NEXT (`2in1` PC, Tablet & Phone, `arm64`) |
 | **Android** | Client & Host | `SoloPane-*-Android-arm64.apk` | Android 8.0+ (`arm64-v8a`); Host supports Basic (full screen) and Multi-Window (per-app) modes |
 | **iOS / iPadOS** | Client | `SoloPane-*-iOS-unsigned.ipa` | iOS 17.0+; unsigned IPA for sideloading |
-| **Web Browser** | Client | [openuu.1kb.ren/web](https://openuu.1kb.ren/web/)<br />`SoloPane-*-Web-Client.zip` (self-host) | Chrome / Edge / Safari 26+ / Firefox; Chrome / Edge 116+ for PiP and PWA |
+| **Web Browser** | Client | `SoloPane-*-Web-Client.zip` (self-host) | Chrome / Edge / Safari 26+ / Firefox; Chrome / Edge 116+ for PiP and PWA |
 
-> **First-launch security prompts:** Official macOS builds use a self-signed certificate and are not notarized by Apple; Windows installers and portable builds are unsigned. Always verify downloads against `SHA256SUMS.txt`, [build from source](#build-from-source), or use the [Web Client](https://openuu.1kb.ren/web/) as a zero-install controller.
+> **First-launch security prompts:** Official macOS builds use a self-signed certificate and are not notarized by Apple; Windows installers and portable builds are unsigned. Always verify downloads against `SHA256SUMS.txt`, [build from source](#build-from-source), or use a self-hosted Web Client.
 
 <details>
 <summary><b>macOS installation &amp; Lock-Screen Auto-Unlock notes</b></summary>
@@ -225,7 +227,7 @@ mkdir solopane && tar -xzf SoloPane-*-Linux-x86_64.tar.gz -C solopane
 
 <br />
 
-- **HarmonyOS NEXT**: Join the [Huawei AppGallery Open Beta](https://openuu.1kb.ren/#harmonyos) for one-tap install, or download `SoloPane-*-HarmonyOS-unsigned-arm64.hap` (standard permissions only, no restricted ACLs), set your `bundleName`, and self-sign with a free Huawei Developer debug certificate.
+- **HarmonyOS NEXT**: If the release includes a HAP, download `SoloPane-*-HarmonyOS-unsigned-arm64.hap` (standard permissions only, no restricted ACLs), set your `bundleName`, and self-sign with a free Huawei Developer debug certificate.
 - **Android**: Allow **Install unknown apps** when installing `SoloPane-*-Android-arm64.apk` from GitHub Releases.
 - **iOS / iPadOS**: Sideload `SoloPane-*-iOS-unsigned.ipa` with **AltStore**, **SideStore**, **Sideloadly**, **TrollStore**, or Xcode. With a free Apple ID, trust the developer profile under **Settings → General → VPN & Device Management** and re-sign every 7 days (TrollStore installs do not expire).
 
@@ -246,6 +248,8 @@ Self-hosting a relay still uses the public STUN pool by default, so you do not n
 
 ## FAQ
 
+- **How can I check my Windows host before leaving it unattended?**
+  Open **Network & Logs** on the host and run the local health check. It shows the listener, background service, last registration status, displays, and registered video encoders. It does not capture the screen or start a stream. To verify internet access and video playback, connect from another network.
 - **Does the remote computer need SoloPane if I connect from the Web Client?**
   Yes. The Web Client is a controller only; the remote Mac, Windows PC, Linux PC, or Android device must run SoloPane in Host Mode.
 - **Can I stream individual apps from an Android host?**
@@ -382,7 +386,7 @@ To isolate STUN for debugging, build both native peers with `OPENUU_STUN_MODE=se
 
 - **End-to-end security.** All session media, input, clipboard, and file transfers are encrypted end-to-end via TLS 1.3 with Ed25519 channel-bound authentication and zero-knowledge PIN proof (WebRTC DTLS in the browser), backed by wrong-password lockout, trusted-device allowlists, and optional virtual display isolation.
 - **Privacy by default.** SoloPane requires no account, collects no analytics or telemetry, and only communicates over the network when you explicitly initiate a session, probe, or update check. See [`PRIVACY.md`](./PRIVACY.md).
-- **Official channels.** Download prebuilt binaries only from [GitHub Releases](https://github.com/appdev/SoloPane/releases) or [openuu.1kb.ren](https://openuu.1kb.ren/) and verify them against `SHA256SUMS.txt`. Report bugs or ask questions via [GitHub Issues](https://github.com/appdev/SoloPane/issues).
+- **Official channels.** Download prebuilt binaries only from [GitHub Releases](https://github.com/appdev/SoloPane/releases) and verify them against `SHA256SUMS.txt`. Report bugs or ask questions via [GitHub Issues](https://github.com/appdev/SoloPane/issues).
 
 ---
 

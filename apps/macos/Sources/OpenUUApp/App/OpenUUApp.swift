@@ -76,7 +76,6 @@ final class AppState: ObservableObject {
     private enum PrefKey {
         static let manualHostIP = "openuu.client.lastHostIP"
         static let manualHostPort = "openuu.client.lastHostPort"
-        static let clientPIN = "openuu.client.lastPIN"
         static let hostPIN = "openuu.host.savedPIN"
         static let silentClick = "openuu.host.silentClickMode"
         static let hoverCursor = "openuu.host.hoverCursorSync"
@@ -430,20 +429,26 @@ final class AppState: ObservableObject {
                 DeviceCodeFormatter.sanitizeForUse(quickConnectTarget),
                 forKey: PrefKey.manualHostIP
             )
-            // Only auto-fill saved password when the password field is currently empty,
-            // never overwriting a fresh password just typed/pasted by the user!
-            if quickConnectPassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-               let matched = deviceBook.findMatchingDevice(forTarget: quickConnectTarget),
-               !matched.savedPassword.isEmpty {
-                quickConnectPassword = matched.savedPassword
-            }
+            guard quickConnectTarget != oldValue else { return }
+            quickPassword.targetChanged(savedPassword: savedQuickPassword)
         }
     }
     @Published var quickConnectPort: String = UserDefaults.standard.string(forKey: PrefKey.manualHostPort) ?? "39481" {
         didSet { UserDefaults.standard.set(quickConnectPort, forKey: PrefKey.manualHostPort) }
     }
-    @Published var quickConnectPassword: String = UserDefaults.standard.string(forKey: PrefKey.clientPIN) ?? "" {
-        didSet { UserDefaults.standard.set(quickConnectPassword, forKey: PrefKey.clientPIN) }
+    @Published private var quickPassword = QuickPassword()
+    var quickConnectPassword: String {
+        get { quickPassword.value }
+        set { quickPassword.type(newValue) }
+    }
+    private var savedQuickPassword: String? {
+        deviceBook.findMatchingDevice(forTarget: quickConnectTarget)?.savedPassword
+    }
+
+    /// Fills the quick connect fields. Without a target the last one is kept.
+    func prepareQuickConnect(target: String? = nil, savedPassword: String? = nil) {
+        if let target { quickConnectTarget = target }
+        quickPassword.reset(savedPassword: savedPassword ?? savedQuickPassword)
     }
 
     // Identity & WAN Config state
@@ -507,6 +512,9 @@ final class AppState: ObservableObject {
 
     init() {
         UserDefaults.standard.set(hostPIN, forKey: PrefKey.hostPIN)
+        // Older versions kept the last typed password here.
+        UserDefaults.standard.removeObject(forKey: "openuu.client.lastPIN")
+        prepareQuickConnect()
 
         OpenUULogger.shared.onEntryAppended = { [weak self] entry in
             guard let self, self.hasOpenUserWindows else { return }
@@ -517,9 +525,6 @@ final class AppState: ObservableObject {
         }
         OpenUULogger.shared.info("APP", "launched version=\(AppVersion.display) multiHost=true scheme=\(captureScheme.rawValue) fps=\(targetFPS)")
 
-        updater.coordURLProvider = { [weak self] in
-            self?.wanCoordURL ?? "https://openuu.1kb.ren"
-        }
         updater.onLog = { [weak self] msg in
             self?.statusLog = msg
         }
@@ -1033,7 +1038,8 @@ final class AppState: ObservableObject {
                 }
             case "relay_budget":
                 guard let edge = evt.max_long_edge, let fps = evt.max_fps, let kbps = evt.max_bitrate_kbps else { return }
-                let budget = RelayStreamBudget(maxLongEdge: Int(edge), maxFPS: Int(fps), maxBitrateKbps: Int(kbps), cc: evt.cc ?? false)
+                let budget = RelayStreamBudget(maxLongEdge: Int(edge), maxFPS: Int(fps), maxBitrateKbps: Int(kbps),
+                                               totalBitrateKbps: evt.total_bitrate_kbps.map(Int.init), cc: evt.cc ?? false)
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
                         guard generation.current == session else { return }
@@ -1622,31 +1628,11 @@ final class AppState: ObservableObject {
         sess.port = device.port
         sess.bridge.setWanConfig(currentWanConfigModel())
         selectedSessionID = sess.id
-        let typedQuickPW = quickConnectPassword.trimmingCharacters(in: .whitespacesAndNewlines)
-        let sameAsQuickTarget = deviceBook.findMatchingDevice(forTarget: quickConnectTarget)?.id == device.id
-        let password: String
-        if sameAsQuickTarget && !typedQuickPW.isEmpty && typedQuickPW != device.savedPassword {
-            password = typedQuickPW
-            _ = deviceBook.addOrUpdateDevice(
-                id: device.id,
-                alias: device.alias,
-                target: cleanTarget,
-                port: device.port,
-                savedPassword: password,
-                groupTag: device.groupTag,
-                isFavorite: device.isFavorite,
-                notes: device.notes
-            )
-        } else {
-            password = device.savedPassword.isEmpty ? typedQuickPW : device.savedPassword
-        }
-        sess.connect(password: password, autoOpenDesktop: autoOpenDesktop)
+        sess.connect(password: device.savedPassword, autoOpenDesktop: autoOpenDesktop)
     }
 
     func chooseTailscalePeer(_ peer: TailPeer) {
-        quickConnectTarget = peer.ip
-        // Never carry a password from a different target into a tailnet session.
-        quickConnectPassword = ""
+        prepareQuickConnect(target: peer.ip)
         selectedTab = .remoteHome
     }
 
@@ -1678,6 +1664,7 @@ final class AppState: ObservableObject {
         sess.bridge.setWanConfig(currentWanConfigModel())
         selectedSessionID = sess.id
         sess.connect(password: password, autoOpenDesktop: autoOpenDesktop, asTyped: true)
+        quickPassword.reset()
     }
 
     /// Connect directly to a LAN-discovered peer in 1 click.
@@ -1693,17 +1680,7 @@ final class AppState: ObservableObject {
             target = peer.preferredIP
         }
         quickConnectTarget = target
-        let matched = deviceBook.devices.first {
-            $0.remoteDeviceID == peer.device_id || $0.target == target || $0.target == peer.preferredIP
-        }
-        let pw = matched?.savedPassword.isEmpty == false ? matched!.savedPassword : quickConnectPassword
-        let dev = deviceBook.addOrUpdateDevice(
-            id: matched?.id,
-            alias: matched?.alias ?? peer.device_name,
-            target: target,
-            port: peer.port,
-            savedPassword: pw
-        )
+        let dev = deviceBook.deviceForDiscovered(name: peer.device_name, endpointID: epId, target: target, port: peer.port)
         connectDevice(dev, autoOpenDesktop: autoOpenDesktop)
     }
 
@@ -1796,8 +1773,7 @@ final class AppState: ObservableObject {
         }
         sess.onReauthPinNeeded = { [weak self] failedSess in
             guard let self else { return }
-            self.quickConnectTarget = DeviceCodeFormatter.formatInput(failedSess.target)
-            self.quickConnectPassword = ""
+            self.prepareQuickConnect(target: DeviceCodeFormatter.formatInput(failedSess.target))
             self.selectedSessionID = failedSess.id
             self.objectWillChange.send()
         }
@@ -1815,8 +1791,7 @@ final class AppState: ObservableObject {
                 remoteDeviceID: remoteDevID,
                 remoteKey: remoteKey,
                 target: connectedSess.target,
-                port: connectedSess.port,
-                passwordUsed: self.quickConnectPassword
+                port: connectedSess.port
             )
             if let ip = connectedSess.connectedTailIP {
                 self.tailscale.remember(ip: ip, device: remoteDevID)

@@ -1,14 +1,10 @@
 (() => {
   const t = (key, vars) => (window.OpenUUI18n ? window.OpenUUI18n.t(key, vars) : key);
   const getSelfHostPrompt = () => t("self_host_prompt");
-  // The prompt template pins the version/size it was written for; swap in the
-  // live release so a new tag never needs a copy edit here.
-  const hapInfo = { ver: null, mb: null };
+  let hapAsset;
   const getHmSignPrompt = () => {
-    let txt = t("hm_sign_prompt");
-    if (hapInfo.ver) txt = txt.replace(/v\d+\.\d+\.\d+/g, hapInfo.ver);
-    if (hapInfo.mb) txt = txt.replace(/\d+(?=\s?MB\b)/g, String(hapInfo.mb));
-    return txt;
+    if (!hapAsset) return "";
+    return t("hm_sign_prompt", { hapUrl: hapAsset.browser_download_url, hapName: hapAsset.name });
   };
 
   const reducedMotionMq = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -622,6 +618,11 @@
   }
 
   function renderOSButtons() {
+    const mobileLabels = { android: "dl.and_btn", ios: "dl.ios_btn", harmonyos: "hm.o3_btn" };
+    for (const [role, label] of Object.entries(mobileLabels)) {
+      const button = document.querySelector(`a[data-dl-link="${role}"]`);
+      if (button) button.textContent = button.href.endsWith("/releases/latest") ? "GitHub Releases" : t(label);
+    }
     document.querySelectorAll(".dl-box[data-os]").forEach((box) => {
       const match = box.getAttribute("data-os") === detectedOS;
       box.classList.toggle("recommended", match);
@@ -637,10 +638,10 @@
     const heroBtn = document.getElementById("hero-dl-btn");
     const heroLabel = document.getElementById("hero-dl-label");
     if (heroBtn && heroLabel) {
-      heroLabel.textContent = t(`hero.dl.${detectedOS}`);
       const dlRole = heroDownloadRole();
       heroBtn.setAttribute("data-dl-role", dlRole);
       const target = document.querySelector(`a[data-dl-link="${dlRole}"]`);
+      heroLabel.textContent = mobileLabels[dlRole] && target ? target.textContent : t(`hero.dl.${detectedOS}`);
       if (target) heroBtn.href = target.href;
     }
 
@@ -650,9 +651,8 @@
 
     const heroMoreLink = document.getElementById("hero-more-link");
     if (heroMoreLink) {
-      heroMoreLink.setAttribute("href", detectedOS === "harmonyos" ? "#harmonyos" : "#download");
+      heroMoreLink.setAttribute("href", "#download");
       if (detectedOS === "web") heroMoreLink.textContent = t("hero.more.web");
-      else if (detectedOS === "harmonyos") heroMoreLink.textContent = t("hero.more.harmonyos");
       else if (detectedOS === "macos" || detectedOS === "windows" || detectedOS === "linux")
         heroMoreLink.textContent = t("hero.more.desktop");
       else heroMoreLink.textContent = t("hero.more.mobile");
@@ -721,7 +721,7 @@
 
   // 4. Windows build can lag behind other platforms; say so on the card.
   const versionFromUrl = (url) => {
-    const m = /\/(?:download|r2)\/(v\d+\.\d+\.\d+[^/]*)\//.exec(url || "");
+    const m = /\/download\/(v\d+\.\d+\.\d+[^/]*)\//.exec(url || "");
     return m ? m[1] : null;
   };
 
@@ -753,7 +753,7 @@
   }
 
   async function syncStars() {
-    const repo = await fetchJson("https://api.github.com/repos/onekb/OpenUU", {
+    const repo = await fetchJson("https://api.github.com/repos/appdev/SoloPane", {
       headers: { Accept: "application/vnd.github+json" },
     });
     const stars = Number(repo && repo.stargazers_count);
@@ -765,351 +765,30 @@
     });
   }
 
-  function pickMirrorUrl(asset, preferredMirrorId) {
-    if (!asset) return null;
-    const mirrors = Array.isArray(asset.download_urls) ? asset.download_urls : [];
-    if (preferredMirrorId) {
-      const hit = mirrors.find((m) => m && m.id === preferredMirrorId && m.url);
-      if (hit) return hit.url;
-    }
-    return asset.browser_download_url || (mirrors[0] && mirrors[0].url) || null;
-  }
-
-  function applyDownloadLinks(map, preferredMirrorId) {
-    const heroBtn = document.getElementById("hero-dl-btn");
-    Object.entries(map).forEach(([k, asset]) => {
-      const url = pickMirrorUrl(asset, preferredMirrorId);
-      if (!url) return;
-      document.querySelectorAll(`a[data-dl-link="${k}"]`).forEach((a) => {
-        a.href = url;
-        // Browsers ignore `download` on cross-origin URLs, so only keep it same-origin.
-        if (a.hasAttribute("download")) a.dataset.dlDownload = "1";
-        if (a.dataset.dlDownload !== "1") return;
-        if (new URL(url, window.location.href).origin === window.location.origin) {
-          a.setAttribute("download", asset.name || "");
-        } else {
-          a.removeAttribute("download");
-        }
+  function applyDownloadLinks(map) {
+    for (const [key, asset] of Object.entries(map)) {
+      const url = asset?.browser_download_url || "https://github.com/appdev/SoloPane/releases/latest";
+      document.querySelectorAll(`a[data-dl-link="${key}"]`).forEach((link) => {
+        link.href = url;
       });
-      if (heroBtn && heroBtn.getAttribute("data-dl-role") === k) heroBtn.href = url;
-    });
-  }
-
-  async function probeMirror(mirror, useRange) {
-    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-    const timer = ctrl ? setTimeout(() => ctrl.abort(), 4500) : null;
-    const t0 = performance.now();
-    try {
-      const isGithub = mirror.id === "github";
-      const opts = {
-        method: "GET",
-        cache: "no-store",
-        signal: ctrl ? ctrl.signal : undefined,
-      };
-      if (isGithub) {
-        opts.mode = "no-cors";
-      } else if (useRange) {
-        opts.headers = { Range: "bytes=0-65535" };
-      }
-      const resp = await fetch(mirror.url, opts);
-      if (!isGithub) {
-        if (!resp.ok && resp.status !== 206) return null;
-        await resp.arrayBuffer();
-      }
-      const ms = Math.max(1, Math.round(performance.now() - t0));
-      return { id: mirror.id, label: mirror.label || mirror.id, ms };
-    } catch {
-      return null;
-    } finally {
-      if (timer) clearTimeout(timer);
     }
-  }
-
-  function planMirrorProbe(assets, map) {
-    // Prefer tiny SHA256SUMS.txt so GitHub (no-cors) can be raced fairly without downloading a large binary.
-    const shaAsset = assets.find((a) => /^SHA256SUMS\.txt$/i.test(a.name || ""));
-    const primaryAsset = shaAsset || map[detectedOS] || map.macos || map.windows || assets[0];
-    if (!primaryAsset || !Array.isArray(primaryAsset.download_urls) || primaryAsset.download_urls.length < 2) {
-      return null;
-    }
-    const useRange = !shaAsset;
-    const mirrors = primaryAsset.download_urls.filter((m) => m && m.id && m.url);
-    // Avoid no-cors full download of a huge binary from GitHub if SHA256SUMS.txt is absent.
-    let candidates = mirrors.filter((m) => !(useRange && m.id === "github"));
-    // A race needs two runners; otherwise every mirror is shown as "not tested".
-    if (candidates.length < 2) candidates = [];
-    const primaryMatch = mirrors.find((m) => m.url === primaryAsset.browser_download_url);
-    const defaultId = (primaryMatch || mirrors[0] || {}).id || null;
-    return { mirrors, candidates, useRange, defaultId };
-  }
-
-  async function selectFastestMirror(plan, onResult) {
-    if (!plan || plan.candidates.length < 2) return null;
-    const results = (
-      await Promise.all(
-        plan.candidates.map(async (m) => {
-          const res = await probeMirror(m, plan.useRange);
-          if (onResult) onResult(m.id, res);
-          return res;
-        })
-      )
-    ).filter(Boolean);
-    if (!results.length) return null;
-    results.sort((a, b) => a.ms - b.ms);
-    return results[0];
-  }
-
-  // 5b. Mirror speed-test bar: live probe status, fastest badge, manual switch and re-test.
-  const reducedMotion =
-    typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-  const mirrorUi = {
-    phase: "idle", // idle | probing | done | failed
-    plan: null,
-    map: null,
-    results: {}, // id -> { status: pending | ok | fail | skip, ms, shown }
-    fastestId: null,
-    selectedId: null,
-    manual: false,
-    run: 0,
-  };
-
-  const mirrorLabel = (id) => {
-    const m = mirrorUi.plan && mirrorUi.plan.mirrors.find((x) => x.id === id);
-    return (m && m.label) || id || "";
-  };
-
-  const signalLevel = (ms) => (ms <= 250 ? 3 : ms <= 800 ? 2 : 1);
-
-  function setTextAnimated(el, text) {
-    if (el.textContent === text) return;
-    el.textContent = text;
-    if (!reducedMotion && typeof el.animate === "function") {
-      el.animate(
-        [
-          { opacity: 0, transform: "translateY(4px)" },
-          { opacity: 1, transform: "none" },
-        ],
-        { duration: 260, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" }
-      );
-    }
-  }
-
-  function positionMirrorThumb() {
-    const seg = document.getElementById("mirror-seg");
-    if (!seg) return;
-    const thumb = seg.querySelector(".mirror-thumb");
-    const opt = mirrorUi.selectedId ? seg.querySelector(`.mirror-opt[data-mirror="${mirrorUi.selectedId}"]`) : null;
-    const show = Boolean(opt && !opt.hidden && mirrorUi.phase !== "probing");
-    if (!show) {
-      thumb.classList.remove("is-ready");
-      return;
-    }
-    const firstPlacement = !thumb.classList.contains("is-ready");
-    if (firstPlacement) thumb.classList.add("no-anim");
-    thumb.style.setProperty("--thumb-x", `${opt.offsetLeft}px`);
-    thumb.style.setProperty("--thumb-w", `${opt.offsetWidth}px`);
-    if (firstPlacement) {
-      void thumb.offsetWidth;
-      thumb.classList.remove("no-anim");
-    }
-    thumb.classList.add("is-ready");
-  }
-
-  function renderMirrorBar() {
-    const bar = document.getElementById("mirror-bar");
-    if (!bar) return;
-    const plan = mirrorUi.plan;
-    if (!plan || mirrorUi.phase === "idle") {
-      bar.hidden = true;
-      return;
-    }
-    bar.hidden = false;
-    bar.dataset.state = mirrorUi.phase;
-    const probing = mirrorUi.phase === "probing";
-    const available = new Set(plan.mirrors.map((m) => m.id));
-
-    bar.querySelectorAll(".mirror-opt").forEach((opt) => {
-      const id = opt.getAttribute("data-mirror");
-      const r = mirrorUi.results[id] || { status: "skip" };
-      const checked = !probing && id === mirrorUi.selectedId;
-      opt.hidden = !available.has(id);
-      opt.classList.toggle("is-pending", probing && r.status === "pending");
-      opt.classList.toggle("is-fail", r.status === "fail");
-      opt.classList.toggle("is-fastest", mirrorUi.phase === "done" && id === mirrorUi.fastestId);
-      opt.dataset.level = r.status === "ok" ? String(signalLevel(r.ms)) : "0";
-      opt.dataset.badge = t("dl.mirror.fastest");
-      opt.setAttribute("aria-checked", checked ? "true" : "false");
-      opt.tabIndex = checked ? 0 : -1;
-      opt.disabled = probing || r.status === "fail";
-
-      const msEl = opt.querySelector(".mirror-ms");
-      if (r.status === "ok") msEl.textContent = t("dl.mirror.ms", { ms: r.shown != null ? r.shown : r.ms });
-      else if (r.status === "fail") msEl.textContent = t("dl.mirror.unreachable");
-      else if (r.status === "skip") msEl.textContent = t("dl.mirror.untested");
-      else msEl.textContent = "";
-    });
-
-    let status;
-    const name = mirrorLabel(mirrorUi.selectedId);
-    if (probing) status = t("dl.mirror.testing");
-    else if (mirrorUi.phase === "failed") status = t("dl.mirror.failed", { name });
-    else if (mirrorUi.manual) status = t("dl.mirror.manual", { name });
-    else status = t("dl.mirror.auto", { name, ms: (mirrorUi.results[mirrorUi.fastestId] || {}).ms });
-    setTextAnimated(document.getElementById("mirror-status-text"), status);
-
-    const retest = document.getElementById("mirror-retest");
-    if (retest) retest.disabled = probing;
-    positionMirrorThumb();
-  }
-
-  function countUpMirrorMs(id, run) {
-    const r = mirrorUi.results[id];
-    const opt = document.querySelector(`.mirror-opt[data-mirror="${id}"]`);
-    const msEl = opt && opt.querySelector(".mirror-ms");
-    if (msEl) {
-      msEl.classList.remove("is-fresh");
-      void msEl.offsetWidth;
-      msEl.classList.add("is-fresh");
-    }
-    if (reducedMotion || !msEl) {
-      r.shown = r.ms;
-      return;
-    }
-    const t0 = performance.now();
-    const dur = 420;
-    const step = (now) => {
-      if (run !== mirrorUi.run || mirrorUi.results[id] !== r) return;
-      const p = Math.min(1, (now - t0) / dur);
-      r.shown = Math.round(r.ms * (1 - Math.pow(1 - p, 3)));
-      msEl.textContent = t("dl.mirror.ms", { ms: r.shown });
-      if (p < 1) requestAnimationFrame(step);
-    };
-    r.shown = 0;
-    requestAnimationFrame(step);
-  }
-
-  async function runMirrorTest() {
-    const plan = mirrorUi.plan;
-    if (!plan || mirrorUi.phase === "probing") return;
-    const run = ++mirrorUi.run;
-    const started = performance.now();
-    mirrorUi.phase = "probing";
-    mirrorUi.fastestId = null;
-    mirrorUi.manual = false;
-    mirrorUi.results = {};
-    const candidateIds = new Set(plan.candidates.map((m) => m.id));
-    plan.mirrors.forEach((m) => {
-      mirrorUi.results[m.id] = { status: candidateIds.has(m.id) ? "pending" : "skip" };
-    });
-    renderMirrorBar();
-
-    const fastest = await selectFastestMirror(plan, (id, res) => {
-      if (run !== mirrorUi.run) return;
-      mirrorUi.results[id] = res ? { status: "ok", ms: res.ms, shown: 0 } : { status: "fail" };
-      renderMirrorBar();
-      if (res) countUpMirrorMs(id, run);
-    });
-    if (run !== mirrorUi.run) return;
-
-    // Hold the probing state briefly so a near-instant result still reads as a deliberate transition.
-    const minHold = reducedMotion ? 0 : 650 - (performance.now() - started);
-    if (minHold > 0) await new Promise((resolve) => setTimeout(resolve, minHold));
-    if (run !== mirrorUi.run) return;
-
-    if (fastest && fastest.id) {
-      mirrorUi.phase = "done";
-      mirrorUi.fastestId = fastest.id;
-      mirrorUi.selectedId = fastest.id;
-    } else {
-      mirrorUi.phase = "failed";
-      const usable = (id) => id && (mirrorUi.results[id] || {}).status !== "fail";
-      mirrorUi.selectedId = usable(plan.defaultId)
-        ? plan.defaultId
-        : (plan.mirrors.find((m) => usable(m.id)) || { id: plan.defaultId }).id;
-    }
-    applyDownloadLinks(mirrorUi.map, mirrorUi.selectedId);
-    renderMirrorBar();
-  }
-
-  function selectMirror(id) {
-    const r = mirrorUi.results[id];
-    if (mirrorUi.phase === "probing" || !r || r.status === "fail") return;
-    mirrorUi.selectedId = id;
-    mirrorUi.manual = mirrorUi.phase === "done" ? id !== mirrorUi.fastestId : id !== mirrorUi.plan.defaultId;
-    applyDownloadLinks(mirrorUi.map, id);
-    renderMirrorBar();
-  }
-
-  function startMirrorTest(assets, map) {
-    mirrorUi.plan = planMirrorProbe(assets, map);
-    mirrorUi.map = map;
-    if (!mirrorUi.plan || mirrorUi.plan.mirrors.length < 2) {
-      mirrorUi.phase = "idle";
-      renderMirrorBar();
-      return Promise.resolve();
-    }
-    mirrorUi.phase = "idle";
-    mirrorUi.selectedId = mirrorUi.plan.defaultId;
-    return runMirrorTest();
-  }
-
-  function bindMirrorBar() {
-    const seg = document.getElementById("mirror-seg");
-    const retest = document.getElementById("mirror-retest");
-    if (!seg) return;
-    seg.addEventListener("click", (e) => {
-      const opt = e.target.closest(".mirror-opt");
-      if (opt && !opt.disabled) selectMirror(opt.getAttribute("data-mirror"));
-    });
-    // Radio-group keyboard model: arrows move between selectable mirrors.
-    seg.addEventListener("keydown", (e) => {
-      const dir = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
-      if (!dir) return;
-      const opts = Array.from(seg.querySelectorAll(".mirror-opt")).filter((o) => !o.hidden && !o.disabled);
-      if (!opts.length) return;
-      e.preventDefault();
-      const idx = opts.indexOf(document.activeElement);
-      const next = opts[(idx + dir + opts.length) % opts.length];
-      selectMirror(next.getAttribute("data-mirror"));
-      next.focus();
-    });
-    if (retest) retest.addEventListener("click", () => runMirrorTest());
-
-    let resizeRaf = 0;
-    window.addEventListener("resize", () => {
-      cancelAnimationFrame(resizeRaf);
-      resizeRaf = requestAnimationFrame(positionMirrorThumb);
-    });
+    renderOSButtons();
   }
 
   function syncHapInfo(tag, asset) {
-    // Without a .hap in this release, keep the built-in version so the prompt's
-    // download URL still points at a file that exists.
-    if (!asset) return;
-    const assetVer = /v\d+\.\d+\.\d+/.exec(asset.name || "");
-    const ver = assetVer ? assetVer[0] : /^v\d+\.\d+\.\d+$/.test(tag || "") ? tag : null;
-    if (ver) hapInfo.ver = ver;
-    const size = Number(asset && asset.size);
-    if (Number.isFinite(size) && size > 0) hapInfo.mb = Math.max(1, Math.round(size / 1048576));
-
+    if (!asset?.browser_download_url) return;
+    hapAsset = asset;
+    const panel = document.getElementById("hm-signing");
+    if (panel) panel.hidden = false;
     const code = document.querySelector("#hm-hap-meta code");
-    if (code) {
-      const parts = code.textContent.split(" · ");
-      if (hapInfo.ver) parts[0] = hapInfo.ver;
-      if (asset && /x86_64|amd64/i.test(asset.name)) parts[1] = "x86_64";
-      if (hapInfo.mb && parts.length >= 3) parts[2] = `${hapInfo.mb} MB`;
-      code.textContent = parts.join(" · ");
-    }
+    if (code) code.textContent = `${tag} · ${Math.ceil(asset.size / 1048576)} MB`;
     renderHmPrompt();
   }
 
   async function syncDownloads() {
-    const rel =
-      (await fetchJson("/v1/latest-release")) ||
-      (await fetchJson("https://api.github.com/repos/appdev/SoloPane/releases/latest", {
-        headers: { Accept: "application/vnd.github+json" },
-      }));
+    const rel = await fetchJson("https://api.github.com/repos/appdev/SoloPane/releases/latest", {
+      headers: { Accept: "application/vnd.github+json" },
+    });
     if (!rel) return;
 
     if (rel.tag_name) {
@@ -1138,35 +817,14 @@
       android: assets.find((a) => /\.apk$/i.test(a.name)),
       ios: assets.find((a) => /\.ipa$/i.test(a.name)),
       "web-zip": assets.find((a) => /web-client.*\.zip$/i.test(a.name)),
-      "harmonyos-hap":
+      harmonyos:
         assets.find((a) => /harmonyos.*\.hap$/i.test(a.name)) || assets.find((a) => /\.hap$/i.test(a.name)),
     };
-    // Only offer the binary for this release and CPU, never a notices file or an older plugin.
-    for (const [key, suffix] of [
-      ["tailscale-arm64", "Tailscale-arm64"],
-      ["tailscale-x86_64", "Tailscale-x86_64"],
-      ["tailscale-win-x64", "Tailscale-win-x64.exe"],
-    ]) {
-      const asset =
-        assets.find((a) => a.name === "SoloPane-" + rel.tag_name + "-" + suffix) ||
-        assets.find((a) => a.name === "OpenUU-" + rel.tag_name + "-" + suffix);
-      map[key] = asset;
-      const link = document.querySelector(`a[data-dl-link="${key}"]`);
-      if (link) link.hidden = !pickMirrorUrl(asset);
-    }
-    applyDownloadLinks(map, null);
-    syncHapInfo(rel.tag_name, map["harmonyos-hap"]);
+    applyDownloadLinks(map);
+    syncHapInfo(rel.tag_name, map.harmonyos);
 
-    if (map.windows) {
-      winFallbackVer = null;
-    } else {
-      const winLink = document.querySelector('a[data-dl-link="windows"]');
-      winFallbackVer = winLink ? versionFromUrl(winLink.href) : null;
-    }
+    winFallbackVer = null;
     renderWinFallback();
-
-    // Race R2 / CF CDN / GitHub mirrors in background and switch all download links to the fastest one.
-    await startMirrorTest(assets, map);
   }
 
   function syncRelease() {
@@ -1449,7 +1107,6 @@
     initWinFallback();
     renderHealthStatus();
     checkHealth();
-    bindMirrorBar();
     syncRelease();
 
     bindCopy("copy-xattr", () => "xattr -cr /Applications/SoloPane.app", "faq.copy_cmd");
@@ -1466,7 +1123,6 @@
       renderOSButtons();
       renderHealthStatus();
       renderWinFallback();
-      renderMirrorBar();
     });
   });
 })();

@@ -7,10 +7,10 @@ use crate::error::{OpenUUError, Result};
 
 pub const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const GITHUB_LATEST_RELEASE_API: &str =
-    "https://api.github.com/repos/onekb/OpenUU/releases/latest";
+    "https://api.github.com/repos/appdev/SoloPane/releases/latest";
 pub const GITHUB_RELEASES_LIST_API: &str =
-    "https://api.github.com/repos/onekb/OpenUU/releases?per_page=15";
-pub const GITHUB_RELEASES_PAGE: &str = "https://github.com/onekb/OpenUU/releases/latest";
+    "https://api.github.com/repos/appdev/SoloPane/releases?per_page=15";
+pub const GITHUB_RELEASES_PAGE: &str = "https://github.com/appdev/SoloPane/releases/latest";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -96,8 +96,6 @@ struct GithubReleaseAsset {
     size: u64,
     #[serde(default)]
     browser_download_url: String,
-    #[serde(default)]
-    download_urls: Vec<DownloadMirror>,
     #[serde(default)]
     digest: Option<String>,
 }
@@ -243,6 +241,11 @@ fn select_platform_asset<'a>(
                     .copied()
                     .find(|a| a.name.to_ascii_lowercase().ends_with(".apk"))
             }),
+        "ohos" | "harmonyos" => valid.iter().copied().find(|a| {
+            let name = a.name.to_ascii_lowercase();
+            name.ends_with(".hap")
+                && ((is_arm && name.contains("arm64")) || (is_x86 && name.contains("x86_64")))
+        }),
         "ios" | "ipados" => valid
             .iter()
             .copied()
@@ -339,19 +342,11 @@ fn parse_release_payload(
                 .strip_prefix("sha256:")
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            let mut mirrors: Vec<DownloadMirror> = a
-                .download_urls
-                .iter()
-                .filter(|m| !m.url.trim().is_empty())
-                .cloned()
-                .collect();
-            if mirrors.is_empty() && !a.browser_download_url.trim().is_empty() {
-                mirrors.push(DownloadMirror {
-                    id: "default".to_string(),
-                    label: "Default".to_string(),
-                    url: a.browser_download_url.clone(),
-                });
-            }
+            let mirrors = vec![DownloadMirror {
+                id: "github".to_string(),
+                label: "GitHub".to_string(),
+                url: a.browser_download_url.clone(),
+            }];
             (
                 a.name.clone(),
                 a.browser_download_url.clone(),
@@ -369,7 +364,7 @@ fn parse_release_payload(
         payload.html_url
     };
     let release_title = if payload.name.trim().is_empty() {
-        format!("OpenUU {}", payload.tag_name)
+        format!("SoloPane {}", payload.tag_name)
     } else {
         payload.name
     };
@@ -377,7 +372,7 @@ fn parse_release_payload(
 
     Ok(UpdateCheckResult {
         ok: true,
-        has_update,
+        has_update: has_update && matched.is_some(),
         channel: channel.as_str().to_string(),
         is_prerelease,
         current_version: cur_norm,
@@ -461,11 +456,10 @@ pub async fn check_latest_release(
     .await
 }
 
-/// Checks for updates by querying `{coord_url}/v1/latest-release?channel=...` first (edge-cached,
-/// Mainland-friendly), automatically falling back to GitHub's official Releases API.
+/// Coordination settings are retained for API compatibility. GitHub always uses verified TLS.
 pub async fn check_latest_release_for_channel(
-    coord_url: &str,
-    allow_insecure_tls: bool,
+    _coord_url: &str,
+    _allow_insecure_tls: bool,
     current_version: &str,
     platform: &str,
     arch: &str,
@@ -480,7 +474,6 @@ pub async fn check_latest_release_for_channel(
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(6))
         .connect_timeout(Duration::from_secs(4))
-        .danger_accept_invalid_certs(allow_insecure_tls)
         .build()
     {
         Ok(c) => c,
@@ -492,19 +485,6 @@ pub async fn check_latest_release_for_channel(
             );
         }
     };
-
-    let base_coord = coord_url.trim().trim_end_matches('/');
-    if !base_coord.is_empty() {
-        let mirror_url = match channel {
-            UpdateChannel::Stable => format!("{base_coord}/v1/latest-release"),
-            UpdateChannel::Beta => format!("{base_coord}/v1/latest-release?channel=beta"),
-        };
-        if let Ok(payload) = fetch_release_from_url(&client, &mirror_url).await {
-            if let Ok(res) = parse_release_payload(payload, channel, &cur_norm, platform, arch) {
-                return res;
-            }
-        }
-    }
 
     match channel {
         UpdateChannel::Stable => {
@@ -570,6 +550,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn github_assets_only_and_no_update_without_matching_package() {
+        let payload = serde_json::from_value::<GithubReleasePayload>(serde_json::json!({
+            "tag_name": "v0.15.0",
+            "assets": [{
+                "name": "SoloPane-v0.15.0-HarmonyOS-unsigned-arm64.hap",
+                "browser_download_url": "https://github.com/appdev/SoloPane/releases/download/v0.15.0/SoloPane-v0.15.0-HarmonyOS-unsigned-arm64.hap",
+                "download_urls": [{"url": "https://example.invalid/other.hap"}]
+            }]
+        })).unwrap();
+        let ohos = parse_release_payload(
+            payload.clone(),
+            UpdateChannel::Stable,
+            "0.14.0",
+            "ohos",
+            "arm64",
+        )
+        .unwrap();
+        assert!(ohos.has_update);
+        assert_eq!(ohos.download_urls.len(), 1);
+        assert_eq!(ohos.download_urls[0].url, ohos.download_url);
+        assert!(ohos
+            .download_url
+            .starts_with("https://github.com/appdev/SoloPane/releases/download/"));
+        let linux =
+            parse_release_payload(payload, UpdateChannel::Stable, "0.14.0", "linux", "amd64")
+                .unwrap();
+        assert!(!linux.has_update);
+        assert!(linux.download_url.is_empty());
+        assert_eq!(linux.html_url, GITHUB_RELEASES_PAGE);
+    }
+
+    #[test]
     fn semver_comparison_and_asset_matching() {
         assert_eq!(parse_semver("v0.7.0"), Some((0, 7, 0)));
         assert_eq!(parse_semver("0.7.0-windows"), Some((0, 7, 0)));
@@ -590,48 +602,48 @@ mod tests {
 
         let sample_json = r####"{
             "tag_name": "v0.8.0",
-            "name": "OpenUU v0.8.0",
+            "name": "SoloPane v0.8.0",
             "body": "### 新增\n- 支持一键无感更新",
-            "html_url": "https://github.com/onekb/OpenUU/releases/tag/v0.8.0",
+            "html_url": "https://github.com/appdev/SoloPane/releases/tag/v0.8.0",
             "published_at": "2026-11-23T08:00:00Z",
             "draft": false,
             "prerelease": false,
             "assets": [
                 {
-                    "name": "OpenUU-v0.8.0-macOS-arm64.dmg",
+                    "name": "SoloPane-v0.8.0-macOS-arm64.dmg",
                     "size": 24117248,
-                    "browser_download_url": "https://github.com/onekb/OpenUU/releases/download/v0.8.0/OpenUU-v0.8.0-macOS-arm64.dmg",
+                    "browser_download_url": "https://github.com/appdev/SoloPane/releases/download/v0.8.0/SoloPane-v0.8.0-macOS-arm64.dmg",
                     "digest": "sha256:abcdef0123456789"
                 },
                 {
-                    "name": "OpenUU-v0.8.0-Windows-x64.zip",
+                    "name": "SoloPane-v0.8.0-Windows-x64.zip",
                     "size": 68157440,
-                    "browser_download_url": "https://github.com/onekb/OpenUU/releases/download/v0.8.0/OpenUU-v0.8.0-Windows-x64.zip"
+                    "browser_download_url": "https://github.com/appdev/SoloPane/releases/download/v0.8.0/SoloPane-v0.8.0-Windows-x64.zip"
                 },
                 {
-                    "name": "OpenUU-v0.8.0-Android-arm64.apk",
+                    "name": "SoloPane-v0.8.0-Android-arm64.apk",
                     "size": 19922944,
-                    "browser_download_url": "https://github.com/onekb/OpenUU/releases/download/v0.8.0/OpenUU-v0.8.0-Android-arm64.apk"
+                    "browser_download_url": "https://github.com/appdev/SoloPane/releases/download/v0.8.0/SoloPane-v0.8.0-Android-arm64.apk"
                 },
                 {
-                    "name": "OpenUU-v0.8.0-iOS-unsigned.ipa",
+                    "name": "SoloPane-v0.8.0-iOS-unsigned.ipa",
                     "size": 14680064,
-                    "browser_download_url": "https://github.com/onekb/OpenUU/releases/download/v0.8.0/OpenUU-v0.8.0-iOS-unsigned.ipa"
+                    "browser_download_url": "https://github.com/appdev/SoloPane/releases/download/v0.8.0/SoloPane-v0.8.0-iOS-unsigned.ipa"
                 },
                 {
-                    "name": "OpenUU-v0.8.0-Linux-amd64.deb",
+                    "name": "SoloPane-v0.8.0-Linux-amd64.deb",
                     "size": 8388608,
-                    "browser_download_url": "https://github.com/onekb/OpenUU/releases/download/v0.8.0/OpenUU-v0.8.0-Linux-amd64.deb"
+                    "browser_download_url": "https://github.com/appdev/SoloPane/releases/download/v0.8.0/SoloPane-v0.8.0-Linux-amd64.deb"
                 },
                 {
-                    "name": "OpenUU-v0.8.0-Linux-arm64.deb",
+                    "name": "SoloPane-v0.8.0-Linux-arm64.deb",
                     "size": 8126464,
-                    "browser_download_url": "https://github.com/onekb/OpenUU/releases/download/v0.8.0/OpenUU-v0.8.0-Linux-arm64.deb"
+                    "browser_download_url": "https://github.com/appdev/SoloPane/releases/download/v0.8.0/SoloPane-v0.8.0-Linux-arm64.deb"
                 },
                 {
-                    "name": "OpenUU-v0.8.0-Linux-x86_64.AppImage",
+                    "name": "SoloPane-v0.8.0-Linux-x86_64.AppImage",
                     "size": 12582912,
-                    "browser_download_url": "https://github.com/onekb/OpenUU/releases/download/v0.8.0/OpenUU-v0.8.0-Linux-x86_64.AppImage"
+                    "browser_download_url": "https://github.com/appdev/SoloPane/releases/download/v0.8.0/SoloPane-v0.8.0-Linux-x86_64.AppImage"
                 }
             ]
         }"####;
@@ -647,7 +659,7 @@ mod tests {
         .unwrap();
         assert!(mac_res.has_update);
         assert_eq!(mac_res.latest_version, "0.8.0");
-        assert_eq!(mac_res.asset_name, "OpenUU-v0.8.0-macOS-arm64.dmg");
+        assert_eq!(mac_res.asset_name, "SoloPane-v0.8.0-macOS-arm64.dmg");
         assert_eq!(mac_res.asset_sha256, "abcdef0123456789");
 
         let win_res = parse_release_payload(
@@ -659,7 +671,7 @@ mod tests {
         )
         .unwrap();
         assert!(!win_res.has_update);
-        assert_eq!(win_res.asset_name, "OpenUU-v0.8.0-Windows-x64.zip");
+        assert_eq!(win_res.asset_name, "SoloPane-v0.8.0-Windows-x64.zip");
 
         let and_res = parse_release_payload(
             payload.clone(),
@@ -670,23 +682,23 @@ mod tests {
         )
         .unwrap();
         assert!(and_res.has_update);
-        assert_eq!(and_res.asset_name, "OpenUU-v0.8.0-Android-arm64.apk");
+        assert_eq!(and_res.asset_name, "SoloPane-v0.8.0-Android-arm64.apk");
 
         let ios_res =
             parse_release_payload(payload.clone(), UpdateChannel::Stable, "0.7.0", "ios", "arm64").unwrap();
         assert!(ios_res.has_update);
-        assert_eq!(ios_res.asset_name, "OpenUU-v0.8.0-iOS-unsigned.ipa");
+        assert_eq!(ios_res.asset_name, "SoloPane-v0.8.0-iOS-unsigned.ipa");
 
         let linux_deb =
             parse_release_payload(payload.clone(), UpdateChannel::Stable, "0.7.0", "linux", "x86_64")
                 .unwrap();
         assert!(linux_deb.has_update);
-        assert_eq!(linux_deb.asset_name, "OpenUU-v0.8.0-Linux-amd64.deb");
+        assert_eq!(linux_deb.asset_name, "SoloPane-v0.8.0-Linux-amd64.deb");
 
         let linux_arm =
             parse_release_payload(payload.clone(), UpdateChannel::Stable, "0.7.0", "linux", "aarch64")
                 .unwrap();
-        assert_eq!(linux_arm.asset_name, "OpenUU-v0.8.0-Linux-arm64.deb");
+        assert_eq!(linux_arm.asset_name, "SoloPane-v0.8.0-Linux-arm64.deb");
 
         let linux_appimage = parse_release_payload(
             payload,
@@ -696,7 +708,7 @@ mod tests {
             "x86_64",
         )
         .unwrap();
-        assert_eq!(linux_appimage.asset_name, "OpenUU-v0.8.0-Linux-x86_64.AppImage");
+        assert_eq!(linux_appimage.asset_name, "SoloPane-v0.8.0-Linux-x86_64.AppImage");
 
         // Channel selection across stable + prerelease list
         let mixed: Vec<GithubReleasePayload> = serde_json::from_str(

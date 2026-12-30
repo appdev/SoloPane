@@ -5,7 +5,7 @@
 
 use std::os::unix::io::RawFd;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gstreamer as gst;
@@ -46,6 +46,11 @@ pub struct StreamEncodeParams {
     pub fps: u32,
     pub bitrate_kbps: u32,
     pub codec: u8,
+}
+
+/// Long edge of High quality while the native size is not available.
+pub fn high_quality_fallback_edge(tier: StreamNetworkTier) -> u32 {
+    if tier == StreamNetworkTier::Lan { 3200 } else { 2560 }
 }
 
 /// Computes adaptive encoder dimensions, FPS, and bitrate matching OpenUU's wire convention
@@ -89,6 +94,8 @@ pub fn compute_stream_params(
                         1280.0
                     } else if rtt_ms >= 65 || cong_level == 1 {
                         1600.0
+                    } else if q.mode == 0 && q.cc && q.native_detail && q.max_long_edge > 2560 {
+                        3840.0
                     } else {
                         2560.0
                     }
@@ -111,7 +118,7 @@ pub fn compute_stream_params(
         };
 
         target_max_px = match q.mode {
-            1 => target_max_px.max(if tier == StreamNetworkTier::Lan { 3200.0 } else { 2560.0 }),
+            1 => target_max_px.max(if q.native_detail { 3840.0 } else { high_quality_fallback_edge(tier) as f32 }),
             2 => target_max_px.min(1920.0),
             3 => target_max_px.min(1280.0),
             4 => target_max_px.min(960.0),
@@ -166,7 +173,14 @@ pub fn compute_stream_params(
     let mut fps = match tier {
         StreamNetworkTier::Lan => base_fps.clamp(20, 60),
         StreamNetworkTier::WanDirect => {
-            base_fps.clamp(20, if rtt_ms >= 95 || cong_level >= 1 { 30 } else { 45 })
+            let direct_cap = if rtt_ms >= 95 || cong_level >= 1 {
+                30
+            } else if rtt_ms >= 65 {
+                45
+            } else {
+                60
+            };
+            base_fps.clamp(20, direct_cap)
         }
         StreamNetworkTier::WanRelay => {
             let relay_cap = if rtt_ms >= 250 || cong_level >= 2 {
@@ -248,9 +262,9 @@ pub fn compute_stream_params(
         && matches!(q.mode, 0 | 1 | LOCKED_ORIGINAL)
     {
         // On cc=true RTP direct links, follow the BWE budget directly (capped only by a
-        // content-based upper bound up to 25 Mbps; q.max_bitrate_kbps already reflects any
+        // content-based upper bound up to 30 Mbps; q.max_bitrate_kbps already reflects any
         // lower client ceiling via RelayBudget::limit).
-        let content_cap_kbps = ((pixels as f64 * 3.0 * fps_factor) / 1000.0).clamp(1_000.0, 25_000.0) as u32;
+        let content_cap_kbps = ((pixels as f64 * 5.0 * fps_factor) / 1000.0).clamp(1_000.0, 30_000.0) as u32;
         kbps = q.max_bitrate_kbps.min(content_cap_kbps);
     } else if q.max_bitrate_kbps > 0 {
         // Apply the ceiling last so a 500 kbit/s relay tier survives the normal floor.
@@ -294,6 +308,17 @@ fn has_hevc_encoder() -> bool {
     ["vah265lpenc", "vah265enc", "nvh265enc"]
         .iter()
         .any(|&name| gst::ElementFactory::find(name).is_some())
+}
+
+/// Software encoders cannot keep up at the native size, so High quality only goes there with one of these.
+pub fn has_hardware_encoder(q: &ClientStreamQualityConfig) -> bool {
+    static H264: OnceLock<bool> = OnceLock::new();
+    *H264.get_or_init(|| {
+        let _ = gst::init();
+        ["vah264lpenc", "vah264enc", "nvh264enc"]
+            .iter()
+            .any(|&name| gst::ElementFactory::find(name).is_some())
+    }) || (q.prefer_hevc && !q.hevc_unsupported && has_hevc_encoder())
 }
 
 fn build_encoder_stage(codec: u8, bitrate_kbps: u32, _fps: u32) -> Result<(u8, String), String> {
@@ -876,12 +901,12 @@ mod tests {
     fn cc_direct_follows_bwe_budget_up_to_content_cap() {
         for mode in [0, 1, LOCKED_ORIGINAL] {
             let mut q = ClientStreamQualityConfig::preset(mode);
-            q.max_bitrate_kbps = 8_000;
+            q.max_bitrate_kbps = 15_000;
             q.cc = true;
             let p = compute_stream_params(
                 2560.0, 1628.0, 2560, 1628, 30, false, false, StreamNetworkTier::WanDirect, 25, 0, q,
             );
-            assert_eq!(p.bitrate_kbps, 7_814); // 2560 * 1628 * 3.0 * 0.625 / 1000
+            assert_eq!(p.bitrate_kbps, 13_024); // 2560 * 1628 * 5.0 * 0.625 / 1000
             q.max_bitrate_kbps = 6_000;
             let p6 = compute_stream_params(
                 2560.0, 1628.0, 2560, 1628, 30, false, false, StreamNetworkTier::WanDirect, 25, 0, q,
@@ -891,11 +916,68 @@ mod tests {
     }
 
     #[test]
+    fn high_quality_reaches_native_size_only_on_a_steady_fast_link() {
+        use crate::models::NativeDetailGate;
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        let mut gate = NativeDetailGate::default();
+        gate.update(20_000, at(0));
+        assert!(!gate.is_open(at(4_999)));
+        assert!(gate.is_open(at(5_000)));
+        // Stays open between the two thresholds and closes as soon as it falls below the lower one.
+        gate.update(15_000, at(6_000));
+        assert!(gate.is_open(at(6_000)));
+        gate.update(12_000, at(7_000));
+        assert!(!gate.is_open(at(7_000)));
+        // A dip before the hold time is over starts it again.
+        gate.update(25_000, at(8_000));
+        gate.update(15_000, at(12_000));
+        gate.update(20_000, at(12_500));
+        assert!(!gate.is_open(at(17_000)));
+        assert!(gate.is_open(at(17_500)));
+
+        let edge = |mode, tier, native_detail, max_long_edge| {
+            let q = ClientStreamQualityConfig {
+                cc: true, native_detail, max_long_edge, max_bitrate_kbps: 20_000,
+                ..ClientStreamQualityConfig::preset(mode)
+            };
+            compute_stream_params(1920., 1080., 3840, 2160, 60, false, true, tier, 25, 0, q).enc_w
+        };
+        let direct = StreamNetworkTier::WanDirect;
+        assert_eq!(edge(1, direct, false, 0), 2560);
+        assert_eq!(edge(1, direct, true, 0), 3840);
+        assert_eq!(edge(1, direct, true, 2560), 2560);
+        assert_eq!(edge(0, direct, true, 0), 2560);
+        assert_eq!(edge(0, direct, true, 3840), 3840);
+        assert_eq!(edge(0, direct, false, 3840), 2560);
+        assert_eq!(edge(0, direct, true, 1920), 1920);
+        assert_eq!(edge(1, StreamNetworkTier::WanRelay, false, 0), 2560);
+        assert_eq!(edge(1, StreamNetworkTier::Lan, false, 0), 3200);
+        assert_eq!(edge(1, StreamNetworkTier::Lan, true, 0), 3840);
+    }
+
+    #[test]
+    fn direct_fps_cap_follows_rtt_and_congestion() {
+        let q = ClientStreamQualityConfig::preset(1);
+        let fps = |base, rtt, cong| {
+            compute_stream_params(
+                1280., 720., 1280, 720, base, false, true, StreamNetworkTier::WanDirect, rtt, cong, q,
+            )
+            .fps
+        };
+        for (rtt, expected) in [(0, 60), (64, 60), (65, 45), (94, 45), (95, 30)] {
+            assert_eq!(fps(60, rtt, 0), expected, "rtt={rtt}");
+        }
+        assert_eq!(fps(60, 20, 1), 30);
+        assert_eq!(fps(45, 20, 0), 45);
+    }
+
+    #[test]
     fn locked_original_keeps_dimensions_as_budget_and_path_change() {
         use crate::models::RelayBudget;
         let q = ClientStreamQualityConfig::preset(LOCKED_ORIGINAL);
-        assert_eq!((q.max_long_edge, q.max_fps, q.max_bitrate_kbps), (2560, 60, 8500));
-        let budget = RelayBudget { max_long_edge: 480, max_fps: 6, max_bitrate_kbps: 100, cc: false };
+        assert_eq!((q.max_long_edge, q.max_fps, q.max_bitrate_kbps), (2560, 60, 30_000));
+        let budget = RelayBudget { max_long_edge: 480, max_fps: 6, max_bitrate_kbps: 100, ..Default::default() };
         let constrained = budget.limit(q);
         let cc = RelayBudget { cc: true, ..budget }.limit(q);
         assert_eq!((cc.max_long_edge, cc.max_fps, cc.max_bitrate_kbps), (2560, 60, 100));

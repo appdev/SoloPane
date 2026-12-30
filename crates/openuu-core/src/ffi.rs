@@ -1622,9 +1622,10 @@ fn attach_session_callbacks_with_trust(
     );
 
     let mut last_budget = crate::transport::RelayBudget::default();
+    let mut auto_capture = crate::webrtc_p2p::bwe_budget::AutoCapture::default();
     let mut last_path = if monitor_video { session.video_path() } else { Default::default() };
     if last_path.mode() == Some(initial_link.mode) {
-        last_budget = session.relay_budget_for(last_path);
+        last_budget = auto_capture.apply(session.relay_budget_for(last_path), Instant::now());
     }
     if last_budget != Default::default() {
         emit_control_json(on_control, ctx, &ControlEventJson::RelayBudget(last_budget));
@@ -1752,7 +1753,9 @@ fn attach_session_callbacks_with_trust(
                 break;
             }
             let path = if monitor_video { session.video_path() } else { Default::default() };
-            let budget = if monitor_video { session.relay_budget_for(path) } else { last_budget };
+            let budget = if monitor_video {
+                auto_capture.apply(session.relay_budget_for(path), Instant::now())
+            } else { last_budget };
             // A host can pack seconds of video into QUIC before the usual
             // two-second update. Fast-track a path switch or a sharp RTT rise.
             // Keep small changes and quality increases on the slower cadence.
@@ -6812,15 +6815,12 @@ pub unsafe extern "C" fn openuu_check_update_channel(
         } else {
             crate::updater::UpdateChannel::from_str_lossy(&CStr::from_ptr(channel).to_string_lossy())
         };
-        let id = rt_ref.snapshot_identity();
-        let coord_url = id.wan_config.coord_url.clone();
-        let allow_insecure = id.wan_config.allow_insecure_tls;
         let ctx = SendPtr::new(user_ctx);
 
         rt_ref.tokio_rt.spawn(async move {
             let res = crate::updater::check_latest_release_for_channel(
-                &coord_url,
-                allow_insecure,
+                "",
+                false,
                 &cur_ver,
                 &plat,
                 &arch_str,
@@ -7106,13 +7106,13 @@ mod tests {
 
     #[test]
     fn relay_budget_is_a_flat_local_callback_and_zero_clears_it() {
-        for (edge, fps, kbps, cc) in [(1600, 28, 2700, false), (0, 0, 0, false), (2560, 60, 6000, true)] {
+        for (edge, fps, kbps, total, cc) in [(1600, 28, 2700, 0, false), (0, 0, 0, 0, false), (2560, 60, 6000, 12_000, true)] {
             let event = ControlEventJson::RelayBudget(crate::transport::RelayBudget {
-                max_long_edge: edge, max_fps: fps, max_bitrate_kbps: kbps, cc,
+                max_long_edge: edge, max_fps: fps, max_bitrate_kbps: kbps, total_bitrate_kbps: total, cc,
             });
             assert_eq!(serde_json::to_value(event).unwrap(), serde_json::json!({
                 "type": "relay_budget", "max_long_edge": edge,
-                "max_fps": fps, "max_bitrate_kbps": kbps, "cc": cc,
+                "max_fps": fps, "max_bitrate_kbps": kbps, "total_bitrate_kbps": total, "cc": cc,
             }));
         }
     }

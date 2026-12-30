@@ -54,7 +54,8 @@ struct TailPeer: Identifiable, Encodable, Sendable {
 struct TailManifest: Decodable, Sendable {
     let sha256, url: String
     var download: URL? {
-        guard let u = URL(string: url), u.scheme == "https", u.host != nil else { return nil }
+        guard url.hasPrefix("https://github.com/appdev/SoloPane/releases/download/"),
+              let u = URL(string: url) else { return nil }
         return u
     }
 

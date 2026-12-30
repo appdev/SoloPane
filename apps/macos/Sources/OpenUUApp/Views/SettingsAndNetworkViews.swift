@@ -588,7 +588,7 @@ struct NetworkAndLogsView: View {
     @State private var directInterfaceDraft: Bool?
     @State private var crossSubnetLanDraft: Bool?
 
-    static let githubRepoURL = "https://github.com/onekb/OpenUU"
+    static let githubRepoURL = "https://github.com/appdev/SoloPane"
     static var selfHostAIPrompt: String {
         L10n.t("net.selfhost_prompt")
     }

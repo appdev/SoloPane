@@ -281,8 +281,8 @@ enum class StreamQualityPreset(
     val preferHevc: Boolean
 ) {
     AUTO("auto", 0, "quality.auto", "quality.auto.detail", 0, 0, 0, true),
-    HIGH("high", 1, "quality.high", "quality.high.detail", 2560, 60, 8500, false),
-    LOCKED("locked", 5, "quality.locked", "quality.locked.detail", 2560, 60, 8500, false),
+    HIGH("high", 1, "quality.high", "quality.high.detail", 2560, 60, 30_000, false),
+    LOCKED("locked", 5, "quality.locked", "quality.locked.detail", 2560, 60, 30_000, false),
     BALANCED("balanced", 2, "quality.balanced", "quality.balanced.detail", 1920, 45, 3400, true),
     SMOOTH("smooth", 3, "quality.smooth", "quality.smooth.detail", 1280, 30, 1500, true),
     LOW("low", 4, "quality.low", "quality.low.detail", 960, 24, 780, true);
@@ -293,7 +293,8 @@ enum class StreamQualityPreset(
     fun resolveForLink(
         linkMode: String,
         rttMs: Int,
-        previous: ResolvedStreamQuality? = null
+        previous: ResolvedStreamQuality? = null,
+        webrtc: Boolean = false
     ): ResolvedStreamQuality {
         if (this != AUTO) {
             return ResolvedStreamQuality(
@@ -304,13 +305,16 @@ enum class StreamQualityPreset(
                 preferHevc = preferHevc
             )
         }
+        fun resolve(ms: Int) = if (webrtc && linkMode == "wan_direct" && ms < 60)
+            ResolvedStreamQuality(0, 2560, 60, 12_000, true)
+        else autoQuality(linkMode, ms)
         // A short RTT fluctuation across a tier boundary should not cause a
         // capture resize and another IDR. A new path starts without hysteresis.
         if (previous?.qualityMode == AUTO.modeCode &&
-            (previous == autoQuality(linkMode, (rttMs - 12).coerceAtLeast(0)) ||
-                previous == autoQuality(linkMode, rttMs + 12))
+            (previous == resolve((rttMs - 12).coerceAtLeast(0)) ||
+                previous == resolve(rttMs + 12))
         ) return previous
-        return autoQuality(linkMode, rttMs)
+        return resolve(rttMs)
     }
 
     private fun autoQuality(linkMode: String, rttMs: Int): ResolvedStreamQuality {
@@ -494,6 +498,11 @@ data class DiscoveredPeer(
 ) {
     val primaryAddress: String
         get() = addresses.firstOrNull { !it.contains(":") } ?: addresses.firstOrNull().orEmpty()
+
+    /** 点这台设备时连哪儿：设备码优先，其次公钥，都没有才用 IP。 */
+    val connectTarget: String
+        get() = deviceCode.filter { it.isDigit() }.takeIf { it.length == 9 }
+            ?: endpointId.trim().ifEmpty { primaryAddress }
 
     companion object {
         fun parseList(json: String): List<DiscoveredPeer> {
@@ -774,7 +783,8 @@ sealed class ControlEvent {
     data class RelayBudget(
         val maxLongEdge: Int,
         val maxFps: Int,
-        val maxBitrateKbps: Int
+        val maxBitrateKbps: Int,
+        val cc: Boolean = false
     ) : ControlEvent() {
         // Local transport ceilings never overwrite the remote user's quality preferences.
         fun limit(linkMode: String, quality: ResolvedStreamQuality): ResolvedStreamQuality {
@@ -783,7 +793,7 @@ sealed class ControlEvent {
             fun cap(value: Int, limit: Int) = if (limit > 0) minOf(value, limit) else value
             return quality.copy(
                 maxLongEdge = if (locked) quality.maxLongEdge else cap(quality.maxLongEdge, maxLongEdge),
-                maxFps = cap(quality.maxFps, maxFps),
+                maxFps = if (locked && cc) quality.maxFps else cap(quality.maxFps, maxFps),
                 maxBitrateKbps = cap(quality.maxBitrateKbps, maxBitrateKbps)
             )
         }
@@ -905,7 +915,8 @@ sealed class ControlEvent {
                     "relay_budget" -> RelayBudget(
                         maxLongEdge = obj.optInt("max_long_edge", 0),
                         maxFps = obj.optInt("max_fps", 0),
-                        maxBitrateKbps = obj.optInt("max_bitrate_kbps", 0)
+                        maxBitrateKbps = obj.optInt("max_bitrate_kbps", 0),
+                        cc = obj.optBoolean("cc", false)
                     )
                     "congestion_hint" -> CongestionHint(
                         windowId = obj.optLong("window_id", 0L).toInt()

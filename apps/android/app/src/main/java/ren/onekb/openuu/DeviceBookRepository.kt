@@ -73,6 +73,11 @@ class DeviceBookRepository(filesDir: File) {
         saveAll(current)
     }
 
+    /** 把局域网里发现的设备存进列表，已有的不动。 */
+    fun saveDiscovered(peer: DiscoveredPeer): List<DeviceBookEntry> = synchronized(lock) {
+        saveAll(addDiscovered(loadAll(), peer))
+    }
+
     fun delete(id: String): List<DeviceBookEntry> = synchronized(lock) {
         saveAll(loadAll().filterNot { it.id == id })
     }
@@ -152,6 +157,28 @@ class DeviceBookRepository(filesDir: File) {
     }
 
     companion object {
+        /** 局域网里发现的设备对应哪一条。设备 ID、IP 都能被冒用或换人，只认公钥，或者目标完全相同的那条。 */
+        internal fun findDiscovered(entries: List<DeviceBookEntry>, peer: DiscoveredPeer): DeviceBookEntry? {
+            val key = peer.endpointId.trim()
+            val target = sanitizeTargetForUse(peer.connectTarget)
+            return entries.firstOrNull { key.isNotEmpty() && it.remoteKey == key }
+                ?: entries.firstOrNull { target.isNotEmpty() && sanitizeTargetForUse(it.target) == target }
+        }
+
+        /** 新建的条目不带密码，也不去动设备码相同的旧条目。 */
+        internal fun addDiscovered(entries: List<DeviceBookEntry>, peer: DiscoveredPeer): List<DeviceBookEntry> {
+            val target = sanitizeTargetForUse(peer.connectTarget)
+            if (target.isEmpty() || findDiscovered(entries, peer) != null) return entries
+            return entries + DeviceBookEntry(
+                id = UUID.randomUUID().toString(),
+                alias = peer.deviceName.trim().ifBlank { target },
+                target = target,
+                port = peer.port,
+                deviceCode = extractNineDigitCode(target),
+                remoteKey = ""
+            )
+        }
+
         internal fun applyConnected(
             entries: List<DeviceBookEntry>,
             target: String,
@@ -165,7 +192,10 @@ class DeviceBookRepository(filesDir: File) {
             val prev = entries.firstOrNull {
                 val saved = sanitizeTargetForUse(it.target)
                 saved.equals(clean, ignoreCase = true) || "$saved:${it.port}".equals(clean, ignoreCase = true)
-            } ?: entries.firstOrNull { code.isNotEmpty() && it.deviceCode == code } ?: return entries
+            } ?: entries.firstOrNull {
+                // 只有设备码相同的，公钥也得对上，不然别的机器会接手这条和里面的密码。
+                code.isNotEmpty() && it.deviceCode == code && key.isNotEmpty() && it.remoteKey == key
+            } ?: return entries
             // 同一个地址后面换了机器，例如路由器重新分配了 IP。
             val hostChanged = (prev.remoteDeviceId.isNotEmpty() && deviceId.isNotEmpty() && prev.remoteDeviceId != deviceId) ||
                 (!prev.remoteKey.isNullOrEmpty() && key.isNotEmpty() && prev.remoteKey != key)

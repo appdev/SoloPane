@@ -7,6 +7,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RelayBudgetTest {
+    @Test
+    fun autoUsesWebRtcBudgetUntilFallbackAndKeepsViewerLimits() {
+        val auto = StreamQualityPreset.AUTO
+        val net = HostCongestion()
+        net.setLinkMode("wan_direct")
+        fun stream() = net.state.resolve(auto, null, 20)
+        assertEquals(4000, stream().maxBitrateKbps)
+        assertTrue(net.setBudget(ControlEvent.RelayBudget(2560, 45, 8000, cc = true)))
+        assertEquals(ResolvedStreamQuality(0, 2560, 45, 8000, true), stream())
+        val viewer = ControlEvent.StreamQuality(0, 1600, 30, 3000, true)
+        assertEquals(ResolvedStreamQuality(0, 1600, 30, 3000, true), net.state.resolve(auto, viewer, 20))
+        assertEquals(1800, net.state.resolve(auto, null, 170).maxBitrateKbps)
+        assertTrue(net.setBudget(ControlEvent.RelayBudget(0, 0, 0)))
+        assertEquals(4000, stream().maxBitrateKbps)
+        assertEquals(12000, auto.resolveForLink("wan_direct", 20, webrtc = true).maxBitrateKbps)
+    }
+
     private val high = StreamQualityPreset.HIGH.resolveForLink("wan_relay", 60)
     private val medium = ControlEvent.RelayBudget(1600, 25, 3200)
     private val lockedClient = ControlEvent.StreamQuality(5, 2560, 60, 8500, false)
@@ -19,7 +36,7 @@ class RelayBudgetTest {
         assertEquals(StreamQualityPreset.AUTO, StreamQualityPreset.fromModeCode(6))
         assertEquals(StreamQualityPreset.HIGH, StreamQualityPreset.fromPref("high"))
         for (path in listOf("lan", "wan_direct", "wan_relay")) {
-            assertEquals(ResolvedStreamQuality(5, 2560, 60, 8500, false), locked.resolveForLink(path, 500, high))
+            assertEquals(ResolvedStreamQuality(5, 2560, 60, 30_000, false), locked.resolveForLink(path, 500, high))
         }
     }
 
@@ -44,6 +61,19 @@ class RelayBudgetTest {
         assertTrue(stream().maxBitrateKbps < 8500)
         net.setLinkMode("lan")
         assertEquals(ResolvedStreamQuality(5, 2560, 60, 8500, false), stream())
+    }
+
+    @Test
+    fun androidHostStaysAt8500KbpsWhenViewerAllowsMore() {
+        for (mode in listOf(1, 5)) {
+            val viewer = ControlEvent.StreamQuality(mode, 2560, 60, 30_000, false)
+            for (link in listOf("lan", "wan_direct", "wan_relay")) {
+                val state = HostCongestion.State(link)
+                assertEquals(8500, state.resolve(StreamQualityPreset.HIGH, viewer, 20).maxBitrateKbps)
+                val congested = state.copy(level = 2).resolve(StreamQualityPreset.HIGH, viewer, 20)
+                assertEquals(4080, congested.maxBitrateKbps)
+            }
+        }
     }
 
     @Test
@@ -80,7 +110,7 @@ class RelayBudgetTest {
     @Test
     fun relayLimitsManualQualityWithoutChangingTheOriginal() {
         assertEquals(ResolvedStreamQuality(1, 1600, 25, 3200, false), medium.limit("wan_relay", high))
-        assertEquals(ResolvedStreamQuality(1, 2560, 60, 8500, false), high)
+        assertEquals(ResolvedStreamQuality(1, 2560, 60, 30_000, false), high)
         assertEquals(high, medium.limit("wan_direct", high))
         assertEquals(high, medium.limit("lan", high))
         assertEquals(high, ControlEvent.RelayBudget(0, 0, 0).limit("wan_relay", high))

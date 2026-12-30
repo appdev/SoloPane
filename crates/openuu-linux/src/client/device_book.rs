@@ -4,6 +4,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::models::{app_config_dir, SavedDevice, TrustedPeerModel};
 
+impl SavedDevice {
+    pub fn matches_target(&self, target: &str) -> bool {
+        // Ticket payloads are case-sensitive base64, unlike host names.
+        let target = target.trim();
+        if self.target.starts_with("openuu://") || target.starts_with("openuu://") {
+            self.target == target
+        } else {
+            self.target.eq_ignore_ascii_case(target)
+        }
+    }
+}
+
 pub struct DeviceBookStore {
     path: PathBuf,
     devices: Mutex<Vec<SavedDevice>>,
@@ -42,7 +54,7 @@ impl DeviceBookStore {
         if let Ok(mut list) = self.devices.lock() {
             if let Some(existing) = list
                 .iter_mut()
-                .find(|d| d.target.eq_ignore_ascii_case(clean_target))
+                .find(|d| d.matches_target(clean_target))
             {
                 if !alias.trim().is_empty() {
                     existing.alias = alias.trim().to_string();
@@ -79,6 +91,51 @@ impl DeviceBookStore {
         }
     }
 
+    pub fn find(&self, id: &str) -> Option<SavedDevice> {
+        self.list().into_iter().find(|d| d.id == id)
+    }
+
+    pub fn find_by_target(&self, target: &str) -> Option<SavedDevice> {
+        self.list()
+            .into_iter()
+            .find(|d| d.matches_target(target))
+    }
+
+    /// Saves what was typed in the device editor and returns the device's ID.
+    pub fn save(&self, original: Option<&SavedDevice>, alias: &str, target: &str, pin: &str) -> Option<String> {
+        let target = target.trim();
+        let mut list = self.devices.lock().ok()?;
+        if target.is_empty() || list.iter().any(|d| {
+            Some(&d.id) != original.map(|old| &old.id) && d.matches_target(target)
+        }) {
+            return None;
+        }
+        let dev = if let Some(old) = original {
+            list.iter_mut().find(|d| d.id == old.id && d.target == old.target)?
+        } else {
+            list.insert(0, SavedDevice {
+                id: uuid::Uuid::new_v4().to_string(),
+                ..Default::default()
+            });
+            &mut list[0]
+        };
+        if !dev.matches_target(target) {
+            // The verified key belongs to the old address.
+            dev.endpoint_id.clear();
+            dev.os.clear();
+            dev.last_connected_ms = 0;
+        }
+        dev.target = target.to_string();
+        dev.alias = match alias.trim() {
+            "" => target.to_string(),
+            alias => alias.to_string(),
+        };
+        dev.pin = pin.trim().to_string();
+        let id = dev.id.clone();
+        self.persist_locked(&list);
+        Some(id)
+    }
+
     pub fn remove(&self, id: &str) {
         if let Ok(mut list) = self.devices.lock() {
             list.retain(|d| d.id != id);
@@ -91,7 +148,7 @@ impl DeviceBookStore {
         if let Ok(mut list) = self.devices.lock() {
             let Some(dev) = list
                 .iter_mut()
-                .find(|d| d.target.eq_ignore_ascii_case(target.trim()))
+                .find(|d| d.matches_target(target))
             else {
                 return;
             };
@@ -201,6 +258,33 @@ mod tests {
             os: String::new(),
             last_connected_ms: ms,
         }
+    }
+
+    #[test]
+    fn ticket_payload_is_case_sensitive() {
+        let ticket = dev("a", "openuu://AbC", "K", "A", 1);
+        assert!(!ticket.matches_target("openuu://abc"));
+        assert!(ticket.matches_target(" openuu://AbC "));
+    }
+
+    #[test]
+    fn editing_never_overwrites_another_device() {
+        let book = DeviceBookStore {
+            path: PathBuf::new(),
+            devices: Mutex::new(vec![dev("a", "one", "K", "A", 1)]),
+        };
+        let old = book.find("a").unwrap();
+        let b = book.save(None, "B", "two", "secret").unwrap();
+        for original in [None, Some(&old)] {
+            assert!(book.save(original, "", " TWO ", "").is_none());
+        }
+        assert_eq!(book.find(&b).unwrap().pin, "secret");
+        assert_eq!(book.find("a").unwrap().target, "one");
+        book.save(Some(&old), "", "three", "new").unwrap();
+        let changed = book.find("a").unwrap();
+        assert_eq!(changed.pin, "new");
+        assert!(changed.endpoint_id.is_empty());
+        assert!(book.save(Some(&old), "", "one", "").is_none());
     }
 
     #[test]

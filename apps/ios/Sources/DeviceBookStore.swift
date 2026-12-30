@@ -345,6 +345,43 @@ final class DeviceBookStore: ObservableObject {
         return created
     }
 
+    /// 点局域网里的设备时连哪儿：设备码优先，其次公钥，都没有才用 IP。
+    static func discoveredTarget(code: String, endpointID: String, ip: String) -> String {
+        let digits = code.filter(\.isNumber)
+        if digits.count == 9 { return digits }
+        return DeviceCodeFormatter.sanitizeForUse(endpointID.isEmpty ? ip : endpointID)
+    }
+
+    /// 局域网里发现的设备对应哪一条。设备 ID、IP 都能被冒用或换人，只认公钥，或者目标完全相同的那条。
+    func savedDevice(endpointID: String, target: String) -> ManagedRemoteDevice? {
+        let cleanTarget = DeviceCodeFormatter.sanitizeForUse(target)
+        return devices.first { !endpointID.isEmpty && $0.remoteKey == endpointID }
+            ?? devices.first { !cleanTarget.isEmpty && DeviceCodeFormatter.sanitizeForUse($0.target) == cleanTarget }
+    }
+
+    /// 把局域网里发现的设备存进列表，已有的原样返回；新建的不带密码，也不去动设备码相同的旧条目。
+    @discardableResult
+    func saveDiscovered(name: String, endpointID: String, target: String, port: UInt16) -> ManagedRemoteDevice {
+        if let saved = savedDevice(endpointID: endpointID, target: target) { return saved }
+        let cleanTarget = DeviceCodeFormatter.sanitizeForUse(target)
+        let created = ManagedRemoteDevice(
+            id: UUID().uuidString,
+            alias: name.isEmpty ? cleanTarget : name,
+            target: cleanTarget,
+            port: port,
+            savedPassword: "",
+            groupTag: "常用",
+            isFavorite: false,
+            remoteDeviceID: "",
+            deviceCode: Self.extractNineDigitCode(cleanTarget),
+            notes: "",
+            lastConnectedMs: UInt64(Date().timeIntervalSince1970 * 1000)
+        )
+        devices.append(created)
+        persist()
+        return created
+    }
+
     @discardableResult
     func recordConnectedHost(
         remoteName: String,
@@ -359,8 +396,9 @@ final class DeviceBookStore: ObservableObject {
         let normCode = Self.extractNineDigitCode(cleanTarget)
 
         // 先认这次连的地址，再按设备合并，免得改到列表里排在前面的另一条。
+        // 只有设备码相同的，公钥也得对上，不然别的机器会接手这条和里面的密码。
         let idx = devices.firstIndex { DeviceCodeFormatter.sanitizeForUse($0.target) == cleanTarget }
-            ?? devices.firstIndex { !normCode.isEmpty && $0.deviceCode == normCode }
+            ?? devices.firstIndex { !normCode.isEmpty && $0.deviceCode == normCode && !remoteKey.isEmpty && $0.remoteKey == remoteKey }
 
         if let idx {
             let previousID = devices[idx].remoteDeviceID

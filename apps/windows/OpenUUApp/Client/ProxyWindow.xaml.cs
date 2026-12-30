@@ -388,7 +388,7 @@ public partial class ProxyWindow : Window
                 if (wasBorderResize && _hasAutoSized && _currentWindowId != 0 && WindowState == WindowState.Normal)
                 {
                     _lastUserResizeMs = Environment.TickCount64;
-                    if (_currentWindowId != MultiWindowCaptureManager.FullDesktopWindowId)
+                    if (!DesktopWindows.IsDesktop(_currentWindowId))
                     {
                         _lastResizeSentMs = _lastUserResizeMs;
                         _bridge.SendResizeWindow(_currentWindowId, (float)ActualWidth, (float)ActualHeight);
@@ -432,7 +432,7 @@ public partial class ProxyWindow : Window
     public void RefreshLocalizedUi()
     {
         UpdateHostLockOverlay();
-        bool isDesktop = _currentWindowId == MultiWindowCaptureManager.FullDesktopWindowId;
+        bool isDesktop = DesktopWindows.IsDesktop(_currentWindowId);
         CloseStreamBtn.Content = isDesktop ? L10n.T("proxy.exit_desktop") : L10n.T("proxy.close_stream");
         MuteAudioBtn.ToolTip = _isAudioMuted ? L10n.T("proxy.audio_muted_tip") : L10n.T("proxy.audio_on_tip");
         DockToggleBtn.ToolTip = L10n.T("proxy.dock_bar_above_tip");
@@ -576,7 +576,7 @@ public partial class ProxyWindow : Window
             UpdateHostLockOverlay();
             if (IsVisible) ReportVisibility();
         }
-        bool isDesktop = windowId == MultiWindowCaptureManager.FullDesktopWindowId;
+        bool isDesktop = DesktopWindows.IsDesktop(windowId);
         bool showWinKeys = isDesktop && string.Equals(_remoteHostOs, "windows", StringComparison.OrdinalIgnoreCase);
         CloseRemoteBtn.Visibility = isDesktop ? Visibility.Collapsed : Visibility.Visible;
         WinKeysBtn.Visibility = showWinKeys ? Visibility.Visible : Visibility.Collapsed;
@@ -693,7 +693,7 @@ public partial class ProxyWindow : Window
         _lastUserResizeMs = now;
         _sizeMoveDidResize = true;
 
-        if (_currentWindowId != MultiWindowCaptureManager.FullDesktopWindowId && now - _lastResizeSentMs >= 75)
+        if (!DesktopWindows.IsDesktop(_currentWindowId) && now - _lastResizeSentMs >= 75)
         {
             _lastResizeSentMs = now;
             _bridge.SendResizeWindow(_currentWindowId, (float)e.NewSize.Width, (float)e.NewSize.Height);
@@ -1157,7 +1157,7 @@ public partial class ProxyWindow : Window
 
         // Local Ctrl+Alt+Left/Right switches remote displays in full-desktop multi-monitor mode.
         if (!e.IsRepeat &&
-            _currentWindowId == MultiWindowCaptureManager.FullDesktopWindowId &&
+            DesktopWindows.IsDesktop(_currentWindowId) &&
             _hostDisplays.Count >= 2 &&
             (actualKey == Key.Left || actualKey == Key.Right))
         {
@@ -1226,7 +1226,7 @@ public partial class ProxyWindow : Window
 
         // Local Ctrl+Alt+Left/Right switches remote displays in full-desktop multi-monitor mode.
         if (!e.IsRepeat &&
-            _currentWindowId == MultiWindowCaptureManager.FullDesktopWindowId &&
+            DesktopWindows.IsDesktop(_currentWindowId) &&
             _hostDisplays.Count >= 2 &&
             (actualKey == Key.Left || actualKey == Key.Right))
         {
@@ -1591,7 +1591,7 @@ public partial class ProxyWindow : Window
 
     private void CloseRemoteBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (_currentWindowId == 0 || _currentWindowId == MultiWindowCaptureManager.FullDesktopWindowId)
+        if (_currentWindowId == 0 || DesktopWindows.IsDesktop(_currentWindowId))
             return;
         _bridge.SendKey(_currentWindowId, 13 /* W */, isDown: true, isRepeat: false, modifiers: KeyCodeMapper.ModCmd | 256u);
         _bridge.SendKey(_currentWindowId, 13 /* W */, isDown: false, isRepeat: false, modifiers: KeyCodeMapper.ModCmd | 256u);
@@ -1843,7 +1843,7 @@ public partial class ProxyWindow : Window
     private void SyncDetachedBarContent()
     {
         if (_detachedBarWindow == null) return;
-        bool isDesktop = _currentWindowId == MultiWindowCaptureManager.FullDesktopWindowId;
+        bool isDesktop = DesktopWindows.IsDesktop(_currentWindowId);
         bool showWinKeys = isDesktop && string.Equals(_remoteHostOs, "windows", StringComparison.OrdinalIgnoreCase);
         if (_detachedCloseRemoteBtn != null)
         {
@@ -2090,7 +2090,7 @@ public partial class ProxyWindow : Window
 
     private void UpdateMouseModeButtonVisuals()
     {
-        bool isDesktop = _currentWindowId == MultiWindowCaptureManager.FullDesktopWindowId;
+        bool isDesktop = DesktopWindows.IsDesktop(_currentWindowId);
         ApplyMouseModeButtonStyle(MouseModeBtn, isDesktop);
     }
 
@@ -2110,7 +2110,7 @@ public partial class ProxyWindow : Window
 
     private void UpdateDisplayButtonVisuals()
     {
-        bool show = _currentWindowId == MultiWindowCaptureManager.FullDesktopWindowId && _hostDisplays.Count >= 2;
+        bool show = DesktopWindows.IsDesktop(_currentWindowId) && _hostDisplays.Count >= 2;
         DisplayBtn.Content = $"🖥 {L10n.T("proxy.display_btn")} ▾";
         DisplayBtn.ToolTip = L10n.T("proxy.display_btn_tip");
         DisplayBtn.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
@@ -2215,7 +2215,7 @@ public partial class ProxyWindow : Window
     public void SetRemoteHostOs(string os)
     {
         _remoteHostOs = (os ?? "").Trim().ToLowerInvariant();
-        bool isDesktop = _currentWindowId == MultiWindowCaptureManager.FullDesktopWindowId;
+        bool isDesktop = DesktopWindows.IsDesktop(_currentWindowId);
         bool showWinKeys = isDesktop && string.Equals(_remoteHostOs, "windows", StringComparison.OrdinalIgnoreCase);
         WinKeysBtn.Visibility = showWinKeys ? Visibility.Visible : Visibility.Collapsed;
         ApplyHostScreenButtonStyle(HostScreenBtn);

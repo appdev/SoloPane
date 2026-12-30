@@ -23,7 +23,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -56,50 +55,6 @@ enum class UpdateCheckPolicy(val code: String, private val labelKey: String) {
     }
 }
 
-data class DownloadMirror(
-    val id: String,
-    val label: String,
-    val url: String
-)
-
-enum class MirrorProbeStatus {
-    Testing,
-    Measured,
-    /** Still running when a faster mirror answered, so the race was stopped. */
-    Outpaced,
-    Unreachable
-}
-
-data class MirrorProbeState(
-    val id: String,
-    val label: String,
-    val status: MirrorProbeStatus,
-    val ms: Long = 0L,
-    val mbps: Double = 0.0
-)
-
-enum class MirrorTestPhase {
-    Idle,
-    Testing,
-    Selected,
-    /** Every probe failed; downloads go through mirrors in default order. */
-    Untested,
-    /** The selected mirror failed mid-download and a backup took over. */
-    Fallback
-}
-
-/** Live state of the pre-download mirror race, rendered by MirrorSpeedTestPanel. */
-data class MirrorSpeedTestState(
-    val phase: MirrorTestPhase = MirrorTestPhase.Idle,
-    val probes: List<MirrorProbeState> = emptyList(),
-    val activeId: String? = null
-) {
-    val active: MirrorProbeState? get() = probes.firstOrNull { it.id == activeId }
-
-    fun with(id: String, status: MirrorProbeStatus, ms: Long = 0L, mbps: Double = 0.0) =
-        copy(probes = probes.map { if (it.id == id) it.copy(status = status, ms = ms, mbps = mbps) else it })
-}
-
 data class ReleaseUpdateInfo(
     val hasUpdate: Boolean,
     val isPrerelease: Boolean,
@@ -112,7 +67,6 @@ data class ReleaseUpdateInfo(
     val htmlUrl: String,
     val assetName: String,
     val downloadUrl: String,
-    val downloadMirrors: List<DownloadMirror> = emptyList(),
     val assetSizeBytes: Long,
     val assetSha256: String
 ) {
@@ -140,13 +94,12 @@ sealed class ApkInstallState {
 class AppUpdater(
     private val appContext: Context,
     private val scope: CoroutineScope,
-    private val coordUrlProvider: () -> String,
     private val onLog: (String) -> Unit
 ) {
     companion object {
-        const val GITHUB_LATEST_API = "https://api.github.com/repos/onekb/OpenUU/releases/latest"
-        const val GITHUB_RELEASES_LIST_API = "https://api.github.com/repos/onekb/OpenUU/releases?per_page=15"
-        const val GITHUB_RELEASES_PAGE = "https://github.com/onekb/OpenUU/releases/latest"
+        const val GITHUB_LATEST_API = "https://api.github.com/repos/appdev/SoloPane/releases/latest"
+        const val GITHUB_RELEASES_LIST_API = "https://api.github.com/repos/appdev/SoloPane/releases?per_page=15"
+        const val GITHUB_RELEASES_PAGE = "https://github.com/appdev/SoloPane/releases/latest"
         private const val PREFS_NAME = "openuu_updater_prefs"
         private const val KEY_POLICY = "policy"
         private const val KEY_CHANNEL = "channel"
@@ -245,9 +198,6 @@ class AppUpdater(
     private val _installState = MutableStateFlow<ApkInstallState>(ApkInstallState.Idle)
     val installState: StateFlow<ApkInstallState> = _installState.asStateFlow()
 
-    private val _mirrorTest = MutableStateFlow(MirrorSpeedTestState())
-    val mirrorTest: StateFlow<MirrorSpeedTestState> = _mirrorTest.asStateFlow()
-
     private var downloadJob: Job? = null
 
     init {
@@ -267,7 +217,7 @@ class AppUpdater(
         _releaseInfo.value = null
         lastErrorMessage = null
         refreshLastCheckLabel()
-        checkForUpdates(manual = false, suppressDialog = false, bypassCache = true)
+        checkForUpdates(manual = false, suppressDialog = false)
     }
 
     fun setShowUpdateDialog(visible: Boolean) {
@@ -345,7 +295,7 @@ class AppUpdater(
         _statusSummary.value = L10n.t("upd.status.last_checked", fmt.format(Date(last * 1000L)))
     }
 
-    fun checkForUpdates(manual: Boolean, suppressDialog: Boolean = false, bypassCache: Boolean = manual) {
+    fun checkForUpdates(manual: Boolean, suppressDialog: Boolean = false) {
         if (_isChecking.value) return
         _isChecking.value = true
         lastErrorMessage = null
@@ -359,41 +309,17 @@ class AppUpdater(
         val activeChannel = _channel.value
         scope.launch {
             try {
-                val coordBase = coordUrlProvider().trim().trimEnd('/')
-                val endpoints = buildList {
-                    if (coordBase.isNotEmpty()) {
-                        val params = buildList {
-                            if (activeChannel == UpdateChannel.BETA) add("channel=beta")
-                            if (bypassCache) add("refresh=1")
-                        }
-                        val suffix = if (params.isEmpty()) "" else "?${params.joinToString("&")}"
-                        add("$coordBase/v1/latest-release$suffix" to false)
-                    }
-                    if (activeChannel == UpdateChannel.BETA) {
-                        add(GITHUB_RELEASES_LIST_API to true)
-                    } else {
-                        add(GITHUB_LATEST_API to false)
-                    }
-                }
-
+                val isList = activeChannel == UpdateChannel.BETA
+                val url = if (isList) GITHUB_RELEASES_LIST_API else GITHUB_LATEST_API
                 var lastErr = L10n.t("upd.err.unreachable")
-                var resolved: ReleaseUpdateInfo? = null
-
-                for ((u, isList) in endpoints) {
-                    try {
-                        val rawJson = withContext(Dispatchers.IO) { fetchUrlText(u) }
-                        val parsed = if (isList) {
-                            parseReleaseListJson(rawJson, activeChannel)
-                        } else {
-                            parseReleaseJson(rawJson)
-                        }
-                        if (parsed != null) {
-                            resolved = parsed
-                            break
-                        }
-                    } catch (e: Throwable) {
-                        lastErr = e.message ?: L10n.t("upd.err.network")
-                    }
+                val resolved = try {
+                    val rawJson = withContext(Dispatchers.IO) { fetchUrlText(url) }
+                    if (isList) parseReleaseListJson(rawJson, activeChannel) else parseReleaseJson(rawJson)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    lastErr = e.message ?: L10n.t("upd.err.network")
+                    null
                 }
 
                 if (resolved != null) {
@@ -428,6 +354,7 @@ class AppUpdater(
     private fun fetchUrlText(urlStr: String): String {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
+            useCaches = false
             connectTimeout = 6000
             readTimeout = 7000
             instanceFollowRedirects = true
@@ -482,7 +409,6 @@ class AppUpdater(
 
         var chosenName = ""
         var chosenUrl = ""
-        var chosenMirrors = emptyList<DownloadMirror>()
         var chosenSize = 0L
         var chosenSha = ""
 
@@ -506,27 +432,6 @@ class AppUpdater(
                 val a = assetsArr.getJSONObject(pick)
                 chosenName = a.optString("name", "")
                 chosenUrl = a.optString("browser_download_url", "")
-                val mirrorsArr = a.optJSONArray("download_urls")
-                val parsedMirrors = mutableListOf<DownloadMirror>()
-                if (mirrorsArr != null) {
-                    for (mi in 0 until mirrorsArr.length()) {
-                        val mo = mirrorsArr.optJSONObject(mi) ?: continue
-                        val mUrl = mo.optString("url", "").trim()
-                        if (mUrl.isNotBlank()) {
-                            parsedMirrors.add(
-                                DownloadMirror(
-                                    id = mo.optString("id", "mirror"),
-                                    label = mo.optString("label", "Mirror"),
-                                    url = mUrl
-                                )
-                            )
-                        }
-                    }
-                }
-                if (parsedMirrors.isEmpty() && chosenUrl.isNotBlank()) {
-                    parsedMirrors.add(DownloadMirror("default", "Default", chosenUrl))
-                }
-                chosenMirrors = parsedMirrors
                 chosenSize = a.optLong("size", 0L)
                 chosenSha = a.optString("digest", "")
                     .removePrefix("sha256:")
@@ -547,7 +452,6 @@ class AppUpdater(
             htmlUrl = obj.optString("html_url", "").ifBlank { GITHUB_RELEASES_PAGE },
             assetName = chosenName,
             downloadUrl = chosenUrl,
-            downloadMirrors = chosenMirrors,
             assetSizeBytes = chosenSize,
             assetSha256 = chosenSha
         )
@@ -569,102 +473,6 @@ class AppUpdater(
         downloadJob?.cancel()
         downloadJob = null
         _installState.value = ApkInstallState.Idle
-        _mirrorTest.value = MirrorSpeedTestState()
-    }
-
-    private suspend fun rankDownloadMirrors(mirrors: List<DownloadMirror>): List<DownloadMirror> {
-        if (mirrors.size <= 1) {
-            _mirrorTest.value = MirrorSpeedTestState()
-            return mirrors
-        }
-        _mirrorTest.value = MirrorSpeedTestState(
-            phase = MirrorTestPhase.Testing,
-            probes = mirrors.map { MirrorProbeState(it.id, it.label, MirrorProbeStatus.Testing) }
-        )
-        return kotlinx.coroutines.coroutineScope {
-            val winner = kotlinx.coroutines.CompletableDeferred<Triple<DownloadMirror, Double, Long>?>()
-            val jobs = mirrors.map { mirror ->
-                launch(Dispatchers.IO) {
-                    val t0 = System.currentTimeMillis()
-                    var conn: HttpURLConnection? = null
-                    try {
-                        conn = (URL(mirror.url).openConnection() as HttpURLConnection).apply {
-                            requestMethod = "GET"
-                            connectTimeout = 5000
-                            readTimeout = 5000
-                            instanceFollowRedirects = true
-                            setRequestProperty("Range", "bytes=0-262143")
-                            setRequestProperty("User-Agent", "OpenUU-Android/$currentVersion")
-                        }
-                        val code = conn.responseCode
-                        if (code in 200..299) {
-                            var readBytes = 0L
-                            val buf = ByteArray(16384)
-                            conn.inputStream.use { input ->
-                                while (readBytes < 262144L) {
-                                    ensureActive()
-                                    val n = input.read(buf)
-                                    if (n <= 0) break
-                                    readBytes += n
-                                }
-                            }
-                            if (readBytes > 0L) {
-                                val ms = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
-                                val mbps = (readBytes / 1048576.0) / (ms / 1000.0)
-                                winner.complete(Triple(mirror, mbps, ms))
-                                return@launch
-                            }
-                        }
-                        if (!winner.isCompleted) {
-                            _mirrorTest.update { it.with(mirror.id, MirrorProbeStatus.Unreachable) }
-                        }
-                    } catch (_: Throwable) {
-                        // Losers are cancelled once a winner exists; only real failures count as unreachable.
-                        if (!winner.isCompleted) {
-                            _mirrorTest.update { it.with(mirror.id, MirrorProbeStatus.Unreachable) }
-                        }
-                    } finally {
-                        conn?.disconnect()
-                    }
-                }
-            }
-            val reaper = launch {
-                jobs.forEach { it.join() }
-                winner.complete(null)
-            }
-            val best = kotlinx.coroutines.withTimeoutOrNull(5500L) { winner.await() }
-            jobs.forEach { it.cancel() }
-            reaper.cancel()
-            if (best == null) {
-                _mirrorTest.update { st ->
-                    st.copy(
-                        phase = MirrorTestPhase.Untested,
-                        activeId = mirrors.first().id,
-                        probes = st.probes.map {
-                            if (it.status == MirrorProbeStatus.Testing) it.copy(status = MirrorProbeStatus.Unreachable) else it
-                        }
-                    )
-                }
-                mirrors
-            } else {
-                val (m, mbps, ms) = best
-                _mirrorTest.update { st ->
-                    st.copy(
-                        phase = MirrorTestPhase.Selected,
-                        activeId = m.id,
-                        probes = st.probes.map {
-                            when {
-                                it.id == m.id -> it.copy(status = MirrorProbeStatus.Measured, ms = ms, mbps = mbps)
-                                it.status == MirrorProbeStatus.Testing -> it.copy(status = MirrorProbeStatus.Outpaced)
-                                else -> it
-                            }
-                        }
-                    )
-                }
-                onLog(String.format(Locale.US, "[Updater] Mirror speed test: selected %s (%.1f MB/s, %dms)", m.label, mbps, ms))
-                listOf(m) + mirrors.filter { it.url != m.url }
-            }
-        }
     }
 
     fun startDownloadAndInstallApk(context: Context) {
@@ -675,11 +483,7 @@ class AppUpdater(
         }
         val info = _releaseInfo.value ?: return
         if (currentState.isBusy) return
-        val baseMirrors = info.downloadMirrors.ifEmpty {
-            if (info.downloadUrl.isNotBlank()) listOf(DownloadMirror("default", "Default", info.downloadUrl))
-            else emptyList()
-        }
-        if (baseMirrors.isEmpty()) {
+        if (info.downloadUrl.isBlank()) {
             openReleaseInBrowser(context)
             return
         }
@@ -687,78 +491,54 @@ class AppUpdater(
         _installState.value = ApkInstallState.Downloading(0L, info.assetSizeBytes)
         downloadJob = scope.launch {
             try {
-                val orderedMirrors = rankDownloadMirrors(baseMirrors)
                 val apkFile = withContext(Dispatchers.IO) {
                     val dir = File(appContext.cacheDir, "updates").apply { mkdirs() }
                     val target = File(dir, "SoloPane-${info.latestVersion}.apk")
-                    var lastErr: Throwable? = null
-                    var succeeded = false
+                    val conn = (URL(info.downloadUrl).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 15000
+                        readTimeout = 30000
+                        instanceFollowRedirects = true
+                        setRequestProperty("User-Agent", "OpenUU-Android/$currentVersion")
+                    }
+                    try {
+                        val code = conn.responseCode
+                        if (code !in 200..299) throw IllegalStateException(L10n.t("upd.err.dl_http", code))
+                        val total = conn.contentLengthLong.takeIf { it > 0L } ?: info.assetSizeBytes
+                        val digest = MessageDigest.getInstance("SHA-256")
+                        var downloaded = 0L
+                        var lastUiMs = 0L
 
-                    for ((idx, mirror) in orderedMirrors.withIndex()) {
-                        if (idx > 0) {
-                            _installState.value = ApkInstallState.Downloading(0L, info.assetSizeBytes)
-                            onLog("[Updater] Falling back to mirror: ${mirror.label}")
-                            _mirrorTest.update { st ->
-                                val failed = st.activeId?.let { st.with(it, MirrorProbeStatus.Unreachable) } ?: st
-                                failed.copy(phase = MirrorTestPhase.Fallback, activeId = mirror.id)
-                            }
-                        }
-                        val conn = (URL(mirror.url).openConnection() as HttpURLConnection).apply {
-                            requestMethod = "GET"
-                            connectTimeout = 15000
-                            readTimeout = 30000
-                            instanceFollowRedirects = true
-                            setRequestProperty("User-Agent", "OpenUU-Android/$currentVersion")
-                        }
-                        try {
-                            val code = conn.responseCode
-                            if (code !in 200..299) throw IllegalStateException(L10n.t("upd.err.dl_http", code))
-                            val total = conn.contentLengthLong.takeIf { it > 0L } ?: info.assetSizeBytes
-                            val digest = MessageDigest.getInstance("SHA-256")
-                            var downloaded = 0L
-                            var lastUiMs = 0L
-
-                            conn.inputStream.use { input ->
-                                FileOutputStream(target).use { out ->
-                                    val buf = ByteArray(65536)
-                                    while (true) {
-                                        ensureActive()
-                                        val n = input.read(buf)
-                                        if (n <= 0) break
-                                        out.write(buf, 0, n)
-                                        digest.update(buf, 0, n)
-                                        downloaded += n
-                                        val now = System.currentTimeMillis()
-                                        if (now - lastUiMs >= 80L || (total > 0L && downloaded >= total)) {
-                                            lastUiMs = now
-                                            _installState.value = ApkInstallState.Downloading(downloaded, total)
-                                        }
+                        conn.inputStream.use { input ->
+                            FileOutputStream(target).use { out ->
+                                val buf = ByteArray(65536)
+                                while (true) {
+                                    ensureActive()
+                                    val n = input.read(buf)
+                                    if (n <= 0) break
+                                    out.write(buf, 0, n)
+                                    digest.update(buf, 0, n)
+                                    downloaded += n
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastUiMs >= 80L || (total > 0L && downloaded >= total)) {
+                                        lastUiMs = now
+                                        _installState.value = ApkInstallState.Downloading(downloaded, total)
                                     }
                                 }
                             }
-
-                            if (info.assetSha256.isNotBlank()) {
-                                val actualHex = digest.digest().joinToString("") { "%02x".format(it) }
-                                if (!actualHex.equals(info.assetSha256, ignoreCase = true)) {
-                                    target.delete()
-                                    throw IllegalStateException(L10n.t("upd.err.sha"))
-                                }
-                            }
-                            succeeded = true
-                            break
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } catch (e: Throwable) {
-                            lastErr = e
-                            target.delete()
-                            onLog("[Updater] Mirror ${mirror.label} failed: ${e.message}")
-                        } finally {
-                            conn.disconnect()
                         }
-                    }
 
-                    if (!succeeded) {
-                        throw lastErr ?: IllegalStateException(L10n.t("upd.err.dl_failed"))
+                        if (info.assetSha256.isNotBlank()) {
+                            val actualHex = digest.digest().joinToString("") { "%02x".format(it) }
+                            if (!actualHex.equals(info.assetSha256, ignoreCase = true)) {
+                                throw IllegalStateException(L10n.t("upd.err.sha"))
+                            }
+                        }
+                    } catch (e: Throwable) {
+                        target.delete()
+                        throw e
+                    } finally {
+                        conn.disconnect()
                     }
                     target
                 }

@@ -824,7 +824,7 @@ private struct SoloPaneDeviceHeaderContent: View {
                 .disabled(isConnecting)
             } else if let sess = session {
                 Button(L10n.t("btn.connect")) {
-                    sess.connect(password: state.quickConnectPassword, autoOpenDesktop: false)
+                    sess.connect(password: "", autoOpenDesktop: false)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.regular)
@@ -1072,8 +1072,8 @@ private struct SoloPaneSessionLiveBody: View {
                         targetDisplay: session.target,
                         groupDisplay: nil,
                         notes: "",
-                        onConnectApps: { session.connect(password: state.quickConnectPassword, autoOpenDesktop: false) },
-                        onConnectDesktop: { session.connect(password: state.quickConnectPassword, autoOpenDesktop: true) }
+                        onConnectApps: { session.connect(password: "", autoOpenDesktop: false) },
+                        onConnectDesktop: { session.connect(password: "", autoOpenDesktop: true) }
                     )
                 }
             }
@@ -1329,6 +1329,7 @@ private struct SoloPaneQuickConnectSheet: View {
         }
         .padding(22)
         .frame(width: 440)
+        .onAppear { state.prepareQuickConnect() }
     }
 }
 

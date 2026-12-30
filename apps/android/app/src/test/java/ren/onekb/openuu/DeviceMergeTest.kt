@@ -1,6 +1,7 @@
 package ren.onekb.openuu
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -46,5 +47,39 @@ class DeviceMergeTest {
         val kept = sync(listOf(entry("a", code)) + addresses).single()
         assertEquals("a", kept.id)
         assertEquals("192.168.1.5\n100.64.0.8", kept.notes)
+    }
+
+    private fun lan(key: String, ip: String = "192.168.1.8", code: String = this.code) =
+        DiscoveredPeer("X", "Mac mini", "macos", listOf(ip), 39481, 1, code, key)
+
+    @Test
+    fun discoveredDeviceMatchesOnlyTheSameKeyOrTarget() {
+        val saved = entry("a", "10.0.0.2", key = "K").copy(savedPin = "pin", deviceCode = code)
+        val list = listOf(saved)
+        assertEquals(saved, DeviceBookRepository.findDiscovered(list, lan("K")))
+        assertEquals(saved, DeviceBookRepository.findDiscovered(list, lan("", ip = "10.0.0.2", code = "")))
+        // 设备 ID 和设备码都报成一样的，公钥不对就不算。
+        assertNull(DeviceBookRepository.findDiscovered(list, lan("Z")))
+        assertNull(DeviceBookRepository.findDiscovered(list, lan("Z", ip = "10.0.0.2")))
+    }
+
+    @Test
+    fun savingADiscoveredDeviceLeavesOtherEntriesAlone() {
+        val saved = entry("a", "10.0.0.2", key = "K").copy(savedPin = "pin", favorite = true, notes = "备注", deviceCode = code)
+        assertEquals(listOf(saved), DeviceBookRepository.addDiscovered(listOf(saved), lan("K")))
+
+        val list = DeviceBookRepository.addDiscovered(listOf(saved), lan("Z"))
+        assertEquals(saved, list.first())
+        assertEquals(2, list.size)
+        assertEquals(code, list.last().target)
+        assertEquals("", list.last().savedPin)
+        assertEquals(list, DeviceBookRepository.addDiscovered(list, lan("Z")))
+    }
+
+    @Test
+    fun anotherHostWithAKnownCodeDoesNotTakeOverTheEntry() {
+        val list = listOf(entry("a", "10.0.0.2", key = "K").copy(savedPin = "pin", deviceCode = code))
+        assertEquals(list, connect(list, code, "X", "Z"))
+        assertEquals(100L, connect(list, code, "X", "K").single().lastConnectedMs)
     }
 }

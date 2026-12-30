@@ -258,6 +258,7 @@ impl WebRtcRate {
             max_long_edge: BUDGET_EDGE,
             max_fps: BUDGET_FPS,
             max_bitrate_kbps: crate::transport::window_share(limit, windows, focused).max(PER_WINDOW_MIN_KBPS),
+            total_bitrate_kbps: 0,
             cc: false,
         }
     }

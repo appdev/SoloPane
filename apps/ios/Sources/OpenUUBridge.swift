@@ -416,10 +416,10 @@ enum StreamQualityPreset: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    func resolveForLink(linkMode: String, rttMs: UInt32) -> ResolvedStreamQuality {
+    func resolveForLink(linkMode: String, rttMs: UInt32, webrtc: Bool = false) -> ResolvedStreamQuality {
         switch self {
         case .high, .locked:
-            return ResolvedStreamQuality(qualityMode: modeCode, maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 8500, preferHEVC: false)
+            return ResolvedStreamQuality(qualityMode: modeCode, maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 30_000, preferHEVC: false)
         case .balanced:
             return ResolvedStreamQuality(qualityMode: 2, maxLongEdge: 1920, maxFPS: 45, maxBitrateKbps: 3400, preferHEVC: true)
         case .smooth:
@@ -427,6 +427,9 @@ enum StreamQualityPreset: String, CaseIterable, Identifiable, Sendable {
         case .low:
             return ResolvedStreamQuality(qualityMode: 4, maxLongEdge: 960, maxFPS: 24, maxBitrateKbps: 780, preferHEVC: true)
         case .auto:
+            if webrtc && linkMode == "wan_direct" && rttMs < 50 {
+                return ResolvedStreamQuality(qualityMode: 0, maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 12_000, preferHEVC: true)
+            }
             switch linkMode {
             case "lan":
                 if rttMs >= 60 {

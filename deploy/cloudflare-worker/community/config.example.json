@@ -48,7 +48,7 @@
             "body": "欢迎使用 OpenUU！\n\n左下角现已新增「加入群聊」与「公告」入口：\n• 群聊信息与二维码由服务端动态维护，可根据语言自动展示对应社群\n• 新公告到达时将显示红点提示，点击即可查看最新公告与历史记录\n• 数据每 30 分钟按客户端启动时间自动刷新",
             "image_path": "announce-welcome-zh.png",
             "link_label": "查看 GitHub Releases",
-            "link_url": "https://github.com/onekb/OpenUU/releases",
+            "link_url": "https://github.com/appdev/SoloPane/releases",
             "published_at": "2026-12-09T00:00:00Z",
             "pinned": true
           }
@@ -100,7 +100,7 @@
             "body": "Welcome to OpenUU!\n\nYou can now access Community groups and Announcements right from the bottom-left sidebar:\n• Language-specific community groups managed from the server\n• Red dot badge alerts you whenever a new announcement is published\n• Browse both the latest announcement and full history anytime",
             "image_path": "announce-welcome-en.png",
             "link_label": "View GitHub Releases",
-            "link_url": "https://github.com/onekb/OpenUU/releases",
+            "link_url": "https://github.com/appdev/SoloPane/releases",
             "published_at": "2026-12-09T00:00:00Z",
             "pinned": true
           }

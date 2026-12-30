@@ -119,6 +119,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -263,7 +264,6 @@ fun RemoteWorkspaceView(
     val videoFitMode by viewModel.videoFitMode.collectAsState()
     val streamQualityPreset by viewModel.streamQualityPreset.collectAsState()
     val manualFullscreen by viewModel.manualFullscreen.collectAsState()
-    val cursorPos by viewModel.cursorPos.collectAsState()
     val cursorKind by viewModel.cursorKind.collectAsState()
     val stickyModifiers by viewModel.stickyModifiers.collectAsState()
     val videoTelemetry by viewModel.videoTelemetry.collectAsState()
@@ -563,7 +563,6 @@ fun RemoteWorkspaceView(
                         zoom = zoom,
                         pan = pan,
                         onZoomPanChanged = { z, p -> zoom = z; pan = p },
-                        cursorPos = cursorPos,
                         cursorKind = cursorKind,
                         telemetry = videoTelemetry,
                         linkBadge = linkBadge,
@@ -3186,7 +3185,6 @@ private fun RemoteVideoCanvas(
     zoom: Float,
     pan: Offset,
     onZoomPanChanged: (Float, Offset) -> Unit,
-    cursorPos: Offset,
     cursorKind: String,
     telemetry: VideoTelemetry,
     linkBadge: String,
@@ -3801,8 +3799,9 @@ private fun RemoteVideoCanvas(
         }
 
         if (touchMode == TouchMode.TRACKPAD) {
+            val cursorPosState = viewModel.cursorPos.collectAsState()
             MacCursorOverlay(
-                cursorPos = cursorPos,
+                cursorPosState = cursorPosState,
                 cursorKind = cursorKind,
                 videoRect = baseRect,
                 effectiveScale = effectiveScale,
@@ -4339,7 +4338,7 @@ private suspend fun PointerInputScope.detectRemoteWorkspaceGestures(
 
 @Composable
 private fun MacCursorOverlay(
-    cursorPos: Offset,
+    cursorPosState: State<Offset>,
     cursorKind: String,
     videoRect: Rect,
     effectiveScale: Float,
@@ -4348,6 +4347,7 @@ private fun MacCursorOverlay(
     isLongPressArmed: Boolean = false
 ) {
     Canvas(modifier = Modifier.fillMaxSize()) {
+        val cursorPos = cursorPosState.value
         val x = (videoRect.left + cursorPos.x * videoRect.width - videoRect.center.x) * effectiveScale + videoRect.center.x + pan.x
         val y = (videoRect.top + cursorPos.y * videoRect.height - videoRect.center.y) * effectiveScale + videoRect.center.y + pan.y
 

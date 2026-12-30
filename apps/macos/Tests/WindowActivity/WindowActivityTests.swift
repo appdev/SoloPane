@@ -108,4 +108,36 @@ final class WindowActivityTests: XCTestCase {
         engine.applyDesktopActivity(.active)
         XCTAssertNotNil(engine.idleCadenceInterval(frameInterval: 1.0 / 30.0))
     }
+
+    func testAutoCaptureHonorsStableDirectLimitsAndHardwareFallback() {
+        let engine = ScreenCaptureEngine()
+        engine.networkTier = .wanDirect
+        let desktop = CGSize(width: 1920, height: 1080)
+        engine.relayBudget = RelayStreamBudget(maxLongEdge: 1920, maxFPS: 30, maxBitrateKbps: 3000, cc: true)
+        XCTAssertEqual(engine.effectiveEncodeDimensions(for: desktop).w, 1920)
+        XCTAssertEqual(engine.effectiveTargetFPS(baseFPS: 60, encodedPixels: 1920 * 1080), 30)
+        engine.clientQuality = ClientStreamQualityConfig(mode: .high)
+        XCTAssertEqual(engine.effectiveEncodeDimensions(for: desktop).w, 2560)
+        XCTAssertEqual(engine.effectiveTargetFPS(baseFPS: 60, encodedPixels: 2560 * 1440), 60)
+        engine.clientQuality = .default
+        engine.relayBudget = RelayStreamBudget(maxLongEdge: 3840, maxFPS: 45, maxBitrateKbps: 20_000, cc: true)
+        XCTAssertEqual(engine.effectiveEncodeDimensions(for: desktop).w, 3840)
+        XCTAssertTrue(engine.leaveNativeSize(longEdge: 3840))
+        XCTAssertEqual(engine.effectiveEncodeDimensions(for: desktop).w, 2560)
+    }
+
+    func testNativeSizeOpensWithoutAnotherBudgetUpdate() async throws {
+        let engine = ScreenCaptureEngine()
+        engine.networkTier = .wanDirect
+        engine.clientQuality = ClientStreamQualityConfig(mode: .high)
+        let size = CGSize(width: 1920, height: 1080)
+        engine.setRelayBudget(RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 20_000, cc: true))
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertNotNil(engine.pendingNativeDetail)
+        XCTAssertEqual(engine.effectiveEncodeDimensions(for: size).w, 2560)
+        // The budget never changes again, so only the timer can trigger the switch.
+        try await Task.sleep(for: .seconds(5.5))
+        XCTAssertNil(engine.pendingNativeDetail)
+        XCTAssertEqual(engine.effectiveEncodeDimensions(for: size).w, 3840)
+    }
 }

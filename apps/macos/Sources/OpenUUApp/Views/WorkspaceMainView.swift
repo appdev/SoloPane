@@ -644,10 +644,12 @@ struct RemoteControlHomeView: View {
                                     && !dev.target.contains(":")
                                     && !DeviceCodeFormatter.isDeviceCodeLike(dev.target)
                                     && !dev.target.hasPrefix("openuu://")
-                                state.quickConnectTarget = isDirectCustomPort
-                                    ? "\(dev.target):\(dev.port)"
-                                    : DeviceCodeFormatter.formatInput(dev.target)
-                                state.quickConnectPassword = dev.savedPassword
+                                state.prepareQuickConnect(
+                                    target: isDirectCustomPort
+                                        ? "\(dev.target):\(dev.port)"
+                                        : DeviceCodeFormatter.formatInput(dev.target),
+                                    savedPassword: dev.savedPassword
+                                )
                             }
                         }
                     } label: {

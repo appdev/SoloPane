@@ -28,11 +28,12 @@ codesign --force --sign "${OPENUU_CODESIGN_IDENTITY:--}" --options runtime "$fil
 codesign --verify --strict "$file"
 python3 - "$file" "$out/tailscale-$arch.json" <<'PY'
 import hashlib, json, os, pathlib, sys
-from urllib.parse import urlsplit
 file, manifest = map(pathlib.Path, sys.argv[1:])
 url = os.environ.get("OPENUU_TS_PLUGIN_URL", "")
-if url and urlsplit(url).scheme != "https":
-    sys.exit("OPENUU_TS_PLUGIN_URL requires HTTPS")
+tag = "v" + pathlib.Path("VERSION").read_text().strip()
+asset = file.name.replace("OpenUU-", f"SoloPane-{tag}-")
+if url and url != f"https://github.com/appdev/SoloPane/releases/download/{tag}/{asset}":
+    sys.exit("OPENUU_TS_PLUGIN_URL must match the SoloPane GitHub release asset")
 manifest.write_text(json.dumps(dict(sha256=hashlib.sha256(file.read_bytes()).hexdigest(),url=url)) + "\n")
 print(file)
 PY

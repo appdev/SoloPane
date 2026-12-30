@@ -294,8 +294,23 @@ impl LatencyTracker {
         queued_at: Instant,
         is_direct: bool,
     ) {
-        let now = Instant::now();
-        let write_epoch_us = now_epoch_us();
+        let _ = self.record_host_write_at(
+            capture_timestamp_us,
+            queued_at,
+            is_direct,
+            Instant::now(),
+            now_epoch_us(),
+        );
+    }
+
+    fn record_host_write_at(
+        &self,
+        capture_timestamp_us: u64,
+        queued_at: Instant,
+        is_direct: bool,
+        now: Instant,
+        write_epoch_us: u64,
+    ) -> Option<(OptMs, OptMs)> {
         let queue_ms = now.saturating_duration_since(queued_at).as_secs_f64() * 1000.0;
         let capture_to_write_ms = if capture_timestamp_us >= MIN_EPOCH_US
             && write_epoch_us >= capture_timestamp_us
@@ -306,7 +321,7 @@ impl LatencyTracker {
             None
         };
 
-        let Ok(mut w) = self.host.lock() else { return };
+        let Ok(mut w) = self.host.lock() else { return None };
         if is_direct {
             w.direct_frames += 1;
         } else {
@@ -323,9 +338,13 @@ impl LatencyTracker {
 
         if now.saturating_duration_since(w.started_at) >= SUMMARY_INTERVAL {
             let total = w.direct_frames + w.relay_frames;
+            let mut emitted = None;
             if total > 0 {
                 let (q_p50, q_p95) = percentiles(&mut w.queue_to_write_ms);
-                let (c_p50, c_p95) = percentiles(&mut w.capture_to_write_ms);
+                let (c_p50, c_p95) = match percentiles_opt(&mut w.capture_to_write_ms) {
+                    Some((p50, p95)) => (OptMs(Some(p50)), OptMs(Some(p95))),
+                    None => (OptMs(None), OptMs(None)),
+                };
                 let direct_pct = (w.direct_frames as f64 * 100.0) / (total as f64);
                 info!(
                     target: "openuu::latency",
@@ -336,19 +355,35 @@ impl LatencyTracker {
                     direct_pct = format_args!("{direct_pct:.1}"),
                     queue_write_p50_ms = format_args!("{q_p50:.2}"),
                     queue_write_p95_ms = format_args!("{q_p95:.2}"),
-                    capture_to_write_p50_ms = format_args!("{c_p50:.2}"),
-                    capture_to_write_p95_ms = format_args!("{c_p95:.2}"),
+                    capture_to_write_p50_ms = %c_p50,
+                    capture_to_write_p95_ms = %c_p95,
                     "host video transport latency summary"
                 );
+                emitted = Some((c_p50, c_p95));
             }
             w.reset(now);
+            return emitted;
         }
+        None
     }
 
     /// Client side: record when a complete video frame has been received from the transport layer.
     pub(crate) fn record_client_recv(&self, capture_timestamp_us: u64, is_direct: bool) {
-        let now = Instant::now();
-        let recv_epoch_us = now_epoch_us();
+        let _ = self.record_client_recv_at(
+            capture_timestamp_us,
+            is_direct,
+            Instant::now(),
+            now_epoch_us(),
+        );
+    }
+
+    fn record_client_recv_at(
+        &self,
+        capture_timestamp_us: u64,
+        is_direct: bool,
+        now: Instant,
+        recv_epoch_us: u64,
+    ) -> Option<(OptMs, OptMs)> {
         let (offset_us, best_rtt_us, clock_path) = self.clock_estimate();
         let one_way_ms = if capture_timestamp_us >= MIN_EPOCH_US && recv_epoch_us >= MIN_EPOCH_US {
             offset_us.and_then(|off| {
@@ -366,7 +401,7 @@ impl LatencyTracker {
             None
         };
 
-        let Ok(mut w) = self.client.lock() else { return };
+        let Ok(mut w) = self.client.lock() else { return None };
         if is_direct {
             w.direct_frames += 1;
         } else {
@@ -380,8 +415,12 @@ impl LatencyTracker {
 
         if now.saturating_duration_since(w.started_at) >= SUMMARY_INTERVAL {
             let total = w.direct_frames + w.relay_frames;
+            let mut emitted = None;
             if total > 0 {
-                let (ow_p50, ow_p95) = percentiles(&mut w.one_way_ms);
+                let (ow_p50, ow_p95) = match percentiles_opt(&mut w.one_way_ms) {
+                    Some((p50, p95)) => (OptMs(Some(p50)), OptMs(Some(p95))),
+                    None => (OptMs(None), OptMs(None)),
+                };
                 let direct_pct = (w.direct_frames as f64 * 100.0) / (total as f64);
                 let rtt_ms = best_rtt_us.map(|u| u as f64 / 1000.0).unwrap_or(0.0);
                 let offset_ms = offset_us.map(|u| u as f64 / 1000.0).unwrap_or(0.0);
@@ -392,16 +431,19 @@ impl LatencyTracker {
                     direct_frames = w.direct_frames,
                     relay_frames = w.relay_frames,
                     direct_pct = format_args!("{direct_pct:.1}"),
-                    one_way_p50_ms = format_args!("{ow_p50:.2}"),
-                    one_way_p95_ms = format_args!("{ow_p95:.2}"),
+                    one_way_p50_ms = %ow_p50,
+                    one_way_p95_ms = %ow_p95,
                     clock_path,
                     ctrl_rtt_ms = format_args!("{rtt_ms:.2}"),
                     clock_offset_ms = format_args!("{offset_ms:.2}"),
                     "client video transport latency summary"
                 );
+                emitted = Some((ow_p50, ow_p95));
             }
             w.reset(now);
+            return emitted;
         }
+        None
     }
     /// Client side: record when a complete video frame has been received, tracking both
     /// one-way latency and per-window inter-frame smoothness/stalls.
@@ -457,17 +499,8 @@ impl LatencyTracker {
         if let Some(s) = summary {
             info!(
                 target: "openuu::latency",
-                "video smoothness window={} frames={} gap_p50_ms={} gap_p99_ms={} stalls_100ms={} stalls_250ms={} keyframes={} nacks={} rtx={} loss_pct={:.2}",
-                window_id,
-                s.frames,
-                s.gap_p50_ms,
-                s.gap_p99_ms,
-                s.stalls_100ms,
-                s.stalls_250ms,
-                s.keyframes,
-                s.nacks,
-                s.rtx,
-                s.loss_pct
+                "{}",
+                SmoothnessLog(window_id, &s)
             );
         }
         summary
@@ -483,6 +516,47 @@ fn percentiles_u32(samples: &mut [u32]) -> (u32, u32) {
     let p50 = samples[(n - 1) * 50 / 100];
     let p99 = samples[(n - 1) * 99 / 100];
     (p50, p99)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct OptMs(Option<f64>);
+
+impl std::fmt::Display for OptMs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(v) => write!(f, "{v:.2}"),
+            None => f.write_str("n/a"),
+        }
+    }
+}
+
+struct SmoothnessLog<'a>(u32, &'a SmoothnessSummary);
+
+impl std::fmt::Display for SmoothnessLog<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (window_id, s) = (self.0, self.1);
+        write!(
+            f,
+            "video smoothness window={} frames={} gap_p50_ms={} gap_p99_ms={} gaps_gt_100ms={} gaps_gt_250ms={} keyframes={} nacks={} rtx={} loss_pct={:.2}",
+            window_id,
+            s.frames,
+            s.gap_p50_ms,
+            s.gap_p99_ms,
+            s.stalls_100ms,
+            s.stalls_250ms,
+            s.keyframes,
+            s.nacks,
+            s.rtx,
+            s.loss_pct
+        )
+    }
+}
+
+fn percentiles_opt(samples: &mut [f64]) -> Option<(f64, f64)> {
+    if samples.is_empty() {
+        return None;
+    }
+    Some(percentiles(samples))
 }
 
 fn percentiles(samples: &mut [f64]) -> (f64, f64) {
@@ -586,5 +660,55 @@ mod tests {
         assert_eq!(s.stalls_100ms, 2);
         assert_eq!(s.stalls_250ms, 1);
         assert_eq!(s.keyframes, 2);
+    }
+
+    #[test]
+    fn host_and_client_summaries_distinguish_na_from_zero_ms() {
+        let tracker = LatencyTracker::new();
+        let t0 = Instant::now();
+        let t1 = t0 + SUMMARY_INTERVAL + Duration::from_millis(1);
+        let t2 = t1 + SUMMARY_INTERVAL + Duration::from_millis(1);
+        let epoch = MIN_EPOCH_US + 10_000_000;
+
+        // 1) Host without valid epoch capture timestamp -> capture_to_write is n/a.
+        let (c_p50, c_p95) = tracker
+            .record_host_write_at(123_456, t1, true, t1, epoch)
+            .expect("expected host summary");
+        assert_eq!((c_p50.to_string(), c_p95.to_string()), ("n/a".into(), "n/a".into()));
+
+        // 2) Host with genuine 0 ms capture_to_write sample -> 0.00.
+        let (c_p50, c_p95) = tracker
+            .record_host_write_at(epoch, t2, true, t2, epoch)
+            .expect("expected host summary");
+        assert_eq!((c_p50.to_string(), c_p95.to_string()), ("0.00".into(), "0.00".into()));
+
+        // 3) Client without clock sync / epoch -> one_way is n/a.
+        let (ow_p50, ow_p95) = tracker
+            .record_client_recv_at(123_456, true, t1, epoch)
+            .expect("expected client summary");
+        assert_eq!((ow_p50.to_string(), ow_p95.to_string()), ("n/a".into(), "n/a".into()));
+
+        // 4) Client with clock sync and real 0 ms one_way sample -> 0.00.
+        tracker.observe_pong(epoch, epoch + 5_000, epoch + 10_000, "quic_direct");
+        let (ow_p50, ow_p95) = tracker
+            .record_client_recv_at(epoch + 20_000, true, t2, epoch + 20_000)
+            .expect("expected client summary");
+        assert_eq!((ow_p50.to_string(), ow_p95.to_string()), ("0.00".into(), "0.00".into()));
+    }
+
+    #[test]
+    fn smoothness_log_reports_inter_frame_gaps_without_stall_label() {
+        let tracker = LatencyTracker::new();
+        let t0 = Instant::now();
+        assert!(tracker.record_client_smoothness_at(9, true, t0).is_none());
+        let s = tracker
+            .record_client_smoothness_at(9, false, t0 + SMOOTHNESS_INTERVAL)
+            .expect("expected summary");
+        assert_eq!((s.stalls_100ms, s.stalls_250ms), (1, 1));
+        let line = SmoothnessLog(9, &s).to_string();
+        assert!(line.contains("video smoothness window=9 frames=2"), "got: {line}");
+        assert!(line.contains("gaps_gt_100ms=1 gaps_gt_250ms=1"), "got: {line}");
+        assert!(!line.contains("stalls_100ms="), "got: {line}");
+        assert!(!line.contains("stalls_250ms="), "got: {line}");
     }
 }

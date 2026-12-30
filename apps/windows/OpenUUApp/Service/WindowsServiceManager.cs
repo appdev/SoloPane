@@ -172,6 +172,27 @@ public static class WindowsServiceManager
     [DllImport("advapi32.dll", SetLastError = true)]
     private static extern bool CloseServiceHandle(IntPtr hSCObject);
 
+    // A health check only needs status access. Leave service takeover and startup configuration untouched.
+    internal static (bool Success, bool Installed, uint State) QueryHealthStatus()
+    {
+        IntPtr scm = OpenSCManagerW(null, null, SC_MANAGER_CONNECT);
+        if (scm == IntPtr.Zero) return default;
+        IntPtr svc = IntPtr.Zero;
+        try
+        {
+            svc = OpenServiceW(scm, OpenUUServiceConstants.ServiceName, SERVICE_QUERY_STATUS);
+            if (svc == IntPtr.Zero)
+                return (Marshal.GetLastWin32Error() == ERROR_SERVICE_DOES_NOT_EXIST, false, 0);
+            bool success = QueryServiceStatus(svc, out var status);
+            return (success, true, status.dwCurrentState);
+        }
+        finally
+        {
+            if (svc != IntPtr.Zero) CloseServiceHandle(svc);
+            CloseServiceHandle(scm);
+        }
+    }
+
     public static WindowsServiceStatusInfo QueryStatus()
     {
         IntPtr scm = OpenSCManagerW(null, null, SC_MANAGER_CONNECT);
