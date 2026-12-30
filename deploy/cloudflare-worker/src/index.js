@@ -1450,7 +1450,7 @@ async function handleLatestRelease(request, reqUrl, env, ctx) {
     const upstream = await fetch(ghUrl, {
       headers: {
         Accept: "application/vnd.github+json",
-        "User-Agent": "OpenUU-Coord-Worker/0.15.0",
+        "User-Agent": "OpenUU-Coord-Worker/0.16.0",
       },
       cf: {
         cacheEverything: !forceRefresh,

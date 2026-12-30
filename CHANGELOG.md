@@ -4,6 +4,26 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
+## [v0.16.0] - 2026-12-30
+
+### English
+
+- macOS, Windows, Linux and Android hosts can now turn off LAN discovery while running. You can still connect by device code or IP address and discover other devices.
+- On macOS, preview remote displays before choosing one. Previews refresh when the host unlocks or its display setup changes. Enlarged still images are sharpened automatically, and the focused window gets its share of bandwidth as soon as you switch to it.
+- Improved adaptive streaming, recovery after video interruptions, direct connections and matching saved devices across platforms.
+- Standalone apps now check [SoloPane releases](https://github.com/appdev/SoloPane/releases) for updates. macOS and Android reject updates without a SHA-256 checksum. On macOS, a failed replacement keeps the previous app intact.
+
+**Downloads** include macOS (Apple Silicon and Intel), Windows x64, Linux (x86_64 and arm64), Android (ARM64) and the web client. The Android APK uses the same signing key as v0.15.0. If you use v0.15.0 on Android, download this APK manually to switch to SoloPane updates. **The Windows installer and portable build are unsigned.** The macOS apps are self-signed and have not been notarized by Apple. Verify downloads against `SHA256SUMS.txt`. Separate Tailscale plugins are no longer distributed. Use the system Tailscale client.
+
+### 简体中文
+
+- macOS、Windows、Linux 和 Android 被控端现在可以随时关闭局域网发现。关闭后仍可通过设备码或 IP 地址连接，也可以继续发现其他设备。
+- macOS 支持预览远端各个屏幕后再选择。被控端解锁或显示器配置变化时，预览会自动刷新。放大的静态画面会自动锐化，切换窗口后，当前窗口可立即获得相应带宽。
+- 改进了自适应串流、画面中断后的恢复、设备直连和跨平台已保存设备匹配。
+- 独立版现从 [SoloPane 发布页](https://github.com/appdev/SoloPane/releases)检查和下载更新。macOS 和 Android 会拒绝缺少 SHA-256 校验值的更新。macOS 替换应用失败时会保留原版本。
+
+**下载说明**　本次提供 macOS（Apple Silicon 和 Intel）、Windows x64、Linux（x86_64 和 arm64）、Android（ARM64）及网页端。Android APK 沿用 v0.15.0 的签名，使用该版本的用户请手动下载安装本次 APK，之后即可从 SoloPane 获取更新。**Windows 安装包和便携版均未签名。** macOS 应用使用自签名证书，未经 Apple 公证。下载后可使用 `SHA256SUMS.txt` 校验文件。后续不再单独分发 Tailscale 插件，请使用系统 Tailscale 客户端。
+
 ## [v0.15.0] - 2026-12-28
 
 ### English
