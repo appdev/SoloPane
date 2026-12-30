@@ -91,7 +91,6 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
     private var currentAudioMuted = false
     private var currentQualityMode: StreamQualityMode = .auto
     private var currentMouseMode: SingleWindowMouseMode = .full
-    private var currentEnhanceLevel: VideoEnhanceLevel = .off
     private var currentRemoteHostOS: String = ""
     private var currentHostScreenPower = HostScreenPowerSnapshot()
     private var currentHostLockState = HostLockStateSnapshot()
@@ -166,9 +165,6 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
         }
         interactiveView.onSendWindowsQuickKey = { [weak self] action in
             self?.sendWindowsQuickKey(action)
-        }
-        interactiveView.onSelectEnhanceLevel = { [weak self] level in
-            self?.setEnhanceLevel(level)
         }
         if renderer.onRequestKeyframe == nil {
             renderer.onRequestKeyframe = { [weak self] in
@@ -247,10 +243,6 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
             barView.onSelectMouseMode = { [weak self] mode in
                 self?.onSelectMouseMode?(mode)
             }
-            barView.setEnhanceLevel(currentEnhanceLevel)
-            barView.onSelectEnhanceLevel = { [weak self] level in
-                self?.setEnhanceLevel(level)
-            }
             barView.onRequestHostScreenOff = { [weak self] screenOff in
                 self?.onRequestHostScreenOff?(screenOff)
             }
@@ -265,7 +257,7 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
             }
 
             let panel = NSPanel(
-                contentRect: NSRect(x: 0, y: 0, width: 380, height: 28),
+                contentRect: NSRect(x: 0, y: 0, width: 380, height: HoverTitlebarView.height),
                 styleMask: [.borderless, .nonactivatingPanel],
                 backing: .buffered,
                 defer: false
@@ -307,7 +299,7 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
         guard isTitlebarDetached, !isFloatingPopover,
               let parent = window, let panel = detachedBarPanel else { return }
         let barWidth = min(max(396, parent.frame.width * 0.62), 520)
-        let barHeight: CGFloat = 28
+        let barHeight = HoverTitlebarView.height
         let gap: CGFloat = 6
 
         let screen = parent.screen ?? NSScreen.main
@@ -443,6 +435,7 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowDidChangeScreen(_ notification: Notification) {
+        interactiveView.updateDisplayMetrics()
         if !isFloatingPopover {
             repositionDetachedBar()
         }
@@ -550,8 +543,16 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
             let remote = self.interactiveView.remoteLogicalSize
             guard remote.width > 10, remote.height > 10 else { return }
             let local = win.contentLayoutRect.size
-            // If Host resized to match our dragged size (within 6pt), we are crisp 1:1 — nothing to adjust.
+            // A near match can still resample every glyph. Only snap a confirmed native-size stream.
             if abs(local.width - remote.width) <= 6 && abs(local.height - remote.height) <= 6 {
+                let frame = NSRect(x: win.frame.minX, y: win.frame.maxY - remote.height,
+                                   width: remote.width, height: remote.height)
+                guard local != remote, !MultiWindowCaptureManager.isDesktopWindow(self.currentWindowID),
+                      !win.styleMask.contains(.fullScreen), win.screen?.visibleFrame.contains(frame) == true,
+                      self.interactiveView.encodedSize == win.convertToBacking(frame).size else { return }
+                self.isApplyingProgrammaticFrame = true
+                win.setFrame(frame, display: true)
+                self.isApplyingProgrammaticFrame = false
                 return
             }
             let remoteAspect = remote.width / remote.height
@@ -823,13 +824,6 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
         detachedBarView?.setMouseMode(mode)
     }
 
-    func setEnhanceLevel(_ level: VideoEnhanceLevel) {
-        currentEnhanceLevel = level
-        renderer.setEnhanceLevel(level)
-        interactiveView.setEnhanceLevel(level)
-        detachedBarView?.setEnhanceLevel(level)
-    }
-
     func setRemoteHostOS(_ os: String) {
         let normalized = os.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         currentRemoteHostOS = normalized
@@ -952,7 +946,6 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     var onToggleAudioMute: (() -> Void)?
     var onSelectQualityMode: ((StreamQualityMode) -> Void)?
     var onSelectMouseMode: ((SingleWindowMouseMode) -> Void)?
-    var onSelectEnhanceLevel: ((VideoEnhanceLevel) -> Void)?
     var onRequestHostScreenOff: ((Bool) -> Void)?
     var onToggleDockBar: (() -> Void)?
     var onToggleShortcutCapture: (() -> Void)?
@@ -963,7 +956,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     var isHoverBarSuppressed: Bool = false {
         didSet {
             if isHoverBarSuppressed {
-                setHoverBarVisible(false)
+                updateHoverBar()
             }
         }
     }
@@ -977,9 +970,12 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     var remoteLogicalSize: CGSize = CGSize(width: 960, height: 680)
     var isFloatingPopover: Bool = false {
         didSet {
-            if oldValue != isFloatingPopover { updateHostLockUI() }
+            if oldValue != isFloatingPopover {
+                updateHostLockUI()
+                updateEnhancement()
+            }
             if isFloatingPopover {
-                setHoverBarVisible(false)
+                updateHoverBar()
                 debugHUD.isHidden = true
             } else {
                 debugHUD.isHidden = !isDebugHUDEnabled
@@ -996,10 +992,16 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     private var isDebugHUDEnabled = false
     private var debugHUDCustomOrigin: NSPoint?
     private var lastTelemetry: VideoStreamTelemetry?
+    var encodedSize: CGSize? {
+        lastTelemetry.map { CGSize(width: $0.encodedWidth, height: $0.encodedHeight) }
+    }
+    private var stillSize: CGSize?
+    private var interactionUntil: TimeInterval = 0
+    private var waitingForInteractionEnd = false
     private var lastTelemetryIPCAt: CFAbsoluteTime = 0
     var onTelemetrySnapshot: ((VideoStreamTelemetry) -> Void)?
     private var hudIdleTimer: Timer?
-    private var isHoverBarVisible = false
+    private let hoverHandle = CALayer()
     private var lastHoverSentAt: CFAbsoluteTime = 0
     private var pendingDragOutItems: [DragOutItemDescriptor] = []
     private var activeDraggedOutBlobIDs: [String] = []
@@ -1054,6 +1056,10 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
         addSubview(dropOverlay)
         registerForDraggedTypes([.fileURL])
 
+        renderer.onStillImageChanged = { [weak self] size in
+            self?.stillSize = size
+            self?.updateEnhancement()
+        }
         renderer.onTelemetryUpdated = { [weak self] snapshot in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -1071,7 +1077,12 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
             }
         }
 
-        hoverBar.alphaValue = 0
+        hoverHandle.isHidden = true
+        hoverHandle.cornerRadius = 2
+        hoverHandle.backgroundColor = NSColor.black.withAlphaComponent(0.55).cgColor
+        hoverHandle.borderWidth = 0.5
+        hoverHandle.borderColor = NSColor.white.withAlphaComponent(0.75).cgColor
+        layer?.addSublayer(hoverHandle)
         hoverBar.isHidden = true
         hoverBar.onCloseClicked = { [weak self] in
             self?.window?.close()
@@ -1091,10 +1102,6 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
         }
         hoverBar.onSelectMouseMode = { [weak self] mode in
             self?.onSelectMouseMode?(mode)
-        }
-        hoverBar.onSelectEnhanceLevel = { [weak self] level in
-            self?.renderer.setEnhanceLevel(level)
-            self?.onSelectEnhanceLevel?(level)
         }
         hoverBar.onRequestHostScreenOff = { [weak self] screenOff in
             self?.onRequestHostScreenOff?(screenOff)
@@ -1127,9 +1134,27 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
         hoverBar.setMouseMode(mode)
     }
 
-    func setEnhanceLevel(_ level: VideoEnhanceLevel) {
-        layerUsesCoreImageFilters = level != .off
-        hoverBar.setEnhanceLevel(level)
+    private func noteInteraction() {
+        interactionUntil = CACurrentMediaTime() + 0.45
+        if renderer.enhanceLevel != .off { updateEnhancement() }
+    }
+
+    private func updateEnhancement() {
+        let remaining = interactionUntil - CACurrentMediaTime()
+        let level = VideoEnhanceLevel.resolved(
+            stillSize: stillSize, displaySize: convertToBacking(bounds).size,
+            interacting: remaining > 0 || inLiveResize || isFloatingPopover || window == nil)
+        if level != renderer.enhanceLevel {
+            layerUsesCoreImageFilters = level != .off
+            renderer.setEnhanceLevel(level)
+        }
+        if stillSize != nil, remaining > 0, !waitingForInteractionEnd {
+            waitingForInteractionEnd = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + remaining) { [weak self] in
+                self?.waitingForInteractionEnd = false
+                self?.updateEnhancement()
+            }
+        }
     }
 
     func setRemoteHostOS(_ os: String) {
@@ -1186,6 +1211,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     }
 
     private func updateHostLockUI() {
+        needsLayout = true
         let desktop = isFullDesktopProxy ||
             (remoteWindowID != 0 && MultiWindowCaptureManager.isFullDesktopDisplaySelector(remoteWindowID))
         let state = lastHostLockState
@@ -1281,30 +1307,24 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
         }
     }
 
-    private func setHoverBarVisible(_ visible: Bool) {
-        guard visible != isHoverBarVisible else { return }
-        isHoverBarVisible = visible
-        if visible {
-            hoverBar.isHidden = false
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.14
-                hoverBar.animator().alphaValue = 1.0
-            }
-        } else {
-            NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = 0.18
-                hoverBar.animator().alphaValue = 0.0
-            }, completionHandler: { [weak self] in
-                Task { @MainActor in
-                    guard let self, !self.isHoverBarVisible else { return }
-                    self.hoverBar.isHidden = true
-                }
-            })
+    private func updateHoverBar(at point: NSPoint? = nil) {
+        guard let point, !isFloatingPopover, !isHoverBarSuppressed, bounds.contains(point) else {
+            hoverHandle.isHidden = true
+            hoverBar.isHidden = true
+            return
         }
+        let depth = bounds.maxY - point.y
+        let centered = abs(point.x - bounds.midX) <= 52
+        // Keep the path from the handle to the controls open without intercepting remote clicks.
+        let approaching = !hoverBar.isHidden && depth <= bounds.maxY - hoverBar.frame.minY + 5
+            && abs(point.x - bounds.midX) <= hoverBar.frame.width / 2 + 5
+        hoverBar.isHidden = !(approaching || (centered && depth <= 8))
+        hoverHandle.isHidden = !hoverBar.isHidden || depth > 32
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        updateDisplayMetrics()
         if window != nil {
             if localKeyUpMonitor == nil {
                 // macOS `NSApplication.sendEvent(_:)` swallows `.keyUp` events whenever `.command` (`⌘`) is held down,
@@ -1392,6 +1412,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
 
     override func mouseEntered(with event: NSEvent) {
         isMouseInside = true
+        updateHoverBar(at: convert(event.locationInWindow, from: nil))
         if !debugHUD.isHoveredOrDragging {
             currentRemoteCursor.set()
         }
@@ -1399,7 +1420,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
 
     override func mouseExited(with event: NSEvent) {
         isMouseInside = false
-        setHoverBarVisible(false)
+        updateHoverBar()
         NSCursor.arrow.set()
         if remoteWindowID != 0 {
             bridge.sendMouse(windowID: remoteWindowID, x: 0, y: 0, type: 4, modifiers: 0)
@@ -1420,6 +1441,21 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    func updateDisplayMetrics() {
+        renderer.setDisplayRefreshRate(hz: window?.screen?.maximumFramesPerSecond ?? 60)
+        needsLayout = true
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        updateDisplayMetrics()
+    }
+
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        updateEnhancement()
+    }
+
     override func layout() {
         super.layout()
         CATransaction.begin()
@@ -1427,14 +1463,17 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
         if let scale = window?.backingScaleFactor, scale > 0 {
             renderer.displayLayer.contentsScale = scale
         }
-        renderer.displayLayer.frame = bounds
+        renderer.displayLayer.frame = backingAlignedRect(bounds, options: .alignAllEdgesNearest)
+        hoverHandle.frame = NSRect(x: bounds.midX - 26, y: bounds.maxY - 6, width: 52, height: 4)
         CATransaction.commit()
 
-        let barWidth = min(max(396, bounds.width * 0.62), 520)
-        let barHeight: CGFloat = 28
+        updateEnhancement()
+        let barWidth = min(max(0, bounds.width - 12), max(396, bounds.width * 0.62), 520)
+        let barHeight = HoverTitlebarView.height
+        let barTop = desktopNotice.flatMap { $0.isHidden ? nil : $0.frame.minY - 6 } ?? (bounds.height - 40)
         hoverBar.frame = NSRect(
             x: (bounds.width - barWidth) / 2,
-            y: bounds.height - barHeight - 6,
+            y: max(0, barTop - barHeight),
             width: barWidth,
             height: barHeight
         )
@@ -1548,16 +1587,18 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
             return
         }
         let local = convert(event.locationInWindow, from: nil)
-        let nearTop = !isFloatingPopover && !isHoverBarSuppressed && (bounds.height - local.y) <= 34
-        setHoverBarVisible(nearTop)
+        updateHoverBar(at: local)
         let now = CFAbsoluteTimeGetCurrent()
         guard now - lastHoverSentAt >= 0.032 else { return }
         lastHoverSentAt = now
         let (x, y) = remotePoint(from: event)
         bridge.sendMouse(windowID: remoteWindowID, x: x, y: y, type: 0, modifiers: modifierMask(event.modifierFlags))
+        noteInteraction()
     }
 
     override func mouseDown(with event: NSEvent) {
+        defer { noteInteraction() }
+        updateHoverBar()
         if window?.firstResponder !== self {
             window?.makeFirstResponder(self)
         }
@@ -1592,6 +1633,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     }
 
     override func mouseDragged(with event: NSEvent) {
+        defer { noteInteraction() }
         lastDragEvent = event
         if didStartLocalDragOut {
             return
@@ -1722,6 +1764,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     }
 
     override func scrollWheel(with event: NSEvent) {
+        defer { noteInteraction() }
         let (x, y) = remotePoint(from: event)
         bridge.sendScroll(
             windowID: remoteWindowID,
@@ -1854,6 +1897,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     ]
 
     override func keyDown(with event: NSEvent) {
+        defer { noteInteraction() }
         if handleLocalDisplaySwitchShortcut(event) {
             return
         }
@@ -1959,6 +2003,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
 /// Dragging anywhere on the pill moves the window; includes buttons to close the remote window (Cmd+W) or close the local proxy window.
 @MainActor
 private final class HoverTitlebarView: NSVisualEffectView {
+    static let height: CGFloat = 36
     private let titleLabel = NSTextField(labelWithString: "")
     private let closeRemoteButton = NSButton()
     private let windowsKeysButton = NSButton()
@@ -1976,7 +2021,6 @@ private final class HoverTitlebarView: NSVisualEffectView {
     var onMuteClicked: (() -> Void)?
     var onSelectQualityMode: ((StreamQualityMode) -> Void)?
     var onSelectMouseMode: ((SingleWindowMouseMode) -> Void)?
-    var onSelectEnhanceLevel: ((VideoEnhanceLevel) -> Void)?
     var onRequestHostScreenOff: ((Bool) -> Void)?
     var onToggleDockClicked: (() -> Void)?
     var onToggleShortcutCaptureClicked: (() -> Void)?
@@ -1985,15 +2029,16 @@ private final class HoverTitlebarView: NSVisualEffectView {
     init() {
         super.init(frame: .zero)
         material = .hudWindow
+        appearance = NSAppearance(named: .darkAqua)
         blendingMode = .withinWindow
         state = .active
         wantsLayer = true
-        layer?.cornerRadius = 13
+        layer?.cornerRadius = 12
         layer?.masksToBounds = true
         layer?.borderWidth = 0.5
         layer?.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
 
-        titleLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        titleLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
         titleLabel.textColor = .labelColor
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.alignment = .center
@@ -2119,13 +2164,15 @@ private final class HoverTitlebarView: NSVisualEffectView {
         closeButton.action = #selector(handleClose)
         addSubview(closeButton)
 
+        for button in [closeRemoteButton, windowsKeysButton, displayButton, qualityButton, closeButton] {
+            button.imageHugsTitle = true
+        }
         refreshLocalizedStrings()
     }
 
     private var currentMuted = false
     private var currentQualityMode: StreamQualityMode = .auto
     private var currentMouseMode: SingleWindowMouseMode = .full
-    private var currentEnhanceLevel: VideoEnhanceLevel = .off
     private var currentIsDesktop = false
     private var currentRemoteHostOS = ""
     private var currentHostScreenPower = HostScreenPowerSnapshot()
@@ -2166,6 +2213,7 @@ private final class HoverTitlebarView: NSVisualEffectView {
 
     func setTitle(_ title: String) {
         titleLabel.stringValue = title
+        titleLabel.toolTip = title
     }
 
     func setDetached(_ detached: Bool) {
@@ -2189,10 +2237,6 @@ private final class HoverTitlebarView: NSVisualEffectView {
         muteButton.toolTip = muted ? L10n.t("proxy.audio_off_tip") : L10n.t("proxy.audio_on_tip")
     }
 
-    func setEnhanceLevel(_ level: VideoEnhanceLevel) {
-        currentEnhanceLevel = level
-    }
-
     func setMouseMode(_ mode: SingleWindowMouseMode) {
         currentMouseMode = mode
         let cfg = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
@@ -2200,7 +2244,7 @@ private final class HoverTitlebarView: NSVisualEffectView {
             let img = NSImage(systemSymbolName: "cursorarrow.motionlines", accessibilityDescription: L10n.t("proxy.mouse_mode_full_a11y"))
                 ?? NSImage(systemSymbolName: "cursorarrow", accessibilityDescription: L10n.t("proxy.mouse_mode_full_a11y"))
             mouseModeButton.image = img?.withSymbolConfiguration(cfg)
-            mouseModeButton.contentTintColor = .controlAccentColor
+            mouseModeButton.contentTintColor = .systemTeal
             mouseModeButton.toolTip = L10n.t("proxy.mouse_mode_full_tip")
         } else {
             let img = NSImage(systemSymbolName: "cursorarrow.click", accessibilityDescription: L10n.t("proxy.mouse_mode_silent_a11y"))
@@ -2322,52 +2366,36 @@ private final class HoverTitlebarView: NSVisualEffectView {
 
     override func layout() {
         super.layout()
-        let leftBtnW: CGFloat
-        if !closeRemoteButton.isHidden {
-            leftBtnW = max(74, ceil(closeRemoteButton.fittingSize.width) + 6)
-        } else if !windowsKeysButton.isHidden {
-            leftBtnW = max(62, ceil(windowsKeysButton.fittingSize.width) + 12)
-        } else {
-            leftBtnW = 0
+        let leading = [closeRemoteButton, windowsKeysButton].first { !$0.isHidden }
+        let trailing = [shortcutCaptureButton, mouseModeButton, dockToggleButton, displayButton,
+                        qualityButton, hostScreenButton, muteButton, closeButton].filter { !$0.isHidden }
+        let buttons = [leading].compactMap { $0 } + trailing.reversed()
+        let gap: CGFloat = 3
+        let available = max(0, bounds.width - 12 - gap * CGFloat(buttons.count - 1))
+        let side = min(28, floor(available / CGFloat(buttons.count)))
+        var remaining = available - side * CGFloat(buttons.count)
+        var left: CGFloat = 6
+        var right = bounds.width - 6
+        // Reserve a hit target for every action before allocating space for captions.
+        for button in buttons {
+            let caption = ceil(button.attributedTitle.size().width) + 6
+            let showCaption = !button.title.isEmpty && remaining >= caption
+            let width = side + (showCaption ? caption : 0)
+            remaining -= width - side
+            let position: NSControl.ImagePosition = showCaption ? .imageLeading : .imageOnly
+            if button.imagePosition != position { button.imagePosition = position }
+            if button === leading {
+                button.frame = NSRect(x: left, y: 4, width: width, height: 28)
+                left += width + gap
+            } else {
+                right -= width
+                button.frame = NSRect(x: right, y: 4, width: width, height: 28)
+                right -= gap
+            }
         }
-        let shortcutBtnW: CGFloat = shortcutCaptureButton.isHidden ? 0 : 24
-        let mouseModeBtnW: CGFloat = mouseModeButton.isHidden ? 0 : 24
-        let displayBtnW: CGFloat = displayButton.isHidden ? 0 : max(64, ceil(displayButton.fittingSize.width) + 12)
-        let dockBtnW: CGFloat = 24
-        let qualityBtnW: CGFloat = max(56, ceil(qualityButton.fittingSize.width) + 12)
-        let hostScreenBtnW: CGFloat = hostScreenButton.isHidden ? 0 : 24
-        let muteBtnW: CGFloat = 24
-        let rightBtnW: CGFloat = max(64, ceil(closeButton.fittingSize.width) + 6)
-        let btnH: CGFloat = 20
-        if !closeRemoteButton.isHidden {
-            closeRemoteButton.frame = NSRect(x: 8, y: (bounds.height - btnH) / 2, width: leftBtnW, height: btnH)
-        } else if !windowsKeysButton.isHidden {
-            windowsKeysButton.frame = NSRect(x: 8, y: (bounds.height - btnH) / 2, width: leftBtnW, height: btnH)
-        }
-        closeButton.frame = NSRect(x: bounds.width - rightBtnW - 8, y: (bounds.height - btnH) / 2, width: rightBtnW, height: btnH)
-        muteButton.frame = NSRect(x: closeButton.frame.minX - muteBtnW - 4, y: (bounds.height - btnH) / 2, width: muteBtnW, height: btnH)
-        var leftOfAudioX = muteButton.frame.minX
-        if !hostScreenButton.isHidden {
-            hostScreenButton.frame = NSRect(x: leftOfAudioX - hostScreenBtnW - 2, y: (bounds.height - btnH) / 2, width: hostScreenBtnW, height: btnH)
-            leftOfAudioX = hostScreenButton.frame.minX
-        }
-        qualityButton.frame = NSRect(x: leftOfAudioX - qualityBtnW - 4, y: (bounds.height - btnH) / 2, width: qualityBtnW, height: btnH)
-        var leftOfQualityX = qualityButton.frame.minX
-        if !displayButton.isHidden {
-            displayButton.frame = NSRect(x: leftOfQualityX - displayBtnW - 4, y: (bounds.height - btnH) / 2, width: displayBtnW, height: btnH)
-            leftOfQualityX = displayButton.frame.minX
-        }
-        dockToggleButton.frame = NSRect(x: leftOfQualityX - dockBtnW - 4, y: (bounds.height - btnH) / 2, width: dockBtnW, height: btnH)
-        var titleEndX = dockToggleButton.frame.minX - 6
-        if !shortcutCaptureButton.isHidden {
-            shortcutCaptureButton.frame = NSRect(x: dockToggleButton.frame.minX - shortcutBtnW - 2, y: (bounds.height - btnH) / 2, width: shortcutBtnW, height: btnH)
-            titleEndX = shortcutCaptureButton.frame.minX - 6
-        } else if !mouseModeButton.isHidden {
-            mouseModeButton.frame = NSRect(x: dockToggleButton.frame.minX - mouseModeBtnW - 2, y: (bounds.height - btnH) / 2, width: mouseModeBtnW, height: btnH)
-            titleEndX = mouseModeButton.frame.minX - 6
-        }
-        let titleStartX = leftBtnW > 0 ? (leftBtnW + 14) : 12
-        titleLabel.frame = NSRect(x: titleStartX, y: (bounds.height - 15) / 2, width: max(40, titleEndX - titleStartX), height: 15)
+        let titleWidth = max(0, right - left - 10)
+        titleLabel.isHidden = titleWidth < 42
+        titleLabel.frame = NSRect(x: left + 5, y: 10, width: titleWidth, height: 16)
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -2452,31 +2480,7 @@ private final class HoverTitlebarView: NSVisualEffectView {
             menu.addItem(item)
         }
         let anchor = NSPoint(x: 0, y: -4)
-        menu.addItem(.separator())
-        let sharpenHeader = NSMenuItem(title: L10n.t("proxy.enhance_title"), action: nil, keyEquivalent: "")
-        sharpenHeader.isEnabled = false
-        menu.addItem(sharpenHeader)
-        let levels: [(VideoEnhanceLevel, String)] = [
-            (.off, L10n.t("proxy.enhance_off")),
-            (.low, L10n.t("proxy.enhance_low")),
-            (.medium, L10n.t("proxy.enhance_medium")),
-            (.high, L10n.t("proxy.enhance_high")),
-        ]
-        for (idx, pair) in levels.enumerated() {
-            let item = NSMenuItem(title: pair.1, action: #selector(handleEnhanceMenuItem(_:)), keyEquivalent: "")
-            item.target = self
-            item.tag = idx
-            item.state = (pair.0 == currentEnhanceLevel) ? .on : .off
-            menu.addItem(item)
-        }
         menu.popUp(positioning: nil, at: anchor, in: qualityButton)
-    }
-
-    @objc private func handleEnhanceMenuItem(_ sender: NSMenuItem) {
-        let all = VideoEnhanceLevel.allCases
-        guard sender.tag >= 0, sender.tag < all.count else { return }
-        currentEnhanceLevel = all[sender.tag]
-        onSelectEnhanceLevel?(currentEnhanceLevel)
     }
 
     @objc private func handleQualityMenuItem(_ sender: NSMenuItem) {
@@ -2803,6 +2807,7 @@ private final class DesktopLockNotice: NSStackView {
         label.textColor = .white
         label.font = .systemFont(ofSize: 12)
         label.maximumNumberOfLines = 2
+        label.preferredMaxLayoutWidth = 590
         close.isBordered = false
         close.contentTintColor = .white
         close.refusesFirstResponder = true
@@ -2824,7 +2829,7 @@ private final class DesktopLockNotice: NSStackView {
         close.toolTip = L10n.t("btn.close")
         close.setAccessibilityLabel(close.toolTip)
         label.stringValue = dismissible
-            ? HostLockOverlayBannerView.hintMessage(phase: state.phase, hint: state.statusHint) + " · " + L10n.t("lock.manual_hint")
+            ? L10n.t(HostLockOverlayBannerView.hintKey(phase: state.phase, hint: state.statusHint)) + " · " + L10n.t("lock.manual_hint")
             : L10n.t("lock.overlay_unlocking")
     }
 
@@ -2841,7 +2846,8 @@ private final class HostLockOverlayBannerView: NSView {
     private let cardView = NSView()
     private let stack = NSStackView()
     private let spinner = NSProgressIndicator()
-    private let iconLabel = NSTextField(labelWithString: "🔒")
+    private let icon = NSImageView()
+    private let titleLabel = NSTextField(wrappingLabelWithString: "")
     private let textLabel = NSTextField(wrappingLabelWithString: "")
     private let retryButton = NSButton(title: "", target: nil, action: nil)
     private let manualButton = NSButton(title: "", target: nil, action: nil)
@@ -2854,7 +2860,7 @@ private final class HostLockOverlayBannerView: NSView {
 
         blurView.blendingMode = .behindWindow
         blurView.material = .hudWindow
-        blurView.appearance = NSAppearance(named: .darkAqua)
+        appearance = NSAppearance(named: .darkAqua)
         blurView.state = .active
         blurView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(blurView)
@@ -2865,7 +2871,7 @@ private final class HostLockOverlayBannerView: NSView {
         addSubview(tintView)
 
         cardView.wantsLayer = true
-        cardView.layer?.backgroundColor = NSColor(white: 0.09, alpha: 0.78).cgColor
+        cardView.layer?.backgroundColor = NSColor(white: 0.14, alpha: 0.96).cgColor
         cardView.layer?.cornerRadius = 14
         cardView.layer?.borderWidth = 1
         cardView.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
@@ -2875,40 +2881,62 @@ private final class HostLockOverlayBannerView: NSView {
         spinner.style = .spinning
         spinner.controlSize = .regular
         spinner.isDisplayedWhenStopped = false
-        spinner.appearance = NSAppearance(named: .darkAqua)
 
-        iconLabel.font = .systemFont(ofSize: 26)
-        iconLabel.alignment = .center
+        icon.symbolConfiguration = .init(pointSize: 21, weight: .medium)
+        icon.setAccessibilityElement(false)
 
-        textLabel.font = .systemFont(ofSize: 13.5, weight: .medium)
-        textLabel.textColor = .white
-        textLabel.alignment = .center
-        textLabel.maximumNumberOfLines = 4
+        titleLabel.font = .systemFont(ofSize: 17, weight: .semibold)
+        titleLabel.textColor = .white
+        textLabel.font = .systemFont(ofSize: 13)
+        textLabel.textColor = .white.withAlphaComponent(0.82)
+        for label in [titleLabel, textLabel] {
+            label.alignment = .center
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
 
-        retryButton.bezelStyle = .rounded
-        retryButton.controlSize = .regular
-        retryButton.refusesFirstResponder = true
+        for button in [manualButton, retryButton] {
+            button.bezelStyle = .rounded
+            button.controlSize = .large
+            button.refusesFirstResponder = true
+            button.lineBreakMode = .byTruncatingTail
+            button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
         retryButton.target = self
         retryButton.action = #selector(retryClicked)
-        manualButton.bezelStyle = .rounded
-        manualButton.font = .boldSystemFont(ofSize: 13)
-        manualButton.refusesFirstResponder = true
+        manualButton.isBordered = false
+        manualButton.wantsLayer = true
+        manualButton.layer?.backgroundColor = NSColor(srgbRed: 0.12, green: 0.38, blue: 0.86, alpha: 1).cgColor
+        manualButton.layer?.cornerRadius = 16
+        manualButton.contentTintColor = .white
+        manualButton.font = .systemFont(ofSize: 13, weight: .semibold)
         manualButton.target = self
         manualButton.action = #selector(manualClicked)
 
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = 10
-        stack.edgeInsets = NSEdgeInsets(top: 20, left: 26, bottom: 20, right: 26)
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.addArrangedSubview(spinner)
-        stack.addArrangedSubview(iconLabel)
+        stack.addArrangedSubview(icon)
+        stack.addArrangedSubview(titleLabel)
+        stack.setCustomSpacing(4, after: titleLabel)
         stack.addArrangedSubview(textLabel)
         stack.addArrangedSubview(manualButton)
         stack.addArrangedSubview(retryButton)
         cardView.addSubview(stack)
 
+        let preferredWidth = cardView.widthAnchor.constraint(equalToConstant: 324)
+        preferredWidth.priority = .init(499)
+        let availableWidth = cardView.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -24)
+        availableWidth.priority = .init(500)
         NSLayoutConstraint.activate([
+            preferredWidth,
+            manualButton.heightAnchor.constraint(equalToConstant: 32),
+            titleLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            textLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            manualButton.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            retryButton.widthAnchor.constraint(equalTo: stack.widthAnchor),
+
             blurView.leadingAnchor.constraint(equalTo: leadingAnchor),
             blurView.trailingAnchor.constraint(equalTo: trailingAnchor),
             blurView.topAnchor.constraint(equalTo: topAnchor),
@@ -2921,13 +2949,12 @@ private final class HostLockOverlayBannerView: NSView {
 
             cardView.centerXAnchor.constraint(equalTo: centerXAnchor),
             cardView.centerYAnchor.constraint(equalTo: centerYAnchor),
-            cardView.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -48),
-            cardView.widthAnchor.constraint(lessThanOrEqualToConstant: 380),
+            availableWidth,
 
-            stack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: cardView.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: cardView.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -20),
+            stack.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 20),
+            stack.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -20),
         ])
     }
 
@@ -2937,18 +2964,19 @@ private final class HostLockOverlayBannerView: NSView {
         manualButton.title = L10n.t("lock.btn_manual_unlock")
         retryButton.title = L10n.t("lock.btn_retry")
         retryButton.isHidden = !retry
-        if state.phase == 3 {
-            spinner.isHidden = false
-            spinner.startAnimation(nil)
-            iconLabel.isHidden = true
-            textLabel.stringValue = L10n.t("lock.overlay_unlocking")
-        } else {
-            spinner.stopAnimation(nil)
-            spinner.isHidden = true
-            iconLabel.isHidden = false
-            iconLabel.stringValue = state.phase == 4 ? "⚠️" : "🔒"
-            textLabel.stringValue = Self.hintMessage(phase: state.phase, hint: state.statusHint)
-        }
+        manualButton.toolTip = manualButton.title
+        let unlocking = state.phase == 3
+        spinner.isHidden = !unlocking
+        if unlocking { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+        icon.isHidden = unlocking
+        let failed = state.phase == 4
+        icon.image = NSImage(systemSymbolName: failed ? "exclamationmark.triangle.fill" : "lock.fill", accessibilityDescription: nil)
+        icon.contentTintColor = failed ? .systemOrange : .white
+
+        let key = unlocking ? "lock.overlay_unlocking" : Self.hintKey(phase: state.phase, hint: state.statusHint)
+        titleLabel.isHidden = key != "lock.hint_locked_generic"
+        titleLabel.stringValue = L10n.t("lock.hint_locked_generic")
+        textLabel.stringValue = L10n.t(titleLabel.isHidden ? key : "lock.overlay_detail")
     }
 
     @objc private func retryClicked() {
@@ -2957,20 +2985,20 @@ private final class HostLockOverlayBannerView: NSView {
 
     @objc private func manualClicked() { onManualUnlock?() }
 
-    static func hintMessage(phase: Int, hint: String) -> String {
+    static func hintKey(phase: Int, hint: String) -> String {
         switch hint {
-        case "disabled_on_host": return L10n.t("lock.hint_disabled")
-        case "no_secret": return L10n.t("lock.hint_no_secret")
-        case "needs_helper": return L10n.t("lock.hint_needs_helper")
-        case "needs_accessibility": return L10n.t("lock.hint_needs_accessibility")
-        case "peer_not_allowed": return L10n.t("lock.hint_peer_not_allowed")
-        case "untrusted_peer": return L10n.t("lock.hint_untrusted")
-        case "rate_limited": return L10n.t("lock.hint_rate_limited")
-        case "wrong_secret": return L10n.t("lock.hint_wrong_secret")
-        case "timeout": return L10n.t("lock.hint_timeout")
-        case "unsupported": return L10n.t("lock.hint_unsupported")
+        case "disabled_on_host": return "lock.hint_disabled"
+        case "no_secret": return "lock.hint_no_secret"
+        case "needs_helper": return "lock.hint_needs_helper"
+        case "needs_accessibility": return "lock.hint_needs_accessibility"
+        case "peer_not_allowed": return "lock.hint_peer_not_allowed"
+        case "untrusted_peer": return "lock.hint_untrusted"
+        case "rate_limited": return "lock.hint_rate_limited"
+        case "wrong_secret": return "lock.hint_wrong_secret"
+        case "timeout": return "lock.hint_timeout"
+        case "unsupported": return "lock.hint_unsupported"
         default:
-            return phase == 4 ? L10n.t("lock.hint_failed_generic") : L10n.t("lock.hint_locked_generic")
+            return phase == 4 ? "lock.hint_failed_generic" : "lock.hint_locked_generic"
         }
     }
 }

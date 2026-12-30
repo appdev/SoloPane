@@ -7,8 +7,8 @@ assignees: ''
 ---
 
 <!--
-💡 English: If you haven't generated a report yet, simply send https://github.com/onekb/OpenUU/blob/main/docs/ISSUE_ASSISTANT.md to any AI assistant (ChatGPT, Claude, WorkBuddy, Doubao, etc.), then paste its redacted Markdown output below and copy the suggested summary into the Title box above.
+💡 English: If you haven't generated a report yet, simply send https://github.com/appdev/SoloPane/blob/main/docs/ISSUE_ASSISTANT.md to any AI assistant (ChatGPT, Claude, WorkBuddy, Doubao, etc.), then paste its redacted Markdown output below and copy the suggested summary into the Title box above.
 
-💡 简体中文：如果你还没有生成报告，只需把 https://github.com/onekb/OpenUU/blob/main/docs/ISSUE_ASSISTANT.md 发给任意 AI 助手（豆包、WorkBuddy、ChatGPT、Claude 等），然后将它生成的脱敏 Markdown 全文替换到下方，并把 AI 给出的标题填到上方 Title 栏即可。
+💡 简体中文：如果你还没有生成报告，只需把 https://github.com/appdev/SoloPane/blob/main/docs/ISSUE_ASSISTANT.md 发给任意 AI 助手（豆包、WorkBuddy、ChatGPT、Claude 等），然后将它生成的脱敏 Markdown 全文替换到下方，并把 AI 给出的标题填到上方 Title 栏即可。
 -->
 

@@ -2,6 +2,45 @@ import XCTest
 @testable import OpenUUApp
 
 final class WindowActivityTests: XCTestCase {
+    func testFocusMovesBandwidthBeforeFPSGraceExpires() {
+        var policy = DesktopWindowActivity()
+        let engine = ScreenCaptureEngine()
+        engine.networkTier = .wanDirect
+        engine.relayBudget = RelayStreamBudget(maxLongEdge: 1920, maxFPS: 30, maxBitrateKbps: 2000,
+                                               totalBitrateKbps: 2600, cc: true)
+        func rates(_ time: Double, thirdWindow: Bool = false) -> [Int] {
+            _ = policy.evaluate(popovers: [1: false, 2: false, 3: !thirdWindow], mobile: false, now: time)
+            let ids: [UInt32] = thirdWindow ? [1, 2, 3] : [1, 2]
+            return ids.map { id in
+                engine.applyDesktopActivity(policy.states[id] ?? .active, share: policy.shares[id])
+                return engine.computeTargetBitrate(width: 1920, height: 1080, fps: 30)
+            }
+        }
+        policy.focused = 1
+        XCTAssertEqual(rates(0), [2_000_000, 600_000])
+        policy.focused = 2
+        XCTAssertEqual(rates(0.1), [600_000, 2_000_000])
+        XCTAssertEqual(policy.states[1], .active)
+        XCTAssertEqual(rates(1.7), [600_000, 2_000_000])
+        XCTAssertEqual(policy.states[1], .background)
+        policy.input(1, scroll: true, now: 2)
+        XCTAssertEqual(rates(2), [1_300_000, 1_300_000])
+        policy.occluded = [1]
+        _ = rates(3)
+        _ = rates(4)
+        XCTAssertNil(policy.shares[1])
+        XCTAssertEqual(policy.shares[2]?.totalWeight, 10)
+        policy.occluded = []
+        // The third window opens before the transport updates its two-window limit.
+        XCTAssertEqual(rates(4.4, thirdWindow: true), [487_500, 1_625_000, 487_500])
+        engine.networkTier = .wanRelay
+        engine.relayBudget = RelayStreamBudget(maxLongEdge: 1920, maxFPS: 30, maxBitrateKbps: 2000)
+        XCTAssertEqual(rates(4.5), [600_000, 2_000_000])
+        policy.focused = 0
+        _ = rates(5)
+        XCTAssertTrue(policy.shares.isEmpty)
+    }
+
     func testVisibleFocusSurvivesLocalBlurUntilHiddenClosedOrReplaced() {
         var state = RemoteWindowVisibility()
         state.update(id: 1, focused: true, hidden: false)

@@ -159,7 +159,7 @@ struct SessionLivePage: View {
 // MARK: - Remote displays
 
 /// Remote monitors drawn to scale. Clicking one opens its window or brings it to the front.
-private struct RemoteDesktopPicker: View {
+struct RemoteDesktopPicker: View {
     @ObservedObject var session: RemotePeerSession
     @Environment(\.colorScheme) private var colorScheme
 
@@ -224,6 +224,7 @@ private struct RemoteDesktopPicker: View {
 
     private func monitor(_ tile: Tile) -> some View {
         let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let preview = session.displayPreviews.images[tile.id]
         let badge = !tile.isOpen ? tile.role
             : L10n.f(tile.isThrottled ? "session.display_throttled" : "session.display_viewing", tile.role)
         return Button {
@@ -232,20 +233,34 @@ private struct RemoteDesktopPicker: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(badge)
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(tile.isOpen ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(preview != nil ? Color.white : (tile.isOpen ? Color.accentColor : Color.secondary))
                     .padding(.trailing, tile.isOpen ? 18 : 0)
                 Spacer(minLength: 0)
                 Text(tile.name.isEmpty ? L10n.t("session.full_desktop") : tile.name)
                     .font(.system(size: 13, weight: .semibold))
                 Text(tile.resolution)
                     .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(preview != nil ? Color.white.opacity(0.9) : Color.secondary)
             }
+            .foregroundStyle(preview != nil ? Color.white : Color.primary)
             .lineLimit(1)
             .truncationMode(.tail)
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
             .frame(width: tile.size.width, height: tile.size.height, alignment: .topLeading)
+            .background {
+                if let preview {
+                    Image(nsImage: preview)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(.black)
+                        .overlay(LinearGradient(colors: [.black.opacity(0.65), .clear, .black.opacity(0.85)],
+                                                startPoint: .top, endPoint: .bottom))
+                        .clipShape(shape)
+                        .accessibilityHidden(true)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(HoverFillStyle(cornerRadius: 8))

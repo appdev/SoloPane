@@ -514,6 +514,8 @@ fn recent_relay_peer(peer: &TrustedPeer, endpoint_id: &str, now_ms: u64) -> bool
 #[derive(Default)]
 struct SessionSlot {
     current: Mutex<Option<Arc<PeerSession>>>,
+    // Read and reset under the current-session lock, including during peer replacement.
+    preview_id: AtomicU64,
     // Always access while holding current, including during replacement.
     iroh: Mutex<Option<ActiveIroh>>,
     // For host-accepted sessions: Some(true) if peer was already trusted before this handshake,
@@ -1251,6 +1253,8 @@ enum ControlEventJson {
         status_hint: String,
     },
     HostUnlockReq {},
+    DisplayPreviewSubscription { preview_id: u64 },
+    DisplayPreview { preview_id: u64, window_id: u32, image_b64: String },
     MouseInteractionMode {
         mouse_mode: u32,
     },
@@ -1482,6 +1486,19 @@ fn envelope_to_json(env: &pb::ControlEnvelope) -> String {
         Some(pb::control_envelope::Payload::HostUnlockReq(_)) => {
             ControlEventJson::HostUnlockReq {}
         }
+        Some(pb::control_envelope::Payload::DisplayPreviewSubscription(req)) => {
+            ControlEventJson::DisplayPreviewSubscription { preview_id: req.preview_id }
+        }
+        Some(pb::control_envelope::Payload::DisplayPreview(frame)) => {
+            if frame.jpeg.is_empty() || frame.jpeg.len() > MAX_PREVIEW_BYTES {
+                return "{}".into();
+            }
+            ControlEventJson::DisplayPreview {
+                preview_id: frame.preview_id,
+                window_id: frame.window_id,
+                image_b64: BASE64_STD.encode(&frame.jpeg),
+            }
+        }
         Some(pb::control_envelope::Payload::MouseInteractionMode(mm)) => {
             ControlEventJson::MouseInteractionMode {
                 mouse_mode: mm.mode.max(0) as u32,
@@ -1581,6 +1598,7 @@ fn attach_session_callbacks_with_trust(
         })
         .map(Arc::new);
     if let Ok(mut guard) = active_session.current.lock() {
+        active_session.preview_id.store(0, Ordering::Relaxed);
         if let Some(prev) = guard.replace(Arc::clone(&session)) {
             prev.close();
         }
@@ -1642,6 +1660,14 @@ fn attach_session_callbacks_with_trust(
                 env = channels.control_rx.recv() => {
                     let Some(env) = env else { break };
                     if let Some(cb) = on_control {
+                        if let Some(pb::control_envelope::Payload::DisplayPreviewSubscription(req)) = &env.payload {
+                            let Ok(current) = active_for_ctrl.current.lock() else { break };
+                            if !current.as_ref().is_some_and(|s| Arc::ptr_eq(s, &session_for_ctrl)) { break; }
+                            if req.preview_id == 0 || active_for_ctrl.preview_id.load(Ordering::Relaxed) != 0 {
+                                continue;
+                            }
+                            active_for_ctrl.preview_id.store(req.preview_id, Ordering::Relaxed);
+                        }
                         let json = envelope_to_json(&env);
                         if let Ok(cstr) = CString::new(json) {
                             if !current_ctrl(&active_for_ctrl) { break; }
@@ -6321,6 +6347,37 @@ pub unsafe extern "C" fn openuu_send_host_lock_state(
     )
 }
 
+const MAX_PREVIEW_BYTES: usize = 32 * 1024;
+
+#[no_mangle]
+pub unsafe extern "C" fn openuu_subscribe_display_previews(rt: *mut OpenUURuntime, preview_id: u64) -> i32 {
+    if rt.is_null() || preview_id == 0 { return -1; }
+    send_control_async(&*rt, pb::control_envelope::Payload::DisplayPreviewSubscription(
+        pb::DisplayPreviewSubscription { preview_id },
+    ))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn openuu_send_display_preview(
+    rt: *mut OpenUURuntime, preview_id: u64, window_id: u32, jpeg: *const u8, len: usize,
+) -> i32 {
+    if rt.is_null() || preview_id == 0 || jpeg.is_null() || len == 0 || len > MAX_PREVIEW_BYTES {
+        return -1;
+    }
+    let rt = &*rt;
+    let Ok(current) = rt.active_session.current.lock() else { return -3 };
+    let Some(session) = current.as_ref() else { return -3 };
+    if rt.active_session.preview_id.load(Ordering::Relaxed) != preview_id { return -3; }
+    let env = pb::ControlEnvelope {
+        seq: rt.next_seq(),
+        client_sent_us: None,
+        payload: Some(pb::control_envelope::Payload::DisplayPreview(pb::DisplayPreview {
+            preview_id, window_id, jpeg: std::slice::from_raw_parts(jpeg, len).to_vec(),
+        })),
+    };
+    if session.try_send_control(&env).is_ok() { 0 } else { 1 }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn openuu_send_host_unlock_req(rt: *mut OpenUURuntime) -> i32 {
     if rt.is_null() {
@@ -9857,6 +9914,33 @@ mod tests {
             }
             assert_eq!(seen_mouse_mode, Some(1), "host must receive mouse_interaction_mode");
 
+            let preview_id = u64::MAX - 7;
+            let selector = 0x7fff_ff01;
+            let jpeg = [0xff, 0xd8, 0xff, 0xd9];
+            let send_preview = |id, len| {
+                openuu_send_display_preview(host_rt, id, selector, jpeg.as_ptr(), len)
+            };
+            assert_eq!(send_preview(preview_id, jpeg.len()), -3);
+            assert_eq!(openuu_subscribe_display_previews(client_rt, preview_id), 0);
+            let receive = |rx: &std::sync::mpsc::Receiver<String>, kind: &str| {
+                (0..15).find_map(|_| {
+                    let raw = rx.recv_timeout(Duration::from_millis(200)).ok()?;
+                    let event = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
+                    (event["type"] == kind).then_some(event)
+                }).expect("missing display preview event")
+            };
+            let subscription = receive(&h_ctrl_rx, "display_preview_subscription");
+            assert_eq!(subscription["preview_id"], preview_id);
+            assert_eq!(send_preview(preview_id, MAX_PREVIEW_BYTES + 1), -1);
+            assert_eq!(send_preview(42, jpeg.len()), -3);
+            for _ in 0..2 {
+                assert_eq!(send_preview(preview_id, jpeg.len()), 0);
+                let frame = receive(&c_ctrl_rx, "display_preview");
+                assert_eq!(frame["window_id"], selector);
+                assert_eq!(frame["preview_id"], preview_id);
+                assert_eq!(frame["image_b64"], BASE64_STD.encode(jpeg));
+            }
+
             openuu_disconnect(client_rt);
             // Wait briefly for host to observe disconnect, then confirm trusted query returns -1.
             std::thread::sleep(Duration::from_millis(120));
@@ -9897,6 +9981,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(50));
             }
             assert!(trusted_seen, "previously paired peer must report trusted == 1");
+            assert_eq!(send_preview(preview_id, jpeg.len()), -3);
 
             // Being trusted is not enough to auto-unlock: the host has to allow this device.
             assert_eq!(openuu_host_active_peer_auto_unlock_allowed(host_rt), 0);
@@ -10013,7 +10098,11 @@ mod tests {
             let _ = openuu_start_discovery(probe_rt);
 
             apply_background_idle_with_grace(&*probe_rt, true, Duration::from_millis(25));
-            std::thread::sleep(Duration::from_millis(90));
+            // 关闭在后台任务里完成，机器忙时会晚一些，所以限时轮询
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !ep.is_closed() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
             assert!(
                 ep.is_closed(),
                 "unused prewarmed iroh endpoint must close after background idle grace"

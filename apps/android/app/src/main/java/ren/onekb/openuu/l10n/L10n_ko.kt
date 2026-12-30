@@ -130,6 +130,7 @@ internal val l10nStrings_ko: Map<String, String> = buildMap(520) {
     put("upd.err.network", "네트워크 요청 오류")
     put("upd.err.dl_http", "다운로드 HTTP %d 오류")
     put("upd.err.sha", "APK SHA-256 체크섬이 일치하지 않습니다")
+    put("upd.err.sha_missing", "릴리스에 SHA-256 체크섬이 없어 설치를 중단했습니다")
     put("upd.err.dl_failed", "다운로드 실패")
     put("upd.err.dl_banner", "다운로드 실패: %s (\"브라우저 다운로드\"로 수동 설치 가능)")
     put("upd.err.installer", "설치 관리자 실행 실패: %s")

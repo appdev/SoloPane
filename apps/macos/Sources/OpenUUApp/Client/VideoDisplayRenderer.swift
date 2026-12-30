@@ -3,6 +3,18 @@ import AppKit
 import CoreMedia
 import Foundation
 
+/// Small deltas keep a direct stream alive even when the desktop is still.
+struct VideoStillness {
+    private(set) var size: CGSize = .zero
+    private(set) var quietAfter: TimeInterval = 0
+
+    mutating func noteFrame(size: CGSize, bytes: Int, busy: Bool, now: TimeInterval) {
+        guard busy || size != self.size || bytes >= 1024 else { return }
+        self.size = size
+        quietAfter = max(quietAfter, now + (busy ? 2 : 0.55))
+    }
+}
+
 /// Real-time video stream telemetry displayed in the bottom-left Debug HUD overlay.
 struct VideoStreamTelemetry: Codable, Equatable, Sendable {
     let codecName: String
@@ -356,11 +368,40 @@ final class VideoDisplayRenderer: @unchecked Sendable {
     private var lastSPS: Data?
     private var lastPPS: Data?
     private var lastCodec: UInt8 = 0
-    private(set) var enhanceLevel: VideoEnhanceLevel = .off
+    @MainActor private(set) var enhanceLevel: VideoEnhanceLevel = .off
+    @MainActor var onStillImageChanged: (@MainActor @Sendable (CGSize?) -> Void)?
+    private var stillness = VideoStillness()
+    private var reportedStill = false
+    private var checkingStillness = false
+
+    // Keep one delayed check per active stream, including when capture stops completely.
+    private func trackStillness(size: CGSize, bytes: Int, busy: Bool) {
+        let now = CACurrentMediaTime()
+        stillness.noteFrame(size: size, bytes: bytes, busy: busy, now: now)
+        if reportedStill {
+            guard stillness.quietAfter > now else { return }
+            reportedStill = false
+            DispatchQueue.main.async { [weak self] in self?.onStillImageChanged?(nil) }
+        }
+        if !checkingStillness { checkStillness() }
+    }
+
+    private func checkStillness() {
+        let delay = stillness.quietAfter - CACurrentMediaTime()
+        checkingStillness = delay > 0
+        if checkingStillness {
+            renderQueue.asyncAfter(deadline: .now() + delay) { [weak self] in self?.checkStillness() }
+        } else if let renderer = sbRenderer, renderer.isReadyForMoreMediaData, renderer.status == .rendering {
+            let size = stillness.size
+            reportedStill = true
+            DispatchQueue.main.async { [weak self] in self?.onStillImageChanged?(size) }
+        }
+    }
 
     /// Enables or disables GPU luminance sharpening on `displayLayer` without interrupting hardware decode.
     @MainActor
     func setEnhanceLevel(_ level: VideoEnhanceLevel) {
+        guard level != enhanceLevel else { return }
         enhanceLevel = level
         if let filter = MetalVideoEnhancer.makeLayerSharpenFilter(level: level) {
             displayLayer.filters = [filter]
@@ -369,6 +410,10 @@ final class VideoDisplayRenderer: @unchecked Sendable {
         }
     }
     private let renderQueue = DispatchQueue(label: "ren.onekb.openuu.render", qos: .userInteractive)
+
+    func setDisplayRefreshRate(hz: Int) {
+        renderQueue.async { [weak self] in self?.framePacer.setDisplayRefreshRate(hz: hz) }
+    }
 
     var onTelemetryUpdated: ((VideoStreamTelemetry) -> Void)?
     var onRequestKeyframe: (@Sendable () -> Void)?
@@ -711,6 +756,10 @@ final class VideoDisplayRenderer: @unchecked Sendable {
         let endTime = CFAbsoluteTimeGetCurrent()
         let recvQueueWaitMs = max(0, (startTime - receivedAt) * 1000.0)
         let decodeMs = max(0, (endTime - startTime) * 1000.0)
+        let size = CMVideoFormatDescriptionGetDimensions(formatDesc)
+        let busy = recvQueueWaitMs + decodeMs > 8 || sbRenderer?.isReadyForMoreMediaData == false
+        trackStillness(size: CGSize(width: Int(size.width), height: Int(size.height)),
+                       bytes: data.count, busy: busy)
         recordFrameTelemetry(
             packet: packet,
             formatDesc: formatDesc,
@@ -863,9 +912,11 @@ final class VideoDisplayRenderer: @unchecked Sendable {
             let sSorted = scheduleLeadSamplesMs.sorted()
             let tSorted = clientTotalSamplesMs.sorted()
             let modeLabel = framePacer.isWanJitterMode ? "relay" : "direct"
+            let encoded = CMVideoFormatDescriptionGetDimensions(formatDesc)
             OpenUULogger.shared.info(
                 "LATENCY",
                 "client_render win=\(packet.windowID) mode=\(modeLabel) frames=\(dSorted.count) " +
+                    "encoded=\(encoded.width)x\(encoded.height) logical=\(packet.width / 2)x\(packet.height / 2) " +
                     "q_p50_ms=\(String(format: "%.2f", Self.percentileMs(qSorted, pct: 50))) " +
                     "q_p95_ms=\(String(format: "%.2f", Self.percentileMs(qSorted, pct: 95))) " +
                     "dec_p50_ms=\(String(format: "%.2f", Self.percentileMs(dSorted, pct: 50))) " +

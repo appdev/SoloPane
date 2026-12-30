@@ -130,6 +130,7 @@ internal val l10nStrings_es: Map<String, String> = buildMap(520) {
     put("upd.err.network", "Error de solicitud de red")
     put("upd.err.dl_http", "La descarga devolvió HTTP %d")
     put("upd.err.sha", "La suma SHA-256 del APK no coincide")
+    put("upd.err.sha_missing", "La versión no incluye una suma SHA-256; instalación cancelada")
     put("upd.err.dl_failed", "Error al descargar")
     put("upd.err.dl_banner", "Error de descarga: %s (usa \"Descargar en navegador\" para instalar manualmente)")
     put("upd.err.installer", "Error al abrir el instalador: %s")

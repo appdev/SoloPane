@@ -298,6 +298,7 @@ struct ControlEventMessage: Codable, Sendable {
     let clip_kind: Int32?
     let mime_type: String?
     let image_b64: String?
+    let preview_id: UInt64?
     let blob_id: String?
     let local_path: String?
     let filename: String?
@@ -821,6 +822,16 @@ final class OpenUUBridge: @unchecked Sendable {
     /// Asks for the running apps and keeps the list coming whenever something opens or closes.
     func watchAppList() {
         _ = openuu_watch_app_list(runtime)
+    }
+
+    func subscribeDisplayPreviews(_ id: UInt64) {
+        _ = openuu_subscribe_display_previews(runtime, id)
+    }
+
+    func sendDisplayPreview(_ jpeg: Data, selector: UInt32, id: UInt64) {
+        jpeg.withUnsafeBytes { bytes in
+            _ = openuu_send_display_preview(runtime, id, selector, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
+        }
     }
 
     func sendAppList(_ apps: [RemoteAppSummary]) {

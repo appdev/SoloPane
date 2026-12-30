@@ -130,6 +130,7 @@ internal val l10nStrings_ru: Map<String, String> = buildMap(520) {
     put("upd.err.network", "Ошибка сетевого запроса")
     put("upd.err.dl_http", "Ошибка загрузки: HTTP %d")
     put("upd.err.sha", "Несовпадение контрольной суммы SHA-256 APK")
+    put("upd.err.sha_missing", "В релизе нет контрольной суммы SHA-256; установка отменена")
     put("upd.err.dl_failed", "Ошибка загрузки")
     put("upd.err.dl_banner", "Сбой загрузки: %s (нажмите «В браузере» для ручной установки)")
     put("upd.err.installer", "Не удалось запустить установщик: %s")

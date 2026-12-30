@@ -57,12 +57,30 @@ private let displayReconfigCallback: CGDisplayReconfigurationCallBack = { _, fla
     }
 }
 
+/// 控制端在锁屏或显示器列表变化时会清空预览，这里判断被控端何时该补发。
+struct DisplayPreviewRefresh {
+    private var locked = false
+    private var displays: [RemoteAppWindowBrief]?
+
+    mutating func didSendLockState(unlocked: Bool) -> Bool {
+        defer { locked = !unlocked }
+        return locked && unlocked
+    }
+
+    mutating func didSendAppList(_ apps: [RemoteAppSummary]) -> Bool {
+        let current = apps.first { $0.bundle_id == MultiWindowCaptureManager.fullDesktopBundleID }?.windows ?? []
+        defer { displays = current }
+        return displays != nil && displays != current
+    }
+}
+
 struct DesktopWindowActivity {
     var focused: UInt32?
     var occluded = Set<UInt32>()
     private var boosts = [UInt32: TimeInterval]()
     private var pending = [UInt32: (state: WindowStreamActivityState, deadline: TimeInterval)]()
     private(set) var states = [UInt32: WindowStreamActivityState]()
+    private(set) var shares = [UInt32: WindowBitrateShare]()
 
     mutating func input(_ id: UInt32, scroll: Bool, now: TimeInterval) {
         guard focused != nil else { return }
@@ -76,6 +94,7 @@ struct DesktopWindowActivity {
 
     mutating func evaluate(popovers: [UInt32: Bool], mobile: Bool, now: TimeInterval) -> TimeInterval? {
         let normal = Set(popovers.compactMap { $0.value ? nil : $0.key })
+        shares.removeAll(keepingCapacity: true)
         guard !mobile, normal.count >= 2, let focused else {
             pending.removeAll()
             states.removeAll()
@@ -99,6 +118,15 @@ struct DesktopWindowActivity {
                 states[id] = .active
             } else if let due = pending[id]?.deadline, due <= now {
                 states[id] = target
+            }
+        }
+        // Keep the FPS grace period, but move the bandwidth priority immediately.
+        if normal.contains(focused) {
+            let sending = normal.filter { states[$0] != .paused }
+            let priority = sending.filter { $0 == focused || boosts[$0] != nil }
+            let total = priority.count * 10 + (sending.count - priority.count) * 3
+            for id in sending {
+                shares[id] = WindowBitrateShare(priority: priority.contains(id), totalWeight: total)
             }
         }
         return (pending.values.map(\.deadline) + boosts.values).filter { $0 > now }.min()
@@ -299,7 +327,7 @@ final class MultiWindowCaptureManager {
             var state = desktop.states[id] ?? .active
             // Side by side displays stay smooth on LAN. Only slow links need to favour the focused one.
             if state == .background, networkTier == .lan, Self.isDesktopWindow(id) { state = .active }
-            engine.setDesktopActivity(state)
+            engine.setDesktopActivity(state, share: desktop.shares[id])
         }
         if let next {
             activityTask = Task { [weak self] in
@@ -1056,6 +1084,11 @@ final class MultiWindowCaptureManager {
             let bArea = b.frame.width * b.frame.height
             return aArea < bArea
         }
+    }
+
+    func streamingDisplayID(for windowID: UInt32) -> CGDirectDisplayID? {
+        guard engines[windowID] != nil else { return nil }
+        return windowID == Self.fullDesktopWindowID ? selectedFullDesktopDisplayID : extraDesktops[windowID]?.displayID
     }
 
     func stopWindow(windowID: UInt32) async {

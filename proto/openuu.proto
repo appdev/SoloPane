@@ -69,7 +69,17 @@ message ControlEnvelope {
 
     // 12. Single-window mouse interaction mode (Full live hover/drag vs. Silent click-only)
     MouseInteractionModeRequest mouse_interaction_mode = 72;
+    DisplayPreviewSubscription display_preview_subscription = 73;
+    DisplayPreview display_preview = 74;
   }
+}
+
+// One initial snapshot per display, then only when its desktop viewer closes.
+message DisplayPreviewSubscription { uint64 preview_id = 1; }
+message DisplayPreview {
+  uint64 preview_id = 1;
+  uint32 window_id = 2; // Physical display selector, not the viewer window.
+  bytes jpeg = 3;
 }
 
 message RelayDelivery {

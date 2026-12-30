@@ -6,9 +6,9 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 
 All maintainers enforce multi-factor authentication (2FA) on both GitHub and SignPath.io.
 
-- **Authors / Committers**: [@onekb](https://github.com/onekb)
-- **Reviewers**: [@onekb](https://github.com/onekb) (For security and supply-chain audit reasons, SoloPane does not accept external pull requests — see [Issue #5](https://github.com/onekb/OpenUU/issues/5). Every change is authored and audited directly by the maintainer.)
-- **Approvers**: [@onekb](https://github.com/onekb)
+- **Authors / Committers**: [@appdev](https://github.com/appdev)
+- **Reviewers**: [@appdev](https://github.com/appdev) (For security and supply-chain audit reasons, SoloPane does not accept external pull requests. Every change is authored and audited directly by the maintainer.)
+- **Approvers**: [@appdev](https://github.com/appdev)
 
 ## Build and Signing Scope
 

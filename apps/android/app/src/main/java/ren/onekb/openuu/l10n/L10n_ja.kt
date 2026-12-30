@@ -130,6 +130,7 @@ internal val l10nStrings_ja: Map<String, String> = buildMap(520) {
     put("upd.err.network", "ネットワークリクエストエラー")
     put("upd.err.dl_http", "ダウンロードで HTTP %d が返されました")
     put("upd.err.sha", "APK の SHA-256 チェックサムが一致しません")
+    put("upd.err.sha_missing", "リリースに SHA-256 チェックサムがないため、インストールを中止しました")
     put("upd.err.dl_failed", "ダウンロードに失敗しました")
     put("upd.err.dl_banner", "ダウンロード失敗：%s（「ブラウザでダウンロード」から手動インストールできます）")
     put("upd.err.installer", "インストーラーの起動に失敗しました：%s")

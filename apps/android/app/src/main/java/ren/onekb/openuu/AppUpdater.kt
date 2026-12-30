@@ -491,6 +491,10 @@ class AppUpdater(
         _installState.value = ApkInstallState.Downloading(0L, info.assetSizeBytes)
         downloadJob = scope.launch {
             try {
+                // 没有摘要就没法确认安装包完整，直接中止，不必先下载
+                if (info.assetSha256.isBlank()) {
+                    throw IllegalStateException(L10n.t("upd.err.sha_missing"))
+                }
                 val apkFile = withContext(Dispatchers.IO) {
                     val dir = File(appContext.cacheDir, "updates").apply { mkdirs() }
                     val target = File(dir, "SoloPane-${info.latestVersion}.apk")
@@ -528,11 +532,9 @@ class AppUpdater(
                             }
                         }
 
-                        if (info.assetSha256.isNotBlank()) {
-                            val actualHex = digest.digest().joinToString("") { "%02x".format(it) }
-                            if (!actualHex.equals(info.assetSha256, ignoreCase = true)) {
-                                throw IllegalStateException(L10n.t("upd.err.sha"))
-                            }
+                        val actualHex = digest.digest().joinToString("") { "%02x".format(it) }
+                        if (!actualHex.equals(info.assetSha256, ignoreCase = true)) {
+                            throw IllegalStateException(L10n.t("upd.err.sha"))
                         }
                     } catch (e: Throwable) {
                         target.delete()

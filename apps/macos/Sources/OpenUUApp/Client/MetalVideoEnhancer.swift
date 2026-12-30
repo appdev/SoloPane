@@ -2,29 +2,15 @@ import CoreImage
 import Foundation
 
 /// Client-side GPU sharpness enhancement level.
-enum VideoEnhanceLevel: String, CaseIterable, Sendable {
+enum VideoEnhanceLevel: Sendable {
     case off
     case low
-    case medium
-    case high
 
-    /// `CISharpenLuminance` sharpness for the `AVSampleBufferDisplayLayer` compositor path.
-    var ciSharpness: Double {
-        switch self {
-        case .off: return 0.0
-        case .low: return 0.25
-        case .medium: return 0.50
-        case .high: return 0.80
-        }
-    }
-
-    var next: VideoEnhanceLevel {
-        switch self {
-        case .off: return .low
-        case .low: return .medium
-        case .medium: return .high
-        case .high: return .off
-        }
+    static func resolved(stillSize: CGSize?, displaySize: CGSize, interacting: Bool) -> VideoEnhanceLevel {
+        guard !interacting, let stillSize, stillSize.width > 0, stillSize.height > 0,
+              displaySize.width > stillSize.width * 1.01,
+              displaySize.height > stillSize.height * 1.01 else { return .off }
+        return .low
     }
 }
 
@@ -32,10 +18,10 @@ enum VideoEnhanceLevel: String, CaseIterable, Sendable {
 final class MetalVideoEnhancer {
     /// Creates a GPU-accelerated luminance-only `CIFilter` suitable for attaching to `AVSampleBufferDisplayLayer`.
     static func makeLayerSharpenFilter(level: VideoEnhanceLevel) -> CIFilter? {
-        guard level != .off, let filter = CIFilter(name: "CISharpenLuminance") else {
+        guard level == .low, let filter = CIFilter(name: "CISharpenLuminance") else {
             return nil
         }
-        filter.setValue(level.ciSharpness, forKey: kCIInputSharpnessKey)
+        filter.setValue(0.25, forKey: kCIInputSharpnessKey)
         filter.setValue(1.2, forKey: kCIInputRadiusKey)
         return filter
     }

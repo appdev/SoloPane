@@ -54,6 +54,9 @@ final class AppState: ObservableObject {
     private var requestedRunningAppsSession: UInt64?
     private var appIconPolicy = HostAppIconPolicy()
     private var lastSentAppList: (session: UInt64, apps: [RemoteAppSummary])?
+    private var previewSubscription: UInt64?
+    private var previewRefresh = DisplayPreviewRefresh()
+    private var previewTasks: [CGDirectDisplayID: Task<Void, Never>] = [:]
     let clipboardSync = ClipboardSyncManager()
     let notificationMonitor = NotificationBadgeMonitor()
     let clientNotificationManager = ClientNotificationManager.shared
@@ -568,16 +571,10 @@ final class AppState: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
+                self.prepareForImmediateExit()
                 self.tailscale.shutdown()
-                self.sleepPreventer.releaseAll()
-                self.hostBridge.stopHost()
-                self.captureManager.audioStreamer.stopSynchronously()
-                for s in self.sessions.values {
-                    s.disconnect()
-                }
                 await self.mobileViewportCoordinator.restoreAll(destroyMobileVirtualDisplay: true)
                 self.virtualDisplayManager.destroyVirtualDisplay()
-                self.dockProxyManager.terminateAll()
             }
         }
 
@@ -720,6 +717,10 @@ final class AppState: ObservableObject {
         let phase: UInt32 = locked ? (phaseOverride ?? lockedPhase) : 1
         let effectiveHint = phase == 1 || phase == 3 ? "ok" : (hintOverride ?? autoUnlockFailureHint ?? hint)
         hostBridge.sendHostLockState(phase: phase, autoUnlockAvailable: avail, statusHint: effectiveHint)
+        if previewRefresh.didSendLockState(unlocked: phase == 1) {
+            // 等锁屏淡出动画结束再截，免得把锁屏画面留在预览里
+            captureDisplayPreviews(session: hostCaptureGeneration.current, after: .seconds(1))
+        }
     }
 
     private func executeStartSessionNow(
@@ -900,6 +901,28 @@ final class AppState: ObservableObject {
         }
     }
 
+    nonisolated static func shouldRelockOnHostEnd(
+        active: Bool, lockOnDisconnect: Bool, unlockedByOpenUU: Bool, relockAfterAutoUnlock: Bool
+    ) -> Bool {
+        active && (lockOnDisconnect || (unlockedByOpenUU && relockAfterAutoUnlock))
+    }
+
+    private func endHostSession(reason: String) {
+        let relock = Self.shouldRelockOnHostEnd(
+            active: hasActiveHostClient, lockOnDisconnect: lockScreenOnDisconnect,
+            unlockedByOpenUU: unlockedByOpenUU, relockAfterAutoUnlock: relockAfterAutoUnlock
+        )
+        OpenUULogger.shared.info("POWER", "host_session_end reason=\(reason) active=\(hasActiveHostClient) relock=\(relock)")
+        hasActiveHostClient = false
+        unlockedByOpenUU = false
+        autoUnlockFailureHint = nil
+        pendingStartSessions.removeAll()
+        if relock {
+            SleepPreventer.lockScreen()
+        }
+        PrivacyScreenManager.shared.disable(reason: reason)
+    }
+
     private func setupHostCallbacks() {
         configurePrivacyScreenCallbacks()
         let generation = hostCaptureGeneration
@@ -913,6 +936,11 @@ final class AppState: ObservableObject {
                 MainActor.assumeIsolated {
                     guard let self, generation.current == session else { return }
                     self.statusLog = L10n.f("log.host_prefix", L10n.translateCoreMessage(msg))
+                    if connected || disconnected {
+                        self.previewSubscription = nil
+                        self.previewRefresh = DisplayPreviewRefresh()
+                        self.cancelDisplayPreviews()
+                    }
                     if connected {
                         // A killed client may reconnect before the old QUIC connection times out.
                         // Keep the user's apps and viewport grace, but wait for fresh stream requests.
@@ -943,6 +971,7 @@ final class AppState: ObservableObject {
                         self.screenLockMonitor.onLockStateChanged = { [weak self] isLocked in
                             guard let self else { return }
                             if isLocked {
+                                self.cancelDisplayPreviews()
                                 self.unlockedByOpenUU = false
                             } else {
                                 self.autoUnlockFailureHint = nil
@@ -979,18 +1008,9 @@ final class AppState: ObservableObject {
                             await self.pushHostAppListToClient(session: session, unsolicited: true)
                         }
                     } else if disconnected {
-                        let wasConnected = self.hasActiveHostClient
-                        let shouldRelock = wasConnected && (
-                            self.lockScreenOnDisconnect
-                            || (self.unlockedByOpenUU && self.relockAfterAutoUnlock)
-                        )
-                        self.hasActiveHostClient = false
-                        self.unlockedByOpenUU = false
-                        self.autoUnlockFailureHint = nil
-                        self.pendingStartSessions.removeAll()
+                        self.endHostSession(reason: "client_disconnected")
                         self.isHostSessionPhysicalLan = false
                         self.isVirtualDisplayFallbackForWan = false
-                        PrivacyScreenManager.shared.disable(reason: "client_disconnected")
                         self.updateHostPowerAssertions()
                         self.reconcileEffectiveCaptureScheme(reason: "disconnected")
                         self.clientRequestedAudioEnabled = true
@@ -1002,9 +1022,6 @@ final class AppState: ObservableObject {
                         self.notifyClipboardPeerDisconnected(bridge: self.hostBridge)
                         self.reconcileClipboardSyncState()
                         self.stopAllHostStreams()
-                        if shouldRelock {
-                            SleepPreventer.lockScreen()
-                        }
                     }
                 }
             }
@@ -1077,6 +1094,13 @@ final class AppState: ObservableObject {
                         guard generation.current == session else { return }
                         self.captureManager.handleCongestion(windowID: winID)
                     }
+                }
+            case "display_preview_subscription":
+                DispatchQueue.main.async {
+                    guard generation.current == session, self.hasActiveHostClient,
+                          self.previewSubscription == nil, let id = evt.preview_id, id != 0 else { return }
+                    self.previewSubscription = id
+                    self.captureDisplayPreviews(session: session)
                 }
             case "list_apps_req":
                 let includeInstalled = evt.include_installed ?? false
@@ -1196,7 +1220,11 @@ final class AppState: ObservableObject {
                                 $0.bundleID == MultiWindowCaptureManager.fullDesktopBundleID &&
                                 MultiWindowCaptureManager.extraDesktopIndex(of: $0.windowID) == nil)
                         }
+                        let display = self.captureManager.streamingDisplayID(for: winID)
                         await self.captureManager.stopWindow(windowID: winID)
+                        if let display, generation.current == session {
+                            self.captureDisplayPreviews(session: session, only: display)
+                        }
                     }
                 }
             case "request_keyframe":
@@ -2237,8 +2265,8 @@ final class AppState: ObservableObject {
                 sheet.orderOut(nil)
             }
         }
+        stopHostAndEndSession(reason: "app_exit")
         sleepPreventer.releaseAll()
-        hostBridge.stopHost()
         captureManager.audioStreamer.stopSynchronously()
         for s in sessions.values {
             s.disconnect()
@@ -2319,11 +2347,17 @@ final class AppState: ObservableObject {
         reconcileEffectiveCaptureScheme(reason: "host_started")
     }
 
-    func stopHostService() async {
+    private func stopHostAndEndSession(reason: String) {
+        // Stopping the bridge clears the peer without a client-disconnected callback.
+        hostBridge.stopHost()
         hostCaptureGeneration.advance()
-        hasActiveHostClient = false
-        autoUnlockFailureHint = nil
-        pendingStartSessions.removeAll()
+        endHostSession(reason: reason)
+    }
+
+    func stopHostService() async {
+        stopHostAndEndSession(reason: "host_stopped")
+        previewSubscription = nil
+        cancelDisplayPreviews()
         isHostSessionPhysicalLan = false
         isVirtualDisplayFallbackForWan = false
         await mobileViewportCoordinator.restoreAll(destroyMobileVirtualDisplay: true)
@@ -2332,7 +2366,6 @@ final class AppState: ObservableObject {
         hostLink = nil
         captureManager.setLink(.lan, rttMs: 0)
         sleepPreventer.releaseAll()
-        hostBridge.stopHost()
         inputInjector.setRemoteMouseModeOverride(nil)
         inputInjector.setMobileViewportTarget(onlyMobileWindow: false, targetWindowID: 0)
         inputInjector.setVirtualDisplayID(0)
@@ -3063,6 +3096,43 @@ final class AppState: ObservableObject {
         }
     }
 
+    private func cancelDisplayPreviews() {
+        for task in previewTasks.values { task.cancel() }
+        previewTasks.removeAll()
+    }
+
+    /// 控制端收到新的显示器列表会清空预览，所以要先发列表再补截图。
+    private func sendAppListAndRefreshPreviews(_ apps: [RemoteAppSummary], session: UInt64) {
+        hostBridge.sendAppList(apps)
+        if previewRefresh.didSendAppList(apps) {
+            captureDisplayPreviews(session: session)
+        }
+    }
+
+    private func captureDisplayPreviews(session: UInt64, only displayID: CGDirectDisplayID? = nil,
+                                        after delay: Duration = .zero) {
+        guard let id = previewSubscription, hasActiveHostClient, hasEffectiveScreenRecordingPermission,
+              !screenLockMonitor.isScreenLocked else { return }
+        let displays = MultiWindowCaptureManager.enumeratePhysicalDisplays(excluding: virtualDisplayManager.displayID)
+        for display in displays where displayID == nil || displayID == display.displayID {
+            let key = display.displayID
+            previewTasks[key]?.cancel()
+            previewTasks[key] = Task(priority: .utility) { [weak self] in
+                guard let self else { return }
+                defer { if !Task.isCancelled { self.previewTasks[key] = nil } }
+                if delay > .zero { try? await Task.sleep(for: delay) }
+                guard let jpeg = await ScreenCaptureEngine.displayPreview(key), !Task.isCancelled,
+                      self.hostCaptureGeneration.current == session, self.hasActiveHostClient,
+                      !self.screenLockMonitor.isScreenLocked, self.previewSubscription == id,
+                      MultiWindowCaptureManager.enumeratePhysicalDisplays(excluding: self.virtualDisplayManager.displayID)
+                        .contains(display) else { return }
+                self.hostCaptureGeneration.sendIfCurrent(session) {
+                    self.hostBridge.sendDisplayPreview(jpeg, selector: display.selectorWindowID, id: id)
+                }
+            }
+        }
+    }
+
     private func upgradeCompactAppIconsIfNeeded(session: UInt64) {
         guard !appIconPolicy.useCompactIcons(on: hostLink?.tier) else { return }
         Task { @MainActor in
@@ -3104,7 +3174,7 @@ final class AppState: ObservableObject {
             let jsonBytes = (try? JSONEncoder().encode(apps).count) ?? 0
             OpenUULogger.shared.info("HOST", "app_list compact=true count=\(apps.count) icon_b64_bytes=\(iconBytes) json_bytes=\(jsonBytes)")
         }
-        hostBridge.sendAppList(apps)
+        sendAppListAndRefreshPreviews(apps, session: session)
         if !includeInstalled { lastSentAppList = (session, apps) }
         appIconPolicy.sent(session: session, compact: compact)
         // The first link report can also arrive while buildAppList awaits window enumeration.
@@ -3138,7 +3208,7 @@ final class AppState: ObservableObject {
             apps.filter { $0.bundle_id != MultiWindowCaptureManager.fullDesktopBundleID }.map { ($0.bundle_id, $0.name) }
         )
         lastSentAppList = (session, apps)
-        hostBridge.sendAppList(apps)
+        sendAppListAndRefreshPreviews(apps, session: session)
         return true
     }
 

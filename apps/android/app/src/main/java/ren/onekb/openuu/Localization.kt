@@ -820,6 +820,7 @@ object L10n {
         "upd.err.network" to Entry("网络请求异常", "網路請求異常", "Network request error"),
         "upd.err.dl_http" to Entry("下载返回 HTTP %d", "下載回傳 HTTP %d", "Download returned HTTP %d"),
         "upd.err.sha" to Entry("安装包 SHA-256 校验不一致", "安裝套件 SHA-256 驗證不一致", "APK SHA-256 checksum mismatch"),
+        "upd.err.sha_missing" to Entry("发布信息缺少 SHA-256 校验值，已中止安装", "發佈資訊缺少 SHA-256 驗證值，已中止安裝", "Release has no SHA-256 checksum; installation stopped"),
         "upd.err.dl_failed" to Entry("下载失败", "下載失敗", "Download failed"),
         "upd.err.dl_banner" to Entry("下载异常：%s（可点击「浏览器下载」手动安装）", "下載異常：%s（可點擊「瀏覽器下載」手動安裝）", "Download failed: %s (use \"Browser Download\" to install manually)"),
         "upd.err.installer" to Entry("调起安装器失败：%s", "啟動安裝程式失敗：%s", "Failed to launch installer: %s"),

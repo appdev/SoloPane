@@ -3,6 +3,25 @@ import XCTest
 @testable import OpenUUApp
 
 final class HostLockTests: XCTestCase {
+    func testHostSessionEndPolicy() {
+        let cases: [(active: Bool, alwaysLock: Bool, autoUnlocked: Bool, relock: Bool, expected: Bool)] = [
+            (false, true, true, true, false),   // Idle exit or duplicate cleanup.
+            (false, false, true, true, false),
+            (true, true, false, false, true),
+            (true, true, true, true, true),
+            (true, false, true, true, true),
+            (true, false, false, true, false),
+            (true, false, true, false, false),
+            (true, false, false, false, false),
+        ]
+        for c in cases {
+            XCTAssertEqual(AppState.shouldRelockOnHostEnd(
+                active: c.active, lockOnDisconnect: c.alwaysLock,
+                unlockedByOpenUU: c.autoUnlocked, relockAfterAutoUnlock: c.relock
+            ), c.expected, "\(c)")
+        }
+    }
+
     func testPresentationMatrix() {
         for available in [false, true] {
             for phase in 0...4 {

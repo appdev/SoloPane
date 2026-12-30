@@ -1,5 +1,35 @@
 import AppKit
 import Foundation
+import ImageIO
+
+/// Session-only thumbnails. Never put desktop images in the persistent app icon cache.
+struct DisplayPreviews {
+    private(set) var id: UInt64?
+    private(set) var images: [UInt32: NSImage] = [:]
+
+    mutating func subscribe() -> UInt64? {
+        guard id == nil else { return nil }
+        let token = UInt64.random(in: 1 ... UInt64.max)
+        id = token
+        return token
+    }
+
+    mutating func clearImages() { images.removeAll() }
+
+    mutating func receive(_ event: ControlEventMessage, displays: [HostDisplayOptionSnapshot]) {
+        guard let id, event.preview_id == id, let selector = event.window_id,
+              displays.contains(where: { $0.windowID == selector }),
+              let encoded = event.image_b64, encoded.utf8.count <= 43_692,
+              let data = Data(base64Encoded: encoded), data.count <= 32 * 1024,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetType(source) as String? == "public.jpeg",
+              let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = info[kCGImagePropertyPixelWidth] as? Int, (1...480).contains(width),
+              let height = info[kCGImagePropertyPixelHeight] as? Int, (1...480).contains(height),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return }
+        images[selector] = NSImage(cgImage: image, size: .zero)
+    }
+}
 
 struct RemoteWindowVisibility: Equatable {
     private(set) var focusedID: UInt32 = 0
@@ -69,6 +99,7 @@ final class RemotePeerSession: ObservableObject, Identifiable {
     @Published var hostScreenPower = HostScreenPowerSnapshot()
     @Published var hostLockState = HostLockStateSnapshot()
     @Published var remoteDisplays: [HostDisplayOptionSnapshot] = []
+    @Published private(set) var displayPreviews = DisplayPreviews()
     @Published var activeDisplayWindowID: UInt32 = MultiWindowCaptureManager.fullDesktopWindowID
     @Published var remoteApps: [RemoteAppSummary] = []
     /// Apps shown on the device page, in an order that does not follow focus changes on the remote side.
@@ -380,6 +411,9 @@ final class RemotePeerSession: ObservableObject, Identifiable {
                         )
                         self.onStateMutated?()
                     }
+                case "display_preview":
+                    guard self.phase.isConnected, !self.hostLockState.isLockedOrFailing else { return }
+                    self.displayPreviews.receive(evt, displays: self.remoteDisplays)
                 case "host_lock_state":
                     let snap = HostLockStateSnapshot(
                         phase: Int(evt.phase ?? 0),
@@ -388,6 +422,7 @@ final class RemotePeerSession: ObservableObject, Identifiable {
                     )
                     if self.hostLockState != snap {
                         self.hostLockState = snap
+                        if snap.isLockedOrFailing { self.displayPreviews.clearImages() }
                         OpenUULogger.shared.info(
                             "UNLOCK",
                             "[\(self.alias)] host_lock_state phase=\(snap.phase) avail=\(snap.autoUnlockAvailable) hint=\(snap.statusHint)"
@@ -886,6 +921,7 @@ final class RemotePeerSession: ObservableObject, Identifiable {
 
     /// `asTyped` 用于用户刚手动输入的目标：输什么就连什么，不按设备簿里的密钥找。
     func connect(password: String, autoOpenDesktop: Bool = false, asTyped: Bool = false) {
+        displayPreviews = DisplayPreviews()
         resetAppIcons()
         autoOpenFullDesktopOnConnect = autoOpenDesktop
         lastConnectUsedEmptyPassword = password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -1241,7 +1277,13 @@ final class RemotePeerSession: ObservableObject, Identifiable {
         let displays: [HostDisplayOptionSnapshot] = (desktopApp?.windows ?? []).map { w in
             HostDisplayOptionSnapshot(windowID: w.window_id, title: w.title, locationHint: w.location_hint)
         }
-        if remoteDisplays != displays { remoteDisplays = displays }
+        if remoteDisplays != displays {
+            displayPreviews.clearImages()
+            remoteDisplays = displays
+        }
+        if phase.isConnected, !displays.isEmpty, let id = displayPreviews.subscribe() {
+            bridge.subscribeDisplayPreviews(id)
+        }
         supportsMultiDisplay = desktopApp?.multi_display ?? false
         if displays.count >= 2 {
             if let topoDesk = knownWindows[MultiWindowCaptureManager.fullDesktopWindowID],
@@ -1337,6 +1379,7 @@ final class RemotePeerSession: ObservableObject, Identifiable {
         link = nil
         isWanMode = false
         hostLockState = HostLockStateSnapshot()
+        displayPreviews = DisplayPreviews()
         hostScreenPower = HostScreenPowerSnapshot()
         for task in earlyFallbackTasks.values {
             task.cancel()

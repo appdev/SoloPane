@@ -28,7 +28,7 @@ const WORKER_DIR = join(ROOT_DIR, "deploy", "cloudflare-worker");
 const WRANGLER_BIN = join(WORKER_DIR, "node_modules", ".bin", "wrangler");
 const D1_DB_NAME = process.env.OPENUU_D1_DB || "chameye-coord-db";
 const DEFAULT_API_BASE = (process.env.OPENUU_REPORT_API_BASE || "https://openuu.1kb.ren").replace(/\/+$/, "");
-const GH_REPO = process.env.OPENUU_GH_REPO || "onekb/OpenUU";
+const GH_REPO = process.env.OPENUU_GH_REPO || "appdev/SoloPane";
 
 const VALID_STATUSES = new Set(["open", "reviewed", "promoted", "archived", "spam"]);
 const REPORT_ID_RE = /^OIR-\d{8}-[0-9A-F]{8}$/i;

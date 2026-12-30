@@ -30,10 +30,10 @@ When a user shares this document (or a GitHub Issue linking to it) with you, act
    - Proceed **only** if the user explicitly agrees. If the user declines—or if you are running in a web-only chat interface without local shell access—rely exclusively on guided questions and OpenUU's built-in zero-install log copy buttons.
 
 3. **Never Open or Suggest Pull Requests (PRs)**:
-   - Because OpenUU is a remote-control tool operating across sensitive OS security boundaries (screen capture, input injection, authentication, and file/clipboard sync), **the repository does NOT accept external Pull Requests** (see [Issue #5](https://github.com/onekb/OpenUU/issues/5)).
-   - If you are a code-capable agent (e.g., Claude Code, Codex, WorkBuddy, Cursor) and the user consented to deep debugging, you are warmly encouraged to inspect logs and `onekb/OpenUU` source code to pinpoint exact files, functions, and root causes—and include those findings in the **Issue report** for maintainers to evaluate independently—but **never create or propose a PR**.
+   - Because OpenUU is a remote-control tool operating across sensitive OS security boundaries (screen capture, input injection, authentication, and file/clipboard sync), **the repository does NOT accept external Pull Requests**.
+   - If you are a code-capable agent (e.g., Claude Code, Codex, WorkBuddy, Cursor) and the user consented to deep debugging, you are warmly encouraged to inspect logs and `appdev/SoloPane` source code to pinpoint exact files, functions, and root causes—and include those findings in the **Issue report** for maintainers to evaluate independently—but **never create or propose a PR**.
 
-4. **Official Channels & Anti-Scam Verification ([Issue #66](https://github.com/onekb/OpenUU/issues/66))**:
+4. **Official Channels & Anti-Scam Verification**:
    - OpenUU has **NEVER** been published on the **Apple App Store**.
    - Direct users to [SoloPane GitHub Releases](https://github.com/appdev/SoloPane/releases) for downloads. Official community chat info is only accessible inside the official desktop app via **Community / Join Group Chat (加入群聊)**.
    - If a user mentions downloading a paid or lookalike app from the Apple App Store or an unofficial third-party site, **immediately warn them that it is a fraudulent impersonation app** and stop normal bug triage.
@@ -108,12 +108,12 @@ Before drafting a new report, search existing OpenUU Issues (**both OPEN and CLO
 
 - **How to search** (use whichever works in your environment without installing new tools):
   1. Query GitHub's public unauthenticated REST search API:
-     `https://api.github.com/search/issues?q=repo:onekb/OpenUU+<keywords>`
-  2. Or web search: `site:github.com/onekb/OpenUU/issues <keywords>`
+     `https://api.github.com/search/issues?q=repo:appdev/SoloPane+<keywords>`
+  2. Or web search: `site:github.com/appdev/SoloPane/issues <keywords>`
   3. Or if `gh` CLI is already installed locally:
-     `gh issue list --repo onekb/OpenUU --state all --search "<keywords>" --limit 20`
+     `gh issue list --repo appdev/SoloPane --state all --search "<keywords>" --limit 20`
 
-- **Check Common Self-Service Solutions First**:
+- **Check Common Self-Service Solutions First** (issue numbers in this list refer to the original `onekb/OpenUU` tracker):
   - **macOS *"OpenUU is damaged and can't be opened"* or *"unidentified developer"***: Expected because builds do not use a paid Apple Developer certificate. Drag `OpenUU.app` to `/Applications`, run `xattr -cr /Applications/OpenUU.app`, and grant **Screen Recording** + **Accessibility** permissions in *System Settings → Privacy & Security*. (After updating OpenUU on macOS, if permissions stop taking effect, select the entry in Privacy settings, click `−` to remove the stale signature entry, and re-add `OpenUU.app`.)
   - **Windows SmartScreen or Antivirus false positive (Huorong / 火绒, Windows Defender — `#15`, `#44`, `#59`)**: Unsigned remote-control binaries using screen capture and input APIs can trigger heuristic alerts. Verify the download comes from [SoloPane GitHub Releases](https://github.com/appdev/SoloPane/releases) against `SHA256SUMS.txt`, then whitelist the executable/folder in the antivirus software.
   - **Windows Host black screen or unresponsive clicks on `Win+L` lock screen, login screen, or UAC / Administrator windows (`#12`)**: User-mode processes cannot access the Windows `Winlogon` secure desktop. Enable the optional **Windows Background System Service (`SYSTEM` mode)** in the installer or **Security & Permissions / Settings**.
@@ -144,7 +144,7 @@ Before drafting a new report, search existing OpenUU Issues (**both OPEN and CLO
 If you have local terminal/code capabilities and basic UI logs are not enough to isolate the cause:
 
 1. **Ask first** (per Global Rule 2): explain what you want to inspect and remind the user about potential network traffic and AI token/credit usage. Never install missing tools without explicit approval.
-2. **If approved**: prefer built-in read-only OS commands, inspect local log files, check permissions/portal status, or read relevant source files in `onekb/OpenUU` at the user's version tag to identify the root cause. Do not alter user system settings destructively. Summarize verified facts vs. hypotheses clearly.
+2. **If approved**: prefer built-in read-only OS commands, inspect local log files, check permissions/portal status, or read relevant source files in `appdev/SoloPane` at the user's version tag to identify the root cause. Do not alter user system settings destructively. Summarize verified facts vs. hypotheses clearly.
 3. **If declined or unavailable**: skip straight to Step 5.
 
 ---
@@ -190,9 +190,9 @@ After showing the preview, **ask the user for final confirmation before submitti
 - Check `gh auth status` quietly (**if `gh` is not installed, do NOT install it automatically—offer Channel B instead**).
 - Once the user confirms:
   - **Follow-up comment on an existing OPEN Issue**:
-    `gh issue comment <NUMBER> --repo onekb/OpenUU --body-file <tempfile>`
+    `gh issue comment <NUMBER> --repo appdev/SoloPane --body-file <tempfile>`
   - **New Issue**:
-    `gh issue create --repo onekb/OpenUU --title "<TITLE>" --body-file <tempfile>`
+    `gh issue create --repo appdev/SoloPane --title "<TITLE>" --body-file <tempfile>`
 - Return the created GitHub URL to the user.
 
 #### Channel B: Official Anonymous Issue Collector API (No `gh` CLI or No GitHub Account Needed)
@@ -236,4 +236,4 @@ If you are running inside a browser chat sandbox (e.g., Doubao Web, ChatGPT Web,
      *(Note: URL `#` fragments stay in the user's browser and are only sent when the user clicks Submit on the page.)*
    - Optionally also provide a ready-to-paste one-line `curl` (macOS/Linux) or `Invoke-RestMethod` (Windows PowerShell) command targeting `POST https://openuu.1kb.ren/v1/issue-report` if the user prefers running a terminal command.
 2. **Option 2 — Submit on GitHub Directly**:
-   - Provide a direct link to `https://github.com/onekb/OpenUU/issues/new?template=2_ai_report.md` (which opens a clean single-box paste template for AI-generated reports) or `https://github.com/onekb/OpenUU/issues/<NUMBER>` if commenting on an existing open Issue.
+   - Provide a direct link to `https://github.com/appdev/SoloPane/issues/new?template=2_ai_report.md` (which opens a clean single-box paste template for AI-generated reports) or `https://github.com/appdev/SoloPane/issues/<NUMBER>` if commenting on an existing open Issue.

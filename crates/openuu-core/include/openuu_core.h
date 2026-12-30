@@ -511,6 +511,9 @@ int32_t openuu_send_host_lock_state(
 
 /// Request Host to trigger its locally configured auto-unlock flow (Client -> Host; carries no credentials).
 int32_t openuu_send_host_unlock_req(OpenUURuntime *rt);
+int32_t openuu_subscribe_display_previews(OpenUURuntime *rt, uint64_t preview_id);
+int32_t openuu_send_display_preview(OpenUURuntime *rt, uint64_t preview_id,
+    uint32_t window_id, const uint8_t *jpeg, size_t len);
 
 /// Send single-window mouse interaction mode preference (Client -> Host).
 /// `mode`: 0 = Full live hover & drag, 1 = Silent non-intrusive click-only.

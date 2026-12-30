@@ -491,6 +491,15 @@ final class AppUpdater: NSObject, ObservableObject {
     }
 
     private func downloadDMGWithProgress(from url: URL, expectedSha256: String) async throws -> URL {
+        // 没有摘要就没法确认安装包完整，直接中止，不必先下载
+        guard !expectedSha256.isEmpty else {
+            throw NSError(
+                domain: "OpenUUUpdater",
+                code: -4,
+                userInfo: [NSLocalizedDescriptionKey: L10n.t("upd.err.sha_missing")]
+            )
+        }
+
         let tempDest = FileManager.default.temporaryDirectory
             .appendingPathComponent("OpenUU-Update-\(UUID().uuidString).dmg")
 
@@ -510,20 +519,44 @@ final class AppUpdater: NSObject, ObservableObject {
         try? FileManager.default.removeItem(at: tempDest)
         try FileManager.default.moveItem(at: downloadedTemp, to: tempDest)
 
-        if !expectedSha256.isEmpty {
-            let fileData = try Data(contentsOf: tempDest, options: .mappedIfSafe)
-            let digest = SHA256.hash(data: fileData).map { String(format: "%02x", $0) }.joined()
-            if digest.lowercased() != expectedSha256.lowercased() {
-                try? FileManager.default.removeItem(at: tempDest)
-                throw NSError(
-                    domain: "OpenUUUpdater",
-                    code: -2,
-                    userInfo: [NSLocalizedDescriptionKey: L10n.t("upd.err.sha_mismatch")]
-                )
-            }
+        let fileData = try Data(contentsOf: tempDest, options: .mappedIfSafe)
+        let digest = SHA256.hash(data: fileData).map { String(format: "%02x", $0) }.joined()
+        if digest.lowercased() != expectedSha256.lowercased() {
+            try? FileManager.default.removeItem(at: tempDest)
+            throw NSError(
+                domain: "OpenUUUpdater",
+                code: -2,
+                userInfo: [NSLocalizedDescriptionKey: L10n.t("upd.err.sha_mismatch")]
+            )
         }
 
         return tempDest
+    }
+
+    /// 先把新版复制到同目录的暂存位置，再和旧版对调。任何一步失败都保留或还原旧版。
+    nonisolated static func replaceAppScript(source: String, stage: String, backup: String, target: String) -> String {
+        func quoted(_ path: String) -> String {
+            "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        }
+        let src = quoted(source), stg = quoted(stage), bak = quoted(backup), dst = quoted(target)
+        return """
+        rm -rf \(stg)
+        if /usr/bin/ditto \(src) \(stg) && [ -d \(stg)/Contents/MacOS ]; then
+          /usr/bin/xattr -cr \(stg) >/dev/null 2>&1 || true
+          if [ -e \(dst) ]; then
+            rm -rf \(bak)
+            mv \(dst) \(bak)
+          fi
+          if [ ! -e \(dst) ]; then
+            if mv \(stg) \(dst); then
+              rm -rf \(bak)
+            elif [ -e \(bak) ]; then
+              mv \(bak) \(dst)
+            fi
+          fi
+        fi
+        rm -rf \(stg)
+        """
     }
 
     private func applyDMGAndRelaunch(dmgURL: URL, tagName: String) async throws {
@@ -586,9 +619,13 @@ final class AppUpdater: NSObject, ObservableObject {
             .appendingPathComponent("openuu-apply-update-\(pid).sh")
         let stageAppURL = targetAppURL.deletingLastPathComponent()
             .appendingPathComponent(".OpenUU-Update-\(pid).app")
+        let backupAppURL = targetAppURL.deletingLastPathComponent()
+            .appendingPathComponent(".OpenUU-Backup-\(pid).app")
+        let replaceScript = Self.replaceAppScript(
+            source: mountedApp.path, stage: stageAppURL.path,
+            backup: backupAppURL.path, target: targetAppURL.path
+        )
 
-        let escapedSrc = mountedApp.path.replacingOccurrences(of: "'", with: "'\\''")
-        let escapedStage = stageAppURL.path.replacingOccurrences(of: "'", with: "'\\''")
         let escapedDst = targetAppURL.path.replacingOccurrences(of: "'", with: "'\\''")
         let escapedMnt = mountPoint.path.replacingOccurrences(of: "'", with: "'\\''")
         let escapedDmg = dmgURL.path.replacingOccurrences(of: "'", with: "'\\''")
@@ -596,7 +633,7 @@ final class AppUpdater: NSObject, ObservableObject {
         // Note: AppKit silently vetoes `NSApp.terminate(nil)` while a modal `.sheet` is attached (`attachedSheet != nil`),
         // AND `/usr/bin/open` merely re-activates the old in-memory process if `pid` is still alive.
         // We therefore: (1) ignore HUP/INT/TERM in the detached helper, (2) ensure `pid` has completely exited
-        // (escalating TERM -> KILL if needed), (3) stage atomically before replacing `targetAppURL`, and (4) launch fresh.
+        // (escalating TERM -> KILL if needed), (3) stage before swapping `targetAppURL` and keep the old app if that fails, and (4) launch fresh.
         let script = """
         #!/bin/sh
         trap '' HUP INT TERM
@@ -619,17 +656,7 @@ final class AppUpdater: NSObject, ObservableObject {
           kill -9 \(pid) 2>/dev/null || true
           sleep 0.2
         fi
-        rm -rf '\(escapedStage)'
-        if /usr/bin/ditto '\(escapedSrc)' '\(escapedStage)' && [ -d '\(escapedStage)/Contents/MacOS' ]; then
-          /usr/bin/xattr -cr '\(escapedStage)' >/dev/null 2>&1 || true
-          rm -rf '\(escapedDst)'
-          mv '\(escapedStage)' '\(escapedDst)'
-        else
-          rm -rf '\(escapedStage)'
-          rm -rf '\(escapedDst)'
-          /usr/bin/ditto '\(escapedSrc)' '\(escapedDst)'
-          /usr/bin/xattr -cr '\(escapedDst)' >/dev/null 2>&1 || true
-        fi
+        \(replaceScript)
         /usr/bin/hdiutil detach '\(escapedMnt)' -force -quiet >/dev/null 2>&1 || true
         rm -rf '\(escapedMnt)' '\(escapedDmg)' "$0"
         /usr/bin/open -n '\(escapedDst)' || /usr/bin/open '\(escapedDst)'
