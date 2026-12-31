@@ -1345,6 +1345,7 @@ final class AppState: ObservableObject {
     private func configureCaptureManager(session: UInt64) {
         let generation = hostCaptureGeneration
         let hBridge = hostBridge
+        captureManager.isEncodePaused = { hBridge.isEncodePaused(windowID: $0) }
         captureManager.onEncodedFrame = { codec, flags, winID, pts, w, h, data in
             generation.sendIfCurrent(session) {
                 hBridge.sendVideoFrame(

@@ -596,6 +596,10 @@ final class OpenUUBridge: @unchecked Sendable {
         openuu_stop_host(runtime)
     }
 
+    func isEncodePaused(windowID: UInt32) -> Bool {
+        openuu_is_encode_paused(runtime, windowID) != 0
+    }
+
     func sendVideoFrame(
         codec: UInt8,
         flags: UInt8,

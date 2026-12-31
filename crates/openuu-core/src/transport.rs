@@ -1343,6 +1343,15 @@ impl PeerSession {
         i32::from(!self.video_in_tx.try_send(frame, true, self.video_path()))
     }
 
+    /// WebRTC 直连的发送队列积压时返回 true，主机应先跳过这个窗口的编码。
+    pub fn is_encode_paused(&self, window_id: u32) -> bool {
+        self.webrtc_bridge
+            .read()
+            .ok()
+            .and_then(|g| g.as_ref().map(|h| h.is_encode_paused(window_id)))
+            .unwrap_or(false)
+    }
+
     /// Poll on the host every RELAY_POLL_MS. Healthy direct paths have no transport cap.
     pub fn relay_budget(&self) -> RelayBudget {
         self.relay_budget_for(self.video_path())

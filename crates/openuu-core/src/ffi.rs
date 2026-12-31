@@ -5792,6 +5792,17 @@ pub unsafe extern "C" fn openuu_send_video_frame(
     session.submit_video_frame_realtime(rt.tokio_rt, &frame)
 }
 
+/// 编码前调用。返回 1 表示发送队列积压，应跳过这次编码并稍后用最新画面重试。
+#[no_mangle]
+pub unsafe extern "C" fn openuu_is_encode_paused(rt: *mut OpenUURuntime, window_id: u32) -> i32 {
+    if rt.is_null() {
+        return 0;
+    }
+    let rt = &*rt;
+    let session = rt.active_session.current.lock().ok().and_then(|g| g.clone());
+    i32::from(session.is_some_and(|s| s.is_encode_paused(window_id)))
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn openuu_set_audio_callback(
     rt: *mut OpenUURuntime,

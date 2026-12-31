@@ -166,6 +166,9 @@ internal static unsafe class OpenUUNativeMethods
     internal static extern void openuu_stop_host(IntPtr rt);
 
     [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int openuu_is_encode_paused(IntPtr rt, uint windowId);
+
+    [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int openuu_send_video_frame(
         IntPtr rt,
         byte codec,

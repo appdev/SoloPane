@@ -357,6 +357,10 @@ impl CoreBridge {
         }
     }
 
+    pub fn is_encode_paused(&self, window_id: u32) -> bool {
+        unsafe { openuu_core::ffi::openuu_is_encode_paused(self.rt, window_id) != 0 }
+    }
+
     pub fn send_video_frame(
         &self,
         codec: u8,

@@ -12,7 +12,7 @@
 //! 5. If ICE fails (e.g. double Symmetric NAT4) or disconnects, [`PeerSession`] seamlessly falls
 //!    back to the existing `iroh` QUIC streams without needing Coturn/TURN.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -154,6 +154,10 @@ const UDP_RX_CHANNEL_CAP: usize = 2048;
 /// Maximum time an in-flight IDR is deducted from buffered bytes before falling back to
 /// standard congestion shedding (prevents masking real congestion on stalled links).
 const IDR_BACKLOG_MAX_AGE: Duration = Duration::from_millis(250);
+/// 最老的待发包排队超过这个时间，就让主机先别编新帧。
+const ENCODE_PAUSE_BACKLOG: Duration = Duration::from_millis(80);
+/// 排队降到这个时间以下再恢复编码。
+const ENCODE_RESUME_BACKLOG: Duration = Duration::from_millis(35);
 /// Minimum interval between drop/recovery info logs per window and transition direction.
 const DROP_LOG_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -314,6 +318,7 @@ pub struct WebRtcBridgeHandle {
     media_drop_threshold: Arc<AtomicUsize>,
     media_idr_backlog_bytes: Arc<AtomicUsize>,
     video_budget: Arc<Mutex<RelayBudget>>,
+    encode_paused: Arc<Mutex<HashSet<u32>>>,
     ingress_filter: Arc<Mutex<Option<Arc<Mutex<crate::transport::ControlIngressFilter>>>>>,
 }
 
@@ -504,6 +509,12 @@ impl WebRtcBridgeHandle {
     /// 直连的码率预算。链路健康时为全 0，表示不限制。
     pub(crate) fn video_budget(&self) -> RelayBudget {
         self.video_budget.lock().map(|b| *b).unwrap_or_default()
+    }
+
+    /// 这个窗口的发送队列还积压着，主机应跳过本次编码，稍后用最新画面再试。
+    pub(crate) fn is_encode_paused(&self, window_id: u32) -> bool {
+        self.is_rtp_video_enabled()
+            && self.encode_paused.lock().is_ok_and(|set| set.contains(&window_id))
     }
 
     pub(crate) fn set_ingress_filter(
@@ -1203,6 +1214,7 @@ struct BridgeState {
     media_drop_threshold: Arc<AtomicUsize>,
     media_idr_backlog_bytes: Arc<AtomicUsize>,
     video_budget: Arc<Mutex<RelayBudget>>,
+    encode_paused: Arc<Mutex<HashSet<u32>>>,
     ingress_filter: Arc<Mutex<Option<Arc<Mutex<crate::transport::ControlIngressFilter>>>>>,
 }
 
@@ -1233,6 +1245,7 @@ fn new_bridge(
         media_drop_threshold: Arc::new(AtomicUsize::new(MEDIA_BACKPRESSURE_MIN_DROP_BYTES)),
         media_idr_backlog_bytes: Arc::new(AtomicUsize::new(0)),
         video_budget: Arc::new(Mutex::new(RelayBudget::default())),
+        encode_paused: Arc::default(),
         ingress_filter: Arc::new(Mutex::new(None)),
     };
     let handle = WebRtcBridgeHandle {
@@ -1256,6 +1269,7 @@ fn new_bridge(
         media_drop_threshold: Arc::clone(&state.media_drop_threshold),
         media_idr_backlog_bytes: Arc::clone(&state.media_idr_backlog_bytes),
         video_budget: Arc::clone(&state.video_budget),
+        encode_paused: Arc::clone(&state.encode_paused),
         ingress_filter: Arc::clone(&state.ingress_filter),
     };
     (handle, state, ctrl_cmd_rx, media_cmd_rx, blob_rx)
@@ -1558,6 +1572,32 @@ fn send_rtp_video(
     }
 }
 
+/// 按每个窗口最老待发包的等待时间更新暂停编码的窗口。
+fn update_encode_pause(
+    rtc: &mut Rtc,
+    slots: &rtp_video::SlotTable,
+    paused: &mut HashSet<u32>,
+    now: Instant,
+) {
+    paused.retain(|&id| slots.has_window(id));
+    for (mid, id) in slots.assigned() {
+        let waited = rtc
+            .direct_api()
+            .stream_tx_by_mid(mid, None)
+            .and_then(|tx| tx.queue_info())
+            .filter(|q| q.packet_count() > 0)
+            .and_then(|q| q.first_unsent())
+            .map_or(Duration::ZERO, |first| now.saturating_duration_since(first));
+        if waited > ENCODE_PAUSE_BACKLOG {
+            if paused.insert(id) {
+                debug!(win = id, queue_ms = waited.as_millis() as u64, "send queue backed up, pausing encoder");
+            }
+        } else if waited < ENCODE_RESUME_BACKLOG {
+            paused.remove(&id);
+        }
+    }
+}
+
 // A stalled stream may have no subsequent MediaData to drive the decode gate.
 fn recover_expired_video(
     rtc: &mut Rtc,
@@ -1848,6 +1888,7 @@ async fn run_webrtc_loop(
         media_drop_threshold,
         media_idr_backlog_bytes,
         video_budget,
+        encode_paused,
         ingress_filter,
     } = state;
     let mut media_reassembler = ChunkReassembler::default();
@@ -2597,6 +2638,15 @@ async fn run_webrtc_loop(
         }
 
         let mut effective_timeout = next_timeout;
+        if rtp_active && !is_client {
+            if let Ok(mut paused) = encode_paused.lock() {
+                update_encode_pause(&mut rtc, &slot_table, &mut paused, loop_now);
+                // 队列发完后可能很久没有别的事件，主动醒来解除暂停。
+                if !paused.is_empty() {
+                    effective_timeout = effective_timeout.min(loop_now + Duration::from_millis(5));
+                }
+            }
+        }
         if media_reassembler.unordered {
             if let Some(expiry) = media_reassembler.expire(loop_now) {
                 effective_timeout = effective_timeout.min(expiry);
@@ -3717,6 +3767,7 @@ mod tests {
             media_drop_threshold: Arc::new(AtomicUsize::new(MEDIA_BACKPRESSURE_MIN_DROP_BYTES)),
             media_idr_backlog_bytes: Arc::new(AtomicUsize::new(0)),
             video_budget: Arc::new(Mutex::new(RelayBudget::default())),
+            encode_paused: Arc::default(),
             ingress_filter: Arc::new(Mutex::new(None)),
         };
 
@@ -4201,6 +4252,7 @@ mod tests {
             media_drop_threshold: Arc::new(AtomicUsize::new(MEDIA_BACKPRESSURE_MIN_DROP_BYTES)),
             media_idr_backlog_bytes: Arc::new(AtomicUsize::new(0)),
             video_budget: Arc::new(Mutex::new(RelayBudget::default())),
+            encode_paused: Arc::default(),
             ingress_filter: Arc::new(Mutex::new(None)),
         };
 
@@ -4424,6 +4476,7 @@ mod tests {
             media_drop_threshold: Arc::new(AtomicUsize::new(MEDIA_BACKPRESSURE_MIN_DROP_BYTES)),
             media_idr_backlog_bytes: Arc::new(AtomicUsize::new(0)),
             video_budget: Arc::new(Mutex::new(RelayBudget::default())),
+            encode_paused: Arc::default(),
             ingress_filter: Arc::new(Mutex::new(None)),
         };
 
@@ -4806,6 +4859,7 @@ mod tests {
             media_drop_threshold: Arc::new(AtomicUsize::new(MEDIA_BACKPRESSURE_MIN_DROP_BYTES)),
             media_idr_backlog_bytes: Arc::new(AtomicUsize::new(0)),
             video_budget: Arc::new(Mutex::new(RelayBudget::default())),
+            encode_paused: Arc::default(),
             ingress_filter: Arc::new(Mutex::new(None)),
         };
 

@@ -361,6 +361,10 @@ public sealed unsafe class OpenUUBridge : IDisposable
             OpenUUNativeMethods.openuu_stop_host(_runtime);
     }
 
+    public bool IsEncodePaused(uint windowId) =>
+        !_disposed && _runtime != IntPtr.Zero
+        && OpenUUNativeMethods.openuu_is_encode_paused(_runtime, windowId) != 0;
+
     public void SendVideoFrame(
         byte codec,
         byte flags,

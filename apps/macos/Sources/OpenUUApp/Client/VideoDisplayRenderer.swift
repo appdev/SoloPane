@@ -242,6 +242,21 @@ struct VideoDecoderRecoveryState {
     }
 }
 
+/// 解码链断掉后渲染器状态仍显示正常，画面却停住不动，只有坏帧计数会一直涨。
+struct CorruptFrameMonitor {
+    private var seen = 0
+    private var recoveredAt: CFAbsoluteTime = 0
+
+    /// 返回 true 时应清空解码器并请求关键帧。正在等关键帧时只记数，不重复请求。
+    mutating func shouldRecover(corrupted: Int, awaitingKeyframe: Bool, now: CFAbsoluteTime) -> Bool {
+        if corrupted < seen || awaitingKeyframe { seen = corrupted }
+        guard corrupted > seen, now - recoveredAt >= 1 else { return false }
+        seen = corrupted
+        recoveredAt = now
+        return true
+    }
+}
+
 /// Pure host-PTS-aware VSync frame pacer for `VideoDisplayRenderer`.
 /// - Restores the Host's original frame cadence using `packet.timestampUS` deltas instead of fixed steps.
 /// - Guarantees adjacent frames are separated by at least one client display refresh interval (`displayRefreshIntervalSec`)
@@ -417,6 +432,8 @@ final class VideoDisplayRenderer: @unchecked Sendable {
 
     var onTelemetryUpdated: ((VideoStreamTelemetry) -> Void)?
     var onRequestKeyframe: (@Sendable () -> Void)?
+    private var corruptMonitor = CorruptFrameMonitor()
+    private var corruptCheckPending = false
     private var statsWindowStartAt: CFAbsoluteTime = 0
     private var statsFramesInWindow: Int = 0
     private var statsBytesInWindow: Int = 0
@@ -880,8 +897,39 @@ final class VideoDisplayRenderer: @unchecked Sendable {
                 )
             }
             renderer.enqueue(sampleBuffer)
+            scheduleCorruptFrameCheck()
         }
         return max(0, (scheduledSec - nowSec) * 1000.0)
+    }
+
+    /// 最后一帧也可能解坏，所以送帧后延时检查，不等下一帧。
+    private func scheduleCorruptFrameCheck() {
+        guard #available(macOS 14.4, *), !corruptCheckPending else { return }
+        corruptCheckPending = true
+        renderQueue.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self else { return }
+            guard let renderer = self.sbRenderer else {
+                self.corruptCheckPending = false
+                return
+            }
+            renderer.loadVideoPerformanceMetrics { [weak self] metrics in
+                let corrupted = metrics?.numberOfCorruptedFrames
+                self?.renderQueue.async { [weak self] in
+                    guard let self else { return }
+                    self.corruptCheckPending = false
+                    guard let corrupted else { return }
+                    let now = CFAbsoluteTimeGetCurrent()
+                    if self.corruptMonitor.shouldRecover(
+                        corrupted: corrupted,
+                        awaitingKeyframe: self.recoveryState.awaitingKeyframeAfterFlush,
+                        now: now
+                    ) {
+                        OpenUULogger.shared.warn("VIDEO", "decoder output corrupted, requesting keyframe total=\(corrupted)")
+                        self.flushAndRequestKeyframe()
+                    }
+                }
+            }
+        }
     }
 
     private func recordFrameTelemetry(

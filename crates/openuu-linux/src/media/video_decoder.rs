@@ -5,7 +5,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, Sender};
 use gstreamer as gst;
@@ -303,6 +303,9 @@ fn decode_worker_loop(
     let mut frames_in_window = 0u32;
     let mut bytes_in_window = 0usize;
     let mut awaiting_keyframe = true;
+    let mut last_output = decoded_count.load(Ordering::Relaxed);
+    let mut pushed_since_output = 0u32;
+    let mut no_output_since = Instant::now();
 
     while !stopped.load(Ordering::Relaxed) {
         let Ok(first) = rx.recv_blocking() else {
@@ -408,6 +411,27 @@ fn decode_worker_loop(
                     if let Some(old) = active.take() {
                         old.teardown();
                     }
+                    awaiting_keyframe = true;
+                    on_request_keyframe(window_id);
+                    continue;
+                }
+
+                let output = decoded_count.load(Ordering::Relaxed);
+                if output != last_output || pushed_since_output == 0 {
+                    last_output = output;
+                    pushed_since_output = 0;
+                    no_output_since = Instant::now();
+                }
+                pushed_since_output += 1;
+                // 有些硬解卡住后不报错，只是不再出图。
+                if pushed_since_output >= 12
+                    && no_output_since.elapsed() >= Duration::from_millis(1500)
+                {
+                    tracing::warn!("decoder produced no output for {pushed_since_output} packets on win={window_id}, rebuilding");
+                    if let Some(old) = active.take() {
+                        old.teardown();
+                    }
+                    pushed_since_output = 0;
                     awaiting_keyframe = true;
                     on_request_keyframe(window_id);
                     continue;

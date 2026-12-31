@@ -337,6 +337,9 @@ public sealed class VideoDisplayRenderer : IDisposable
         bool hevcCreateFailed = false;
         bool hevcFallbackReported = false;
         int consecutiveHevcKeyframeErrors = 0;
+        int packetsWithoutOutput = 0;
+        long noOutputSinceMs = 0;
+        bool awaitingKeyframe = false;
 
         var sw = Stopwatch.StartNew();
         long statsWindowStartMs = 0;
@@ -412,6 +415,16 @@ public sealed class VideoDisplayRenderer : IDisposable
                         Volatile.Write(ref _hevcFallbackActive, 0);
                     }
 
+                    if (awaitingKeyframe)
+                    {
+                        if ((packet.Flags & 0x01) == 0)
+                        {
+                            _ = RequestAfterDecodeErrorAsync(packet.WindowId);
+                            continue;
+                        }
+                        awaitingKeyframe = false;
+                    }
+
                     if (decoder == IntPtr.Zero || activeCodec != pktCodec)
                     {
                         if (decoder != IntPtr.Zero)
@@ -421,6 +434,7 @@ public sealed class VideoDisplayRenderer : IDisposable
                         }
                         activeCodec = pktCodec;
                         decoder = OpenUUNativeMethods.openuu_decoder_create(activeCodec);
+                        packetsWithoutOutput = 0;
                         if (decoder == IntPtr.Zero)
                         {
                             if (activeCodec == 2)
@@ -479,6 +493,25 @@ public sealed class VideoDisplayRenderer : IDisposable
                         while (reasonLen < hwReasonBuf.Length && hwReasonBuf[reasonLen] != 0) reasonLen++;
                         if (reasonLen > 0)
                             lastHwFallbackReason = System.Text.Encoding.ASCII.GetString(hwReasonBuf, 0, reasonLen);
+                    }
+
+                    if (rc == 1)
+                    {
+                        packetsWithoutOutput = 0;
+                    }
+                    else
+                    {
+                        if (packetsWithoutOutput++ == 0) noOutputSinceMs = sw.ElapsedMilliseconds;
+                        // 有些硬解卡住后不报错，只是不再出图。重建后要等新的关键帧。
+                        if (packetsWithoutOutput >= 12 && sw.ElapsedMilliseconds - noOutputSinceMs >= 1500)
+                        {
+                            OpenUULogger.Shared.Warn("VIDEO", $"win={packet.WindowId} decoder produced no output for {packetsWithoutOutput} packets, rebuilding");
+                            OpenUUNativeMethods.openuu_decoder_destroy(decoder);
+                            decoder = IntPtr.Zero;
+                            awaitingKeyframe = true;
+                            _ = RequestAfterDecodeErrorAsync(packet.WindowId);
+                            continue;
+                        }
                     }
 
                     if (rc < 0)

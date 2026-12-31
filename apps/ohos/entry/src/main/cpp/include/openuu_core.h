@@ -238,6 +238,10 @@ int32_t openuu_send_video_frame(
     size_t data_len
 );
 
+/// Call before encoding a frame. Returns 1 while the window's send queue is backed up:
+/// skip this encode and retry shortly with the latest picture.
+int32_t openuu_is_encode_paused(OpenUURuntime *rt, uint32_t window_id);
+
 /// Register (or clear with NULL) a callback for incoming audio frames (`StreamType::Audio`).
 int32_t openuu_set_audio_callback(
     OpenUURuntime *rt,

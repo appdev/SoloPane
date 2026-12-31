@@ -374,6 +374,7 @@ final class MultiWindowCaptureManager {
     private var screensCurrentlyAsleep = false
     private var lastTopology: [WindowTopologyItem] = []
 
+    var isEncodePaused: ((UInt32) -> Bool)?
     var onEncodedFrame: ((_ codec: UInt8, _ flags: UInt8, _ windowID: UInt32, _ ptsUS: UInt64, _ width: UInt16, _ height: UInt16, _ data: Data) -> Void)?
     var onEncodedAudio: ((_ codec: UInt8, _ flags: UInt8, _ channels: UInt8, _ sampleRate: UInt32, _ ptsUS: UInt64, _ data: Data) -> Void)?
     var onTopologyChanged: (([WindowTopologyItem]) -> Void)?
@@ -883,6 +884,7 @@ final class MultiWindowCaptureManager {
         engine.linkRTTMs = linkRTTMs
         engine.clientQuality = clientQuality
         engine.relayBudget = relayBudget
+        engine.isEncodePaused = isEncodePaused
         engine.onEncodedFrame = { [weak self] codec, flags, winID, pts, w, h, data in
             self?.onEncodedFrame?(codec, flags, winID, pts, w, h, data)
         }
@@ -1381,6 +1383,7 @@ final class MultiWindowCaptureManager {
         engine.clientQuality = clientQuality
         engine.relayBudget = relayBudget
         let frameHandler = self.onEncodedFrame
+        engine.isEncodePaused = isEncodePaused
         engine.onEncodedFrame = { codec, flags, winID, pts, w, h, data in
             frameHandler?(codec, flags, winID, pts, w, h, data)
         }
