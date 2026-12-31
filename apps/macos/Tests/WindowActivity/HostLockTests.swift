@@ -22,6 +22,40 @@ final class HostLockTests: XCTestCase {
         }
     }
 
+    /// 关掉最后一个窗口就算退出投屏，连接还在也要锁回去；马上换个应用打开则不锁。
+    @MainActor
+    func testIdleRelockTimer() async throws {
+        var fired = 0
+        let timer = IdleRelockTimer(closeDelay: .milliseconds(100), openDelay: .milliseconds(400)) { fired += 1 }
+        func wait(_ ms: Int) async throws { try await Task.sleep(for: .milliseconds(ms)) }
+
+        timer.windowCountChanged(1)
+        try await wait(200)
+        XCTAssertEqual(fired, 0)
+
+        timer.windowCountChanged(0)
+        timer.windowCountChanged(0)
+        try await wait(250)
+        XCTAssertEqual(fired, 1)
+
+        timer.windowCountChanged(0)
+        timer.waitForWindow()
+        try await wait(200)
+        XCTAssertEqual(fired, 1)
+        timer.windowCountChanged(1)
+        try await wait(400)
+        XCTAssertEqual(fired, 1)
+
+        timer.waitForWindow()
+        try await wait(600)
+        XCTAssertEqual(fired, 2)
+
+        timer.windowCountChanged(0)
+        timer.cancel()
+        try await wait(250)
+        XCTAssertEqual(fired, 2)
+    }
+
     func testPresentationMatrix() {
         for available in [false, true] {
             for phase in 0...4 {

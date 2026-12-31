@@ -1570,6 +1570,10 @@ impl HostSessionCoordinator {
                                     continue;
                                 }
                             }
+                            // 发送队列积压时不采集，恢复后再截当时的画面。
+                            if self.bridge.is_encode_paused(id) {
+                                continue;
+                            }
                             let Ok(cap) = x11.capture_area(&view.area) else {
                                 continue;
                             };
@@ -1640,6 +1644,9 @@ impl HostSessionCoordinator {
                                 if !slot.encoder.ready_for_capture(gap, slot.force_kf) {
                                     continue;
                                 }
+                            }
+                            if self.bridge.is_encode_paused(win.window_id) {
+                                continue;
                             }
                             if win.is_minimized {
                                 x11.focus_and_unminimize_window(win.window_id);

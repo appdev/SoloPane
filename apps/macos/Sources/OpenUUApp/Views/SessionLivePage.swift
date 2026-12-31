@@ -225,24 +225,32 @@ struct RemoteDesktopPicker: View {
     private func monitor(_ tile: Tile) -> some View {
         let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         let preview = session.displayPreviews.images[tile.id]
+        let locked = session.hostLockState.isLockedOrFailing
+        let darkBackground = locked || preview != nil
         let badge = !tile.isOpen ? tile.role
             : L10n.f(tile.isThrottled ? "session.display_throttled" : "session.display_viewing", tile.role)
         return Button {
             session.openDisplay(tile.id)
         } label: {
             VStack(alignment: .leading, spacing: 1) {
-                Text(badge)
+                HStack(spacing: 4) {
+                    if locked {
+                        Image(systemName: "lock.fill").accessibilityHidden(true)
+                        Text(L10n.t("session.display_locked"))
+                    }
+                    Text(badge)
+                }
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(preview != nil ? Color.white : (tile.isOpen ? Color.accentColor : Color.secondary))
+                    .foregroundStyle(darkBackground ? Color.white : (tile.isOpen ? Color.accentColor : Color.secondary))
                     .padding(.trailing, tile.isOpen ? 18 : 0)
                 Spacer(minLength: 0)
                 Text(tile.name.isEmpty ? L10n.t("session.full_desktop") : tile.name)
                     .font(.system(size: 13, weight: .semibold))
                 Text(tile.resolution)
                     .font(.system(size: 11))
-                    .foregroundStyle(preview != nil ? Color.white.opacity(0.9) : Color.secondary)
+                    .foregroundStyle(darkBackground ? Color.white.opacity(0.9) : Color.secondary)
             }
-            .foregroundStyle(preview != nil ? Color.white : Color.primary)
+            .foregroundStyle(darkBackground ? Color.white : Color.primary)
             .lineLimit(1)
             .truncationMode(.tail)
             .padding(.horizontal, 12)
@@ -252,13 +260,18 @@ struct RemoteDesktopPicker: View {
                 if let preview {
                     Image(nsImage: preview)
                         .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .aspectRatio(contentMode: locked ? .fill : .fit)
+                        .frame(width: tile.size.width, height: tile.size.height)
                         .background(.black)
+                        .overlay(Color.black.opacity(locked ? 0.25 : 0))
                         .overlay(LinearGradient(colors: [.black.opacity(0.65), .clear, .black.opacity(0.85)],
                                                 startPoint: .top, endPoint: .bottom))
                         .clipShape(shape)
                         .accessibilityHidden(true)
+                } else if locked {
+                    shape.fill(LinearGradient(colors: [Color(red: 0.23, green: 0.36, blue: 0.53),
+                                                       Color(red: 0.12, green: 0.14, blue: 0.24)],
+                                              startPoint: .topLeading, endPoint: .bottomTrailing))
                 }
             }
             .contentShape(Rectangle())

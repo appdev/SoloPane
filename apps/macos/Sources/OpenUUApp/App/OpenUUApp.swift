@@ -291,6 +291,7 @@ final class AppState: ObservableObject {
     let screenLockMonitor = ScreenLockMonitor()
     let autoUnlockCoordinator = AutoUnlockCoordinator()
     private var unlockedByOpenUU: Bool = false
+    private lazy var idleRelock = IdleRelockTimer { [weak self] in self?.relockIdleHost() }
     private var pendingStartSessions: [(bundleID: String, windowID: UInt32)] = []
     private var autoUnlockFailureHint: String?
     private var isRecheckingAccessibilityForUnlock: Bool = false
@@ -719,7 +720,7 @@ final class AppState: ObservableObject {
         hostBridge.sendHostLockState(phase: phase, autoUnlockAvailable: avail, statusHint: effectiveHint)
         if previewRefresh.didSendLockState(unlocked: phase == 1) {
             // 等锁屏淡出动画结束再截，免得把锁屏画面留在预览里
-            captureDisplayPreviews(session: hostCaptureGeneration.current, after: .seconds(1))
+            captureDisplayPreviews(session: hostCaptureGeneration.current, after: locked ? .zero : .seconds(1))
         }
     }
 
@@ -765,6 +766,7 @@ final class AppState: ObservableObject {
         session: UInt64
     ) {
         let locked = screenLockMonitor.refreshNow()
+        if activeStreamCount == 0 { idleRelock.waitForWindow() }
         executeStartSessionNow(bundleID: bundleID, windowID: windowID, session: session)
         guard locked else { return }
         // A locked host may not expose the requested app until the user unlocks it.
@@ -862,12 +864,14 @@ final class AppState: ObservableObject {
                     SleepPreventer.lockScreen()
                 } else if outcome.succeeded && outcome.unlockedByOpenUU && self.hasActiveHostClient {
                     self.unlockedByOpenUU = true
+                    if self.activeStreamCount == 0 { self.idleRelock.waitForWindow() }
                 }
                 return
             }
             if outcome.succeeded {
                 if outcome.unlockedByOpenUU {
                     self.unlockedByOpenUU = true
+                    if self.activeStreamCount == 0 { self.idleRelock.waitForWindow() }
                     if self.privacyScreenOnAutoUnlock {
                         PrivacyScreenManager.shared.setSessionHotkeyArmed(true)
                         PrivacyScreenManager.shared.enable(reason: "auto_unlock_privacy")
@@ -907,7 +911,17 @@ final class AppState: ObservableObject {
         active && (lockOnDisconnect || (unlockedByOpenUU && relockAfterAutoUnlock))
     }
 
+    /// 控制端关掉了所有画面但没断开连接，把自动解锁的屏幕锁回去。
+    /// 本来就没锁的电脑不管，免得关个窗口就把用户挡在外面。
+    private func relockIdleHost() {
+        guard hasActiveHostClient, activeStreamCount == 0, !autoUnlockCoordinator.isUnlocking,
+              unlockedByOpenUU, relockAfterAutoUnlock else { return }
+        OpenUULogger.shared.info("POWER", "no remote window left, relocking auto-unlocked screen")
+        SleepPreventer.lockScreen()
+    }
+
     private func endHostSession(reason: String) {
+        idleRelock.cancel()
         let relock = Self.shouldRelockOnHostEnd(
             active: hasActiveHostClient, lockOnDisconnect: lockScreenOnDisconnect,
             unlockedByOpenUU: unlockedByOpenUU, relockAfterAutoUnlock: relockAfterAutoUnlock
@@ -968,6 +982,7 @@ final class AppState: ObservableObject {
                         // Do NOT clear unlockedByOpenUU on connect: if peer B replaces peer A without
                         // a disconnect event, peer B disconnecting must still relock the screen A unlocked.
                         self.pendingStartSessions.removeAll()
+                        self.idleRelock.waitForWindow()
                         self.screenLockMonitor.onLockStateChanged = { [weak self] isLocked in
                             guard let self else { return }
                             if isLocked {
@@ -1345,6 +1360,7 @@ final class AppState: ObservableObject {
     private func configureCaptureManager(session: UInt64) {
         let generation = hostCaptureGeneration
         let hBridge = hostBridge
+        captureManager.isEncodePaused = { hBridge.isEncodePaused(windowID: $0) }
         captureManager.onEncodedFrame = { codec, flags, winID, pts, w, h, data in
             generation.sendIfCurrent(session) {
                 hBridge.sendVideoFrame(
@@ -1373,6 +1389,7 @@ final class AppState: ObservableObject {
         captureManager.onTopologyChanged = { [weak self] items in
             guard let self, generation.current == session else { return }
             self.activeStreamCount = items.count
+            self.idleRelock.windowCountChanged(items.count)
             self.hostBridge.sendWindowTopology(items, generation: generation, session: session)
             if let firstNormal = items.first(where: { $0.kind == 0 }),
                self.mobileViewportCoordinator.activeSpec?.enabled == true,
@@ -3111,8 +3128,9 @@ final class AppState: ObservableObject {
 
     private func captureDisplayPreviews(session: UInt64, only displayID: CGDirectDisplayID? = nil,
                                         after delay: Duration = .zero) {
+        let locked = screenLockMonitor.isScreenLocked
         guard let id = previewSubscription, hasActiveHostClient, hasEffectiveScreenRecordingPermission,
-              !screenLockMonitor.isScreenLocked else { return }
+              !locked || displayID == nil else { return }
         let displays = MultiWindowCaptureManager.enumeratePhysicalDisplays(excluding: virtualDisplayManager.displayID)
         for display in displays where displayID == nil || displayID == display.displayID {
             let key = display.displayID
@@ -3121,13 +3139,23 @@ final class AppState: ObservableObject {
                 guard let self else { return }
                 defer { if !Task.isCancelled { self.previewTasks[key] = nil } }
                 if delay > .zero { try? await Task.sleep(for: delay) }
-                guard let jpeg = await ScreenCaptureEngine.displayPreview(key), !Task.isCancelled,
+                let data: Data?
+                if locked {
+                    guard let screen = NSScreen.screens.first(where: {
+                        ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == key
+                    }), let url = NSWorkspace.shared.desktopImageURL(for: screen) else { return }
+                    data = await ScreenCaptureEngine.wallpaperPreview(url)
+                } else {
+                    data = await ScreenCaptureEngine.displayPreview(key)
+                }
+                guard let jpeg = data, !Task.isCancelled,
                       self.hostCaptureGeneration.current == session, self.hasActiveHostClient,
-                      !self.screenLockMonitor.isScreenLocked, self.previewSubscription == id,
+                      self.screenLockMonitor.isScreenLocked == locked, self.previewSubscription == id,
                       MultiWindowCaptureManager.enumeratePhysicalDisplays(excluding: self.virtualDisplayManager.displayID)
                         .contains(display) else { return }
                 self.hostCaptureGeneration.sendIfCurrent(session) {
-                    self.hostBridge.sendDisplayPreview(jpeg, selector: display.selectorWindowID, id: id)
+                    let selector = display.selectorWindowID | (locked ? DisplayPreviews.wallpaperFlag : 0)
+                    self.hostBridge.sendDisplayPreview(jpeg, selector: selector, id: id)
                 }
             }
         }

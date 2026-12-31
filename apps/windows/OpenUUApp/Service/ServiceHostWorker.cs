@@ -234,6 +234,7 @@ public sealed class ServiceHostWorker : IDisposable
         _captureManager.UiDispatcher = _dispatcher;
         _captureManager.DynamicResolutionEnabled = _cfg.DynamicResolutionBoost;
         _captureManager.TargetFps = _cfg.TargetFps;
+        _captureManager.IsEncodePaused = _hostBridge.IsEncodePaused;
         _captureManager.OnEncodedFrame = (codec, flags, wid, pts, rw, rh, data) =>
         {
             _hostBridge.SendVideoFrame(codec, flags, wid, pts, rw, rh, data);

@@ -44,7 +44,7 @@ Most remote desktop tools trap the other computer's entire screen inside one win
 
 SoloPane streams individual app windows instead. Each remote app opens next to your local apps at its native size and behaves like a real local window. When you need the whole screen, **Full Desktop** is one click away — complete with multi-monitor switching (toolbar picker, per-device display memory, hot-unplug fallback, and `⌃⌥←/→` / `Ctrl+Alt+←/→` shortcuts) on macOS and Windows hosts. From the macOS, Windows, or Linux app, you can also open several displays of a macOS, Windows, or Linux host at once, each in its own window; phones keep switching between displays one at a time. On every controller, the app list updates by itself as apps open and close on a macOS, Windows, or Linux host. Both sides need the latest version.
 
-When both Macs support previews, **Full Desktop** shows a snapshot of each display on connection. Closing a desktop window updates only that display. Previews stay in memory, clear on lock or disconnect, and never start a video stream.
+When both Macs support previews, **Full Desktop** shows a snapshot of each display on connection. Closing a desktop window updates only that display. Locking clears desktop snapshots and shows each display’s wallpaper thumbnail or a gradient if unavailable. Unlocking restores desktop previews. Previews stay in memory until disconnection and never start a video stream.
 
 | | Traditional remote desktop | SoloPane Single-App Window |
 | :--- | :--- | :--- |

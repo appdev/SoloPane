@@ -68,6 +68,7 @@ public sealed class MultiWindowCaptureManager : IDisposable
 
     public HostAudioStreamer AudioStreamer { get; } = new();
     public Dispatcher? UiDispatcher { get; set; }
+    public Func<uint, bool>? IsEncodePaused { get; set; }
     public ScreenCaptureEngine.EncodedFrameHandler? OnEncodedFrame { get; set; }
     public HostAudioStreamer.EncodedAudioHandler? OnEncodedAudio
     {
@@ -531,6 +532,7 @@ public sealed class MultiWindowCaptureManager : IDisposable
         LinkRttMs = _linkRttMs,
         ClientQuality = _clientQuality,
         RelayBudget = _relayBudget,
+        IsEncodePaused = id => IsEncodePaused?.Invoke(id) == true,
         OnEncodedFrame = (codec, flags, wid, pts, rw, rh, data) =>
             OnEncodedFrame?.Invoke(codec, flags, wid, pts, rw, rh, data),
         OnSecureDesktopBlocked = () =>
@@ -956,6 +958,7 @@ public sealed class MultiWindowCaptureManager : IDisposable
                 LinkRttMs = _linkRttMs,
                 ClientQuality = _clientQuality,
                 RelayBudget = _relayBudget,
+                IsEncodePaused = id => IsEncodePaused?.Invoke(id) == true,
                 OnEncodedFrame = (codec, flags, wid, pts, rw, rh, data) =>
                     OnEncodedFrame?.Invoke(codec, flags, wid, pts, rw, rh, data)
             };

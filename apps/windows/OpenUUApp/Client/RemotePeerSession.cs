@@ -1298,7 +1298,8 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
     private void ReconcileRemoteWindows(IReadOnlyList<WindowTopologyItem> remoteWindows)
     {
         var activeIds = remoteWindows.Select(w => w.WindowId).ToHashSet();
-        foreach (var id in _locallyClosedWindows.Where(id => !activeIds.Contains(id)).ToList())
+        // 桌面窗口关掉后还会收到路上的旧画面，等用户再次打开时才解除屏蔽。
+        foreach (var id in _locallyClosedWindows.Where(id => !activeIds.Contains(id) && !DesktopWindows.IsDesktop(id)).ToList())
         {
             VideoRouter.Unsuppress(id);
             _locallyClosedWindows.Remove(id);

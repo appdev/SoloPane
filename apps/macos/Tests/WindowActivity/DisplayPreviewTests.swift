@@ -10,7 +10,7 @@ final class DisplayPreviewTests: XCTestCase {
     func testHostRefreshesAfterUnlockAndDisplayChanges() {
         var refresh = DisplayPreviewRefresh()
         XCTAssertFalse(refresh.didSendLockState(unlocked: true))
-        XCTAssertFalse(refresh.didSendLockState(unlocked: false))
+        XCTAssertTrue(refresh.didSendLockState(unlocked: false))
         XCTAssertFalse(refresh.didSendLockState(unlocked: false))
         XCTAssertTrue(refresh.didSendLockState(unlocked: true))
         XCTAssertFalse(refresh.didSendLockState(unlocked: true))
@@ -82,10 +82,22 @@ final class DisplayPreviewTests: XCTestCase {
         picker.scale = 2
         XCTAssertNotNil(picker.cgImage)
         await deliver(try message(["type": "host_lock_state", "phase": 2]))
+        XCTAssertTrue(session.displayPreviews.images.isEmpty)
+        XCTAssertNotNil(picker.cgImage)
         await deliver(try frame(primary, token))
         XCTAssertTrue(session.displayPreviews.images.isEmpty)
+        let wallpaper = try frame(primary | DisplayPreviews.wallpaperFlag, token)
+        await deliver(wallpaper)
+        let locked = try XCTUnwrap(session.displayPreviews.images[primary])
+        XCTAssertNotNil(picker.cgImage)
+        await deliver(try message(["type": "host_lock_state", "phase": 3]))
+        await deliver(try message(["type": "host_lock_state", "phase": 4]))
+        await deliver(try frame(primary, token))
+        XCTAssertTrue(session.displayPreviews.images[primary] === locked)
         // 解锁和显示器变化后，沿用原来的订阅编号就能收到补发的预览
         await deliver(try message(["type": "host_lock_state", "phase": 1]))
+        await deliver(wallpaper)
+        XCTAssertTrue(session.displayPreviews.images.isEmpty)
         await deliver(try frame(primary, token))
         XCTAssertNotNil(session.displayPreviews.images[primary])
         await deliver(try message(["type": "list_apps_resp", "apps": [

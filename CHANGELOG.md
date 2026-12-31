@@ -4,6 +4,20 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
+## [v0.17.0] - Unreleased / 尚未发布
+
+### English
+
+- On macOS, locking the host clears desktop previews and shows each display’s wallpaper or a gradient. If SoloPane automatically unlocked the host and relocking is enabled, closing the last remote window starts a 10-second countdown. Opening another window cancels it.
+- Click or hover over the handle at the top of a Mac remote window to open the toolbar. Delayed video frames no longer reopen closed windows.
+- macOS, Windows and Linux hosts pause encoding when video queues back up. Improved packet recovery on slow connections and recovery from decoder stalls on macOS, iOS, Windows and Linux.
+
+### 简体中文
+
+- macOS 被控端锁屏时会清除桌面预览，改为显示各屏幕的壁纸或渐变背景。如果本次由 SoloPane 自动解锁且已开启回锁，关闭最后一个远程窗口 10 秒后会重新锁屏。期间打开新窗口可取消回锁。
+- 在 Mac 远程窗口顶部点击或悬停在把手上即可打开工具栏。关闭窗口后，迟到的视频帧不会再让窗口重新打开。
+- macOS、Windows 和 Linux 被控端在视频发送队列积压时会暂停编码。改进了弱网丢包重传，以及 macOS、iOS、Windows 和 Linux 上解码卡顿后的画面恢复。
+
 ## [v0.16.0] - 2026-12-30
 
 ### English

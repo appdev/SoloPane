@@ -1292,6 +1292,7 @@ public sealed class AppState : ObservableBase, IDisposable
     {
         CaptureManager.DynamicResolutionEnabled = _dynamicResolutionBoost;
         CaptureManager.TargetFps = _targetFps;
+        CaptureManager.IsEncodePaused = HostBridge.IsEncodePaused;
         CaptureManager.OnEncodedFrame = (codec, flags, wid, pts, rw, rh, data) =>
         {
             HostBridge.SendVideoFrame(codec, flags, wid, pts, rw, rh, data);

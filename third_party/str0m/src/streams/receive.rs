@@ -21,6 +21,10 @@ use super::RtpPacket;
 use super::StreamPaused;
 use super::register::ReceiverRegister;
 
+/// Shortest wait before an incomplete video frame is given up. At a 20 ms RTT this
+/// leaves room for about five NACK rounds, so losing a repair or two is survivable.
+const MIN_VIDEO_RECOVERY_WAIT: Duration = Duration::from_millis(150);
+
 /// How many recent packets to remember for placing RED redundant blocks. Must cover the
 /// recovery depth plus some reordering slack.
 const RED_RECENT_PACKETS: usize = 32;
@@ -806,7 +810,7 @@ impl StreamRx {
         received: Instant,
     ) -> Option<Instant> {
         let rtt = self.stats.rtt.unwrap_or(super::register_nack::DEFAULT_RTT);
-        let max_wait = rtt.saturating_mul(3).max(Duration::from_millis(60));
+        let max_wait = rtt.saturating_mul(3).max(MIN_VIDEO_RECOVERY_WAIT);
         let cap = received.checked_add(max_wait);
         if !self.suppress_nack && !range.is_empty() {
             if let Some(register) = &self.register {
@@ -1177,7 +1181,7 @@ mod tests {
     fn video_deadline_bounds_pending_retries_and_incomplete_frames() {
         let mut stream = stream_with(&[(10, 0), (12, 1920)]);
         let now = Instant::now();
-        for (ms, wait) in [(None, 300), (Some(10), 60), (Some(20), 60), (Some(50), 150)] {
+        for (ms, wait) in [(None, 300), (Some(10), 150), (Some(20), 150), (Some(50), 150), (Some(80), 240)] {
             stream.stats.rtt = ms.map(Duration::from_millis);
             for end in [11, 12] {
                 assert_eq!(

@@ -4,6 +4,7 @@ import ImageIO
 
 /// Session-only thumbnails. Never put desktop images in the persistent app icon cache.
 struct DisplayPreviews {
+    static let wallpaperFlag: UInt32 = 1 << 31
     private(set) var id: UInt64?
     private(set) var images: [UInt32: NSImage] = [:]
 
@@ -16,9 +17,11 @@ struct DisplayPreviews {
 
     mutating func clearImages() { images.removeAll() }
 
-    mutating func receive(_ event: ControlEventMessage, displays: [HostDisplayOptionSnapshot]) {
-        guard let id, event.preview_id == id, let selector = event.window_id,
-              displays.contains(where: { $0.windowID == selector }),
+    mutating func receive(_ event: ControlEventMessage, displays: [HostDisplayOptionSnapshot], locked: Bool) {
+        guard let id, event.preview_id == id, let raw = event.window_id,
+              (raw & Self.wallpaperFlag != 0) == locked else { return }
+        let selector = raw & ~Self.wallpaperFlag
+        guard displays.contains(where: { $0.windowID == selector }),
               let encoded = event.image_b64, encoded.utf8.count <= 43_692,
               let data = Data(base64Encoded: encoded), data.count <= 32 * 1024,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
@@ -412,8 +415,8 @@ final class RemotePeerSession: ObservableObject, Identifiable {
                         self.onStateMutated?()
                     }
                 case "display_preview":
-                    guard self.phase.isConnected, !self.hostLockState.isLockedOrFailing else { return }
-                    self.displayPreviews.receive(evt, displays: self.remoteDisplays)
+                    guard self.phase.isConnected else { return }
+                    self.displayPreviews.receive(evt, displays: self.remoteDisplays, locked: self.hostLockState.isLockedOrFailing)
                 case "host_lock_state":
                     let snap = HostLockStateSnapshot(
                         phase: Int(evt.phase ?? 0),
@@ -421,8 +424,10 @@ final class RemotePeerSession: ObservableObject, Identifiable {
                         statusHint: evt.status_hint ?? ""
                     )
                     if self.hostLockState != snap {
+                        if snap.isLockedOrFailing != self.hostLockState.isLockedOrFailing {
+                            self.displayPreviews.clearImages()
+                        }
                         self.hostLockState = snap
-                        if snap.isLockedOrFailing { self.displayPreviews.clearImages() }
                         OpenUULogger.shared.info(
                             "UNLOCK",
                             "[\(self.alias)] host_lock_state phase=\(snap.phase) avail=\(snap.autoUnlockAvailable) hint=\(snap.statusHint)"
@@ -832,11 +837,12 @@ final class RemotePeerSession: ObservableObject, Identifiable {
 
         if MultiWindowCaptureManager.isDesktopWindow(winID) {
             let desktopBid = MultiWindowCaptureManager.desktopBundleID(for: winID)
+            // 关窗后还会收到路上的旧画面，不能凭它把窗口再打开。
+            guard openedBundleIDs.contains(desktopBid) else { return }
             let desktopKey = dockKey(for: desktopBid)
             let desktopTitle = remoteApps.first(where: { $0.bundle_id == MultiWindowCaptureManager.fullDesktopBundleID })?.name
                 ?? L10n.f("device.full_desktop_short", alias)
             let icon = fullDesktopIcon()
-            openedBundleIDs.insert(desktopBid)
             windowToBundleID[winID] = desktopBid
             dockProxyManager.ensureDockIcon(for: desktopKey, title: desktopTitle, compositedIcon: icon)
             bindWindow(winID, to: desktopKey)
@@ -862,6 +868,7 @@ final class RemotePeerSession: ObservableObject, Identifiable {
                 guard let self, !Task.isCancelled else { return }
                 self.earlyFallbackTasks.removeValue(forKey: winID)
                 guard !self.locallyClosedWindows.contains(winID),
+                      !self.openedBundleIDs.isEmpty,
                       self.windowToDockKey[winID] == nil,
                       self.windowToDockKey.isEmpty,
                       let queued = self.earlyUnroutedVideo.removeValue(forKey: winID),
@@ -1627,7 +1634,10 @@ final class RemotePeerSession: ObservableObject, Identifiable {
                     activeDisplayWindowID = matchedDisplay.windowID
                     pushDisplaysToDesktopProxies()
                 }
-                openedBundleIDs.insert(desktopBid)
+                // 不是从本机打开的桌面，之前的画面都没收，要重新要一帧。
+                if openedBundleIDs.insert(desktopBid).inserted {
+                    bridge.requestKeyframe(windowID: item.window_id)
+                }
                 dockProxyManager.ensureDockIcon(for: key, title: dockTitle, compositedIcon: icon)
                 if windowToDockKey[item.window_id] == nil {
                     nextCascadeSlot += 1

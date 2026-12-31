@@ -955,8 +955,8 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     private var currentSelectedDisplayWindowID: UInt32 = MultiWindowCaptureManager.fullDesktopWindowID
     var isHoverBarSuppressed: Bool = false {
         didSet {
-            if isHoverBarSuppressed {
-                updateHoverBar()
+            if oldValue != isHoverBarSuppressed {
+                setHoverBarOpen(false)
             }
         }
     }
@@ -1001,7 +1001,19 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     private var lastTelemetryIPCAt: CFAbsoluteTime = 0
     var onTelemetrySnapshot: ((VideoStreamTelemetry) -> Void)?
     private var hudIdleTimer: Timer?
-    private let hoverHandle = CALayer()
+    private let hoverHandle = HoverHandleView()
+    /// Clicking the handle opens the toolbar at once; resting on it does the same after this delay.
+    static let hoverOpenDelay: TimeInterval = 0.2
+    static let hoverCloseDelay: TimeInterval = 0.6
+    /// How long the toolbar waits for the pointer to come back after a menu closes.
+    static let hoverAdjustDelay: TimeInterval = 1.5
+    private var hoverTimer: Timer?
+    private var hoverRestX: CGFloat = 0
+    private var hoverKeepOpenUntil: TimeInterval = 0
+    /// A click aimed at the handle may land just after the toolbar opened by itself; don't let it hit a button.
+    private var handleClickGuardUntil: TimeInterval = 0
+    /// Set after a click on the remote, so a pointer still resting on the handle does not open the toolbar.
+    private var hoverBlockedByClick = false
     private var lastHoverSentAt: CFAbsoluteTime = 0
     private var pendingDragOutItems: [DragOutItemDescriptor] = []
     private var activeDraggedOutBlobIDs: [String] = []
@@ -1077,12 +1089,9 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
             }
         }
 
-        hoverHandle.isHidden = true
-        hoverHandle.cornerRadius = 2
-        hoverHandle.backgroundColor = NSColor.black.withAlphaComponent(0.55).cgColor
-        hoverHandle.borderWidth = 0.5
-        hoverHandle.borderColor = NSColor.white.withAlphaComponent(0.75).cgColor
-        layer?.addSublayer(hoverHandle)
+        hoverHandle.onOpen = { [weak self] in self?.setHoverBarOpen(true) }
+        addSubview(hoverHandle)
+        hoverBar.onAdjusted = { [weak self] in self?.keepHoverBarOpenAfterAdjusting() }
         hoverBar.isHidden = true
         hoverBar.onCloseClicked = { [weak self] in
             self?.window?.close()
@@ -1308,18 +1317,94 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     }
 
     private func updateHoverBar(at point: NSPoint? = nil) {
-        guard let point, !isFloatingPopover, !isHoverBarSuppressed, bounds.contains(point) else {
-            hoverHandle.isHidden = true
-            hoverBar.isHidden = true
+        guard !isFloatingPopover, !isHoverBarSuppressed else {
+            setHoverBarOpen(false)
+            return
+        }
+        // The topmost pixel row reports y == maxY, which NSRect.contains would reject.
+        guard let point, bounds.insetBy(dx: 0, dy: -1).contains(point) else {
+            hoverBlockedByClick = false
+            hoverHandle.isExpanded = false
+            if hoverBar.isHidden { cancelHoverTimer() } else { scheduleHoverBar(open: false) }
             return
         }
         let depth = bounds.maxY - point.y
-        let centered = abs(point.x - bounds.midX) <= 52
-        // Keep the path from the handle to the controls open without intercepting remote clicks.
-        let approaching = !hoverBar.isHidden && depth <= bounds.maxY - hoverBar.frame.minY + 5
-            && abs(point.x - bounds.midX) <= hoverBar.frame.width / 2 + 5
-        hoverBar.isHidden = !(approaching || (centered && depth <= 8))
-        hoverHandle.isHidden = !hoverBar.isHidden || depth > 32
+        let offset = abs(point.x - bounds.midX)
+        let onHandle = offset <= hoverHandle.frame.width / 2 && depth <= hoverHandle.frame.height
+        if !onHandle { hoverBlockedByClick = false }
+        hoverHandle.isExpanded = depth <= 80
+
+        if hoverBar.isHidden {
+            guard onHandle, !hoverBlockedByClick else {
+                cancelHoverTimer()
+                return
+            }
+            // Sliding along the edge restarts the wait, so heading for a remote tab or menu does not open it.
+            if hoverTimer == nil || abs(point.x - hoverRestX) > 24 {
+                hoverRestX = point.x
+                scheduleHoverBar(open: true)
+            }
+        } else if depth <= bounds.maxY - hoverBar.frame.minY + 24 && offset <= hoverBar.frame.width / 2 + 32 {
+            cancelHoverTimer()
+        } else if hoverTimer == nil {
+            scheduleHoverBar(open: false)
+        }
+    }
+
+    private func scheduleHoverBar(open: Bool) {
+        cancelHoverTimer()
+        let delay = open
+            ? Self.hoverOpenDelay
+            : max(Self.hoverCloseDelay, hoverKeepOpenUntil - ProcessInfo.processInfo.systemUptime)
+        // Default run loop mode: the timer is paused while one of the toolbar's menus is open.
+        hoverTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.hoverTimer = nil
+                if open {
+                    // Never pop up in the middle of a remote drag.
+                    guard !self.isLocalLeftMouseDown else { return }
+                    self.handleClickGuardUntil = ProcessInfo.processInfo.systemUptime + 0.3
+                }
+                self.setHoverBarOpen(open)
+            }
+        }
+    }
+
+    private func cancelHoverTimer() {
+        hoverTimer?.invalidate()
+        hoverTimer = nil
+    }
+
+    private func setHoverBarOpen(_ open: Bool) {
+        cancelHoverTimer()
+        hoverKeepOpenUntil = 0
+        hoverHandle.isHidden = open || isFloatingPopover || isHoverBarSuppressed
+        if hoverBar.isHidden == open {
+            hoverBar.isHidden = !open
+            needsLayout = true
+        }
+    }
+
+    private func keepHoverBarOpenAfterAdjusting() {
+        guard !hoverBar.isHidden, let window else { return }
+        cancelHoverTimer()
+        hoverKeepOpenUntil = ProcessInfo.processInfo.systemUptime + Self.hoverAdjustDelay
+        updateHoverBar(at: convert(window.mouseLocationOutsideOfEventStream, from: nil))
+    }
+
+    private func dismissHoverBarForRemoteClick() {
+        guard !isFloatingPopover, !isHoverBarSuppressed else { return }
+        setHoverBarOpen(false)
+        hoverBlockedByClick = true
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        guard hit != nil, !hoverBar.isHidden,
+              ProcessInfo.processInfo.systemUptime < handleClickGuardUntil,
+              hoverHandle.frame.contains(convert(point, from: superview)) else { return hit }
+        return hoverBar
     }
 
     override func viewDidMoveToWindow() {
@@ -1420,7 +1505,9 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
 
     override func mouseExited(with event: NSEvent) {
         isMouseInside = false
-        updateHoverBar()
+        // In full screen the local menu bar slides over the handle and we get an exit although the pointer never left.
+        let isFullScreen = window?.styleMask.contains(.fullScreen) == true
+        updateHoverBar(at: isFullScreen ? convert(event.locationInWindow, from: nil) : nil)
         NSCursor.arrow.set()
         if remoteWindowID != 0 {
             bridge.sendMouse(windowID: remoteWindowID, x: 0, y: 0, type: 4, modifiers: 0)
@@ -1464,13 +1551,23 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
             renderer.displayLayer.contentsScale = scale
         }
         renderer.displayLayer.frame = backingAlignedRect(bounds, options: .alignAllEdgesNearest)
-        hoverHandle.frame = NSRect(x: bounds.midX - 26, y: bounds.maxY - 6, width: 52, height: 4)
         CATransaction.commit()
+        let handleWidth = min(HoverHandleView.size.width, bounds.width / 2)
+        hoverHandle.frame = NSRect(
+            x: bounds.midX - handleWidth / 2, y: bounds.maxY - HoverHandleView.size.height,
+            width: handleWidth, height: HoverHandleView.size.height)
 
         updateEnhancement()
         let barWidth = min(max(0, bounds.width - 12), max(396, bounds.width * 0.62), 520)
         let barHeight = HoverTitlebarView.height
-        let barTop = desktopNotice.flatMap { $0.isHidden ? nil : $0.frame.minY - 6 } ?? (bounds.height - 40)
+        // Hang from the top edge; in full screen leave room for the local menu bar that reveals there.
+        let isFullScreen = window?.styleMask.contains(.fullScreen) == true
+        var barTop = bounds.height
+        if isFullScreen {
+            barTop -= max(24, NSApp.mainMenu?.menuBarHeight ?? 0) + 6
+            if let notice = desktopNotice, !notice.isHidden { barTop = min(barTop, notice.frame.minY - 6) }
+        }
+        hoverBar.isFlushWithTop = !isFullScreen
         hoverBar.frame = NSRect(
             x: (bounds.width - barWidth) / 2,
             y: max(0, barTop - barHeight),
@@ -1598,7 +1695,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
 
     override func mouseDown(with event: NSEvent) {
         defer { noteInteraction() }
-        updateHoverBar()
+        dismissHoverBarForRemoteClick()
         if window?.firstResponder !== self {
             window?.makeFirstResponder(self)
         }
@@ -1728,6 +1825,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        dismissHoverBarForRemoteClick()
         if window?.firstResponder !== self {
             window?.makeFirstResponder(self)
         }
@@ -1746,6 +1844,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     }
 
     override func otherMouseDown(with event: NSEvent) {
+        dismissHoverBarForRemoteClick()
         if window?.firstResponder !== self {
             window?.makeFirstResponder(self)
         }
@@ -1999,23 +2098,114 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     func characterIndex(for point: NSPoint) -> Int { 0 }
 }
 
-/// Translucent floating titlebar capsule that appears only when hovering the top edge of a proxy window.
-/// Dragging anywhere on the pill moves the window; includes buttons to close the remote window (Cmd+W) or close the local proxy window.
+/// Entry to the toolbar at the top center: a slim grip that grows into a labeled tab as the pointer approaches.
+/// Only left clicks are taken; right clicks and scrolling continue up the responder chain to the remote.
 @MainActor
-private final class HoverTitlebarView: NSVisualEffectView {
+final class HoverHandleView: NSView {
+    static let size = NSSize(width: 120, height: 14)
+    var onOpen: (() -> Void)?
+    var isExpanded = false {
+        didSet { if oldValue != isExpanded { needsDisplay = true } }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let pill = isExpanded ? bounds : NSRect(x: bounds.midX - 28, y: bounds.maxY - 5, width: 56, height: 5)
+        let radius: CGFloat = isExpanded ? 7 : 2.5
+        // Extend past the top so only the bottom corners look rounded.
+        let shape = NSRect(x: pill.minX + 0.5, y: pill.minY + 0.5, width: pill.width - 1, height: pill.height + radius)
+        let path = NSBezierPath(roundedRect: shape, xRadius: radius, yRadius: radius)
+        NSColor(srgbRed: 0.11, green: 0.11, blue: 0.13, alpha: isExpanded ? 0.97 : 0.6).setFill()
+        path.fill()
+        NSColor.white.withAlphaComponent(isExpanded ? 0.3 : 0.55).setStroke()
+        path.stroke()
+        guard isExpanded else { return }
+        let config = NSImage.SymbolConfiguration(pointSize: 9, weight: .bold)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [.white]))
+        for (name, x) in [("slider.horizontal.3", bounds.midX - 9), ("chevron.down", bounds.midX + 9)] {
+            guard let icon = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+                .withSymbolConfiguration(config) else { continue }
+            icon.draw(in: NSRect(x: x - icon.size.width / 2, y: bounds.midY - icon.size.height / 2,
+                                 width: icon.size.width, height: icon.size.height))
+        }
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func mouseDown(with event: NSEvent) { onOpen?() }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityLabel() -> String? { L10n.t("proxy.open_bar_a11y") }
+    override func accessibilityPerformPress() -> Bool {
+        onOpen?()
+        return true
+    }
+}
+
+/// Borderless toolbar button with hover / pressed feedback.
+@MainActor
+private final class HoverBarButton: NSButton {
+    static let plainFill = NSColor.white.withAlphaComponent(0)
+    static let menuFill = NSColor.white.withAlphaComponent(0.12)
+    static let exitFill = NSColor(srgbRed: 0.78, green: 0.16, blue: 0.15, alpha: 1)
+
+    var fill = HoverBarButton.plainFill { didSet { refreshFill() } }
+    private var isHovered = false { didSet { refreshFill() } }
+    private var isPressed = false { didSet { refreshFill() } }
+    private var hoverArea: NSTrackingArea?
+
+    private func refreshFill() {
+        let lift: CGFloat = isPressed ? 0.26 : (isHovered ? 0.14 : 0)
+        layer?.backgroundColor = (fill.blended(withFraction: lift, of: .white) ?? fill).cgColor
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { isHovered = true }
+    override func mouseExited(with event: NSEvent) { isHovered = false }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        isHovered = false
+    }
+
+    // Take the first click even when the window is inactive.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        isPressed = true
+        super.mouseDown(with: event) // returns once the button is released
+        isPressed = false
+    }
+}
+
+/// Dark toolbar opened from the handle at the top edge of a proxy window.
+/// The background is nearly opaque on purpose: vibrancy turns light gray over bright remote content and washes out the controls.
+/// Dragging an empty area moves the window; includes buttons to close the remote window (Cmd+W) or close the local proxy window.
+@MainActor
+final class HoverTitlebarView: NSView {
     static let height: CGFloat = 36
+    static let buttonInset: CGFloat = 5
     private let titleLabel = NSTextField(labelWithString: "")
-    private let closeRemoteButton = NSButton()
-    private let windowsKeysButton = NSButton()
-    private let displayButton = NSButton()
-    private let shortcutCaptureButton = NSButton()
-    private let mouseModeButton = NSButton()
-    private let dockToggleButton = NSButton()
-    private let qualityButton = NSButton()
-    private let hostScreenButton = NSButton()
-    private let muteButton = NSButton()
-    private let closeButton = NSButton()
+    private let closeRemoteButton = HoverBarButton()
+    private let windowsKeysButton = HoverBarButton()
+    private let displayButton = HoverBarButton()
+    private let shortcutCaptureButton = HoverBarButton()
+    private let mouseModeButton = HoverBarButton()
+    private let dockToggleButton = HoverBarButton()
+    private let qualityButton = HoverBarButton()
+    private let hostScreenButton = HoverBarButton()
+    private let muteButton = HoverBarButton()
+    private let closeButton = HoverBarButton()
     weak var dragTargetWindow: NSWindow?
+    /// Fired after a setting was changed or its menu was closed.
+    var onAdjusted: (() -> Void)?
     var onCloseClicked: (() -> Void)?
     var onCloseRemoteClicked: (() -> Void)?
     var onMuteClicked: (() -> Void)?
@@ -2028,146 +2218,62 @@ private final class HoverTitlebarView: NSVisualEffectView {
 
     init() {
         super.init(frame: .zero)
-        material = .hudWindow
         appearance = NSAppearance(named: .darkAqua)
-        blendingMode = .withinWindow
-        state = .active
         wantsLayer = true
         layer?.cornerRadius = 12
-        layer?.masksToBounds = true
-        layer?.borderWidth = 0.5
-        layer?.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
+        layer?.backgroundColor = NSColor(srgbRed: 0.11, green: 0.11, blue: 0.13, alpha: 0.97).cgColor
+        layer?.borderWidth = 1
+        layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
 
         titleLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
         titleLabel.textColor = .labelColor
         titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.alignment = .center
         addSubview(titleLabel)
 
-        closeRemoteButton.bezelStyle = .inline
-        closeRemoteButton.isBordered = false
-        closeRemoteButton.imagePosition = .imageLeading
-        closeRemoteButton.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
-        closeRemoteButton.contentTintColor = .systemRed
-        closeRemoteButton.refusesFirstResponder = true
-        closeRemoteButton.target = self
-        closeRemoteButton.action = #selector(handleCloseRemote)
-        addSubview(closeRemoteButton)
-
-        windowsKeysButton.bezelStyle = .inline
-        windowsKeysButton.isBordered = false
-        windowsKeysButton.imagePosition = .imageLeading
-        windowsKeysButton.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
-        windowsKeysButton.contentTintColor = .labelColor
-        windowsKeysButton.wantsLayer = true
-        windowsKeysButton.layer?.cornerRadius = 7
-        windowsKeysButton.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.11).cgColor
-        windowsKeysButton.layer?.borderWidth = 0.5
-        windowsKeysButton.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
-        windowsKeysButton.refusesFirstResponder = true
-        windowsKeysButton.isHidden = true
-        windowsKeysButton.target = self
-        windowsKeysButton.action = #selector(handleWindowsKeysMenu)
-        addSubview(windowsKeysButton)
-
-        displayButton.bezelStyle = .inline
-        displayButton.isBordered = false
-        displayButton.imagePosition = .imageLeading
-        displayButton.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
-        displayButton.contentTintColor = .labelColor
-        displayButton.wantsLayer = true
-        displayButton.layer?.cornerRadius = 7
-        displayButton.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.11).cgColor
-        displayButton.layer?.borderWidth = 0.5
-        displayButton.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
-        displayButton.refusesFirstResponder = true
-        displayButton.isHidden = true
-        displayButton.target = self
-        displayButton.action = #selector(handleDisplayMenu)
-        addSubview(displayButton)
-
-        shortcutCaptureButton.bezelStyle = .inline
-        shortcutCaptureButton.isBordered = false
-        shortcutCaptureButton.title = ""
-        shortcutCaptureButton.imagePosition = .imageOnly
-        shortcutCaptureButton.contentTintColor = .secondaryLabelColor
-        shortcutCaptureButton.refusesFirstResponder = true
-        shortcutCaptureButton.isHidden = true
-        shortcutCaptureButton.target = self
-        shortcutCaptureButton.action = #selector(handleToggleShortcutCapture)
-        addSubview(shortcutCaptureButton)
-
-        mouseModeButton.bezelStyle = .inline
-        mouseModeButton.isBordered = false
-        mouseModeButton.title = ""
-        mouseModeButton.imagePosition = .imageOnly
-        mouseModeButton.contentTintColor = .controlAccentColor
-        mouseModeButton.refusesFirstResponder = true
-        mouseModeButton.isHidden = false
-        mouseModeButton.target = self
-        mouseModeButton.action = #selector(handleToggleMouseMode)
-        addSubview(mouseModeButton)
-
-        dockToggleButton.bezelStyle = .inline
-        dockToggleButton.isBordered = false
-        dockToggleButton.title = ""
-        dockToggleButton.imagePosition = .imageOnly
-        dockToggleButton.contentTintColor = .secondaryLabelColor
-        dockToggleButton.refusesFirstResponder = true
-        dockToggleButton.target = self
-        dockToggleButton.action = #selector(handleToggleDock)
-        addSubview(dockToggleButton)
-
-        qualityButton.bezelStyle = .inline
-        qualityButton.isBordered = false
-        qualityButton.imagePosition = .imageLeading
-        qualityButton.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
-        qualityButton.contentTintColor = .labelColor
-        qualityButton.wantsLayer = true
-        qualityButton.layer?.cornerRadius = 7
-        qualityButton.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.10).cgColor
-        qualityButton.layer?.borderWidth = 0.5
-        qualityButton.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
-        qualityButton.refusesFirstResponder = true
-        qualityButton.target = self
-        qualityButton.action = #selector(handleQualityMenu)
-        addSubview(qualityButton)
-
-        hostScreenButton.bezelStyle = .inline
-        hostScreenButton.isBordered = false
-        hostScreenButton.title = ""
-        hostScreenButton.imagePosition = .imageOnly
-        hostScreenButton.contentTintColor = .secondaryLabelColor
-        hostScreenButton.refusesFirstResponder = true
-        hostScreenButton.isHidden = true
-        hostScreenButton.target = self
-        hostScreenButton.action = #selector(handleHostScreenClicked)
-        addSubview(hostScreenButton)
-
-        muteButton.bezelStyle = .inline
-        muteButton.isBordered = false
-        muteButton.title = ""
-        muteButton.imagePosition = .imageOnly
-        muteButton.contentTintColor = .systemGreen
-        muteButton.refusesFirstResponder = true
-        muteButton.target = self
-        muteButton.action = #selector(handleMute)
-        addSubview(muteButton)
-
-        closeButton.bezelStyle = .inline
-        closeButton.isBordered = false
-        closeButton.imagePosition = .imageLeading
-        closeButton.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
-        closeButton.contentTintColor = .secondaryLabelColor
-        closeButton.refusesFirstResponder = true
-        closeButton.target = self
-        closeButton.action = #selector(handleClose)
-        addSubview(closeButton)
-
-        for button in [closeRemoteButton, windowsKeysButton, displayButton, qualityButton, closeButton] {
+        let actions: [(HoverBarButton, Selector)] = [
+            (closeRemoteButton, #selector(handleCloseRemote)),
+            (windowsKeysButton, #selector(handleWindowsKeysMenu)),
+            (displayButton, #selector(handleDisplayMenu)),
+            (shortcutCaptureButton, #selector(handleToggleShortcutCapture)),
+            (mouseModeButton, #selector(handleToggleMouseMode)),
+            (dockToggleButton, #selector(handleToggleDock)),
+            (qualityButton, #selector(handleQualityMenu)),
+            (hostScreenButton, #selector(handleHostScreenClicked)),
+            (muteButton, #selector(handleMute)),
+            (closeButton, #selector(handleClose)),
+        ]
+        for (button, action) in actions {
+            button.title = ""
+            button.bezelStyle = .inline
+            button.isBordered = false
+            button.imagePosition = .imageOnly
             button.imageHugsTitle = true
+            button.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+            button.contentTintColor = .labelColor
+            button.wantsLayer = true
+            button.layer?.cornerRadius = 7
+            button.refusesFirstResponder = true
+            button.target = self
+            button.action = action
+            addSubview(button)
+        }
+        for button in [windowsKeysButton, displayButton, qualityButton] {
+            button.fill = HoverBarButton.menuFill
+        }
+        closeRemoteButton.contentTintColor = .systemRed
+        for button in [windowsKeysButton, displayButton, shortcutCaptureButton, hostScreenButton] {
+            button.isHidden = true
         }
         refreshLocalizedStrings()
+    }
+
+    /// Square top corners while the bar hangs from the window's top edge.
+    var isFlushWithTop = false {
+        didSet {
+            guard oldValue != isFlushWithTop else { return }
+            let bottom: CACornerMask = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+            layer?.maskedCorners = isFlushWithTop ? bottom : bottom.union([.layerMinXMaxYCorner, .layerMaxXMaxYCorner])
+        }
     }
 
     private var currentMuted = false
@@ -2218,12 +2324,10 @@ private final class HoverTitlebarView: NSVisualEffectView {
 
     func setDetached(_ detached: Bool) {
         currentDetached = detached
-        blendingMode = detached ? .behindWindow : .withinWindow
         let symName = detached ? "chevron.down.2" : "chevron.up.2"
         let a11y = detached ? L10n.t("proxy.dock_bar_inside_a11y") : L10n.t("proxy.dock_bar_above_a11y")
         let cfg = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)
         dockToggleButton.image = NSImage(systemSymbolName: symName, accessibilityDescription: a11y)?.withSymbolConfiguration(cfg)
-        dockToggleButton.contentTintColor = detached ? .controlAccentColor : .secondaryLabelColor
         dockToggleButton.toolTip = detached ? L10n.t("proxy.dock_bar_inside_tip") : L10n.t("proxy.dock_bar_above_tip")
     }
 
@@ -2233,7 +2337,7 @@ private final class HoverTitlebarView: NSVisualEffectView {
             systemSymbolName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
             accessibilityDescription: muted ? L10n.t("proxy.audio_unmute_a11y") : L10n.t("proxy.audio_mute_a11y")
         )
-        muteButton.contentTintColor = muted ? .secondaryLabelColor : .systemGreen
+        muteButton.contentTintColor = muted ? .systemOrange : .labelColor
         muteButton.toolTip = muted ? L10n.t("proxy.audio_off_tip") : L10n.t("proxy.audio_on_tip")
     }
 
@@ -2263,7 +2367,6 @@ private final class HoverTitlebarView: NSVisualEffectView {
             accessibilityDescription: L10n.t("proxy.quality_btn_a11y")
         )?.withSymbolConfiguration(cfg)
         qualityButton.title = " " + mode.shortLabel + " ▾"
-        qualityButton.contentTintColor = (mode == .high) ? .controlAccentColor : .labelColor
         qualityButton.toolTip = L10n.f("proxy.quality_btn_tip", mode.shortLabel, mode.detailLabel)
         needsLayout = true
     }
@@ -2320,7 +2423,7 @@ private final class HoverTitlebarView: NSVisualEffectView {
                 NSImage(systemSymbolName: "iphone.slash", accessibilityDescription: L10n.t("proxy.phone_screen_off_lan_only_tip"))
                     ?? NSImage(systemSymbolName: "moon", accessibilityDescription: L10n.t("proxy.phone_screen_off_lan_only_tip"))
             )?.withSymbolConfiguration(cfg)
-            hostScreenButton.contentTintColor = .tertiaryLabelColor
+            hostScreenButton.contentTintColor = .secondaryLabelColor
             hostScreenButton.alphaValue = 0.65
             hostScreenButton.toolTip = L10n.t("proxy.phone_screen_off_lan_only_tip")
         } else if !currentHostScreenPower.allowedByHost {
@@ -2328,7 +2431,7 @@ private final class HoverTitlebarView: NSVisualEffectView {
                 NSImage(systemSymbolName: "iphone", accessibilityDescription: L10n.t("proxy.phone_screen_off_disabled_host_tip"))
                     ?? NSImage(systemSymbolName: "moon", accessibilityDescription: L10n.t("proxy.phone_screen_off_disabled_host_tip"))
             )?.withSymbolConfiguration(cfg)
-            hostScreenButton.contentTintColor = .tertiaryLabelColor
+            hostScreenButton.contentTintColor = .secondaryLabelColor
             hostScreenButton.alphaValue = 0.65
             hostScreenButton.toolTip = L10n.t("proxy.phone_screen_off_disabled_host_tip")
         } else {
@@ -2336,7 +2439,7 @@ private final class HoverTitlebarView: NSVisualEffectView {
                 NSImage(systemSymbolName: "iphone", accessibilityDescription: L10n.t("proxy.phone_screen_off_tip"))
                     ?? NSImage(systemSymbolName: "moon", accessibilityDescription: L10n.t("proxy.phone_screen_off_tip"))
             )?.withSymbolConfiguration(cfg)
-            hostScreenButton.contentTintColor = .secondaryLabelColor
+            hostScreenButton.contentTintColor = .labelColor
             hostScreenButton.alphaValue = 1.0
             hostScreenButton.toolTip = L10n.t("proxy.phone_screen_off_tip")
         }
@@ -2360,7 +2463,7 @@ private final class HoverTitlebarView: NSVisualEffectView {
         closeButton.toolTip = isDesktop
             ? L10n.t("proxy.exit_remote_tip")
             : L10n.t("proxy.close_stream_tip")
-        closeButton.contentTintColor = isDesktop ? .systemRed : .secondaryLabelColor
+        closeButton.fill = isDesktop ? HoverBarButton.exitFill : HoverBarButton.plainFill
         needsLayout = true
     }
 
@@ -2385,11 +2488,11 @@ private final class HoverTitlebarView: NSVisualEffectView {
             let position: NSControl.ImagePosition = showCaption ? .imageLeading : .imageOnly
             if button.imagePosition != position { button.imagePosition = position }
             if button === leading {
-                button.frame = NSRect(x: left, y: 4, width: width, height: 28)
+                button.frame = NSRect(x: left, y: Self.buttonInset, width: width, height: bounds.height - Self.buttonInset * 2)
                 left += width + gap
             } else {
                 right -= width
-                button.frame = NSRect(x: right, y: 4, width: width, height: 28)
+                button.frame = NSRect(x: right, y: Self.buttonInset, width: width, height: bounds.height - Self.buttonInset * 2)
                 right -= gap
             }
         }
@@ -2423,6 +2526,11 @@ private final class HoverTitlebarView: NSVisualEffectView {
         }
     }
 
+    private func popUp(_ menu: NSMenu, below button: NSButton) {
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: button)
+        onAdjusted?()
+    }
+
     @objc private func handleClose() {
         onCloseClicked?()
     }
@@ -2433,6 +2541,7 @@ private final class HoverTitlebarView: NSVisualEffectView {
 
     @objc private func handleMute() {
         onMuteClicked?()
+        onAdjusted?()
     }
 
     @objc private func handleDisplayMenu() {
@@ -2456,8 +2565,7 @@ private final class HoverTitlebarView: NSVisualEffectView {
             item.state = (display.windowID == currentSelectedDisplayWindowID) ? .on : .off
             menu.addItem(item)
         }
-        let anchor = NSPoint(x: 0, y: -4)
-        menu.popUp(positioning: nil, at: anchor, in: displayButton)
+        popUp(menu, below: displayButton)
     }
 
     @objc private func handleDisplayMenuItem(_ sender: NSMenuItem) {
@@ -2479,8 +2587,7 @@ private final class HoverTitlebarView: NSVisualEffectView {
             item.state = (mode == currentQualityMode) ? .on : .off
             menu.addItem(item)
         }
-        let anchor = NSPoint(x: 0, y: -4)
-        menu.popUp(positioning: nil, at: anchor, in: qualityButton)
+        popUp(menu, below: qualityButton)
     }
 
     @objc private func handleQualityMenuItem(_ sender: NSMenuItem) {
@@ -2492,6 +2599,7 @@ private final class HoverTitlebarView: NSVisualEffectView {
     @objc private func handleHostScreenClicked() {
         if currentHostScreenPower.screenOffActive {
             onRequestHostScreenOff?(false)
+            onAdjusted?()
             return
         }
         if !currentHostScreenPower.physicalLan || !currentHostScreenPower.allowedByHost {
@@ -2502,10 +2610,11 @@ private final class HoverTitlebarView: NSVisualEffectView {
             let item = NSMenuItem(title: reason, action: nil, keyEquivalent: "")
             item.isEnabled = false
             menu.addItem(item)
-            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: hostScreenButton)
+            popUp(menu, below: hostScreenButton)
             return
         }
         onRequestHostScreenOff?(true)
+        onAdjusted?()
     }
 
     @objc private func handleToggleDock() {
@@ -2514,12 +2623,14 @@ private final class HoverTitlebarView: NSVisualEffectView {
 
     @objc private func handleToggleShortcutCapture() {
         onToggleShortcutCaptureClicked?()
+        onAdjusted?()
     }
 
     @objc private func handleToggleMouseMode() {
         let next: SingleWindowMouseMode = (currentMouseMode == .full) ? .silent : .full
         setMouseMode(next)
         onSelectMouseMode?(next)
+        onAdjusted?()
     }
 
     @objc private func handleWindowsKeysMenu() {
@@ -2544,8 +2655,7 @@ private final class HoverTitlebarView: NSVisualEffectView {
         addItem("Ctrl + V  (\(L10n.t("proxy.win_key_paste")))", symbol: "doc.on.clipboard", action: .paste)
         addItem(L10n.t("proxy.win_key_type_clipboard"), symbol: "keyboard", action: .typeClipboard)
 
-        let anchor = NSPoint(x: 0, y: -4)
-        menu.popUp(positioning: nil, at: anchor, in: windowsKeysButton)
+        popUp(menu, below: windowsKeysButton)
     }
 
     @objc private func handleQuickKeyItem(_ sender: NSMenuItem) {

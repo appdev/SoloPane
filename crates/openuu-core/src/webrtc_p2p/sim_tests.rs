@@ -6,7 +6,7 @@
 //! cap, base propagation delay, deterministic random loss, periodic burst loss, and custom drop
 //! predicates).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -33,8 +33,9 @@ use super::rtp_video::{
     sdp_supports_rtp_video, FrameMeta, RtpVideoReceiver, SlotTable, RTP_VIDEO_SLOTS,
 };
 use super::{
-    apply_twcc_estimate, chunk_dc_message, new_str0m_rtc_at, receive_rtp_video, rtp_video_budget,
-    send_rtp_video, ChunkReassembler, RtpSendOutcome, DC_KIND_VIDEO, DC_LABEL_CONTROL,
+    apply_twcc_estimate, chunk_dc_message, evaluate_host_pli, new_str0m_rtc_at, receive_rtp_video,
+    rtp_video_budget, send_rtp_video, update_encode_pause, ChunkReassembler, HostPliDecision, LastHostIdr,
+    RtpSendOutcome, DC_KIND_VIDEO, DC_LABEL_CONTROL,
     DC_LABEL_MEDIA, SCTP_MAX_BUFFERED_BYTES,
 };
 
@@ -699,9 +700,9 @@ fn sim_low_fps_missing_packet_requests_pli_before_next_frame() {
     sim.send_video(make_annexb_frame(VideoCodec::H264, false, 1, ts, 8_000));
     sim.advance(Duration::from_millis(5));
     sim.h2c.loss_rate = 1.0; // deny repair while the sender is idle
-    sim.advance(Duration::from_millis(63));
+    sim.advance(Duration::from_millis(153));
     assert!(sim.pli_sent.is_empty());
-    sim.advance(Duration::from_millis(6)); // 10 ms propagation + ~60 ms reassembly
+    sim.advance(Duration::from_millis(6)); // 10 ms propagation + ~150 ms reassembly
     assert_eq!(sim.pli_sent.get(&1), Some(&1), "RTT={:?}", sim.ingress.last().and_then(|s| s.rtt));
     sim.advance(Duration::from_millis(14));
     assert_eq!(sim.host_kf_requests.get(&1), Some(&1));
@@ -718,7 +719,9 @@ fn sim_loss_stats_reach_window_smoothness() {
             _ => 0.0,
         };
         let idr = i == 0 || sim.host_kf_requests.remove(&1).is_some();
-        sim.send_video(make_annexb_frame(VideoCodec::H264, idr, 1, 1_750_000_000_000 + i * 33_333, 12_000));
+        // The burst must span more packets than the 1000-packet NACK window.
+        let bytes = if (90..=116).contains(&i) { 60_000 } else { 12_000 };
+        sim.send_video(make_annexb_frame(VideoCodec::H264, idr, 1, 1_750_000_000_000 + i * 33_333, bytes));
         sim.advance(Duration::from_millis(33));
     }
     let last = sim.ingress.last().unwrap();
@@ -763,10 +766,10 @@ fn sim_burst_loss_isolates_pli_to_affected_window() {
         ts_us += 33_333;
     }
 
-    // Drop every packet during a 900ms burst while ONLY win 1 sends (exceeds NACK recovery window so PLI fires).
+    // Drop every packet during a 900ms burst while ONLY win 1 sends (exceeds the 1000-packet NACK window so PLI fires).
     sim.h2c.loss_rate = 1.0;
     for _ in 0..27u64 {
-        sim.send_video(make_annexb_frame(VideoCodec::H264, false, 1, ts_us, 8_000));
+        sim.send_video(make_annexb_frame(VideoCodec::H264, false, 1, ts_us, 60_000));
         sim.advance(Duration::from_millis(33));
         ts_us += 33_333;
     }
@@ -1227,4 +1230,282 @@ fn sim_slow_large_idr_survives_mid_frame_loss_without_pli_storm() {
             .any(|(_, f)| f.is_keyframe() && f.payload.len() >= 100_000),
         "100 KB IDR must complete and be delivered intact"
     );
+}
+
+const WEAK_SEEDS: u64 = 8;
+const WEAK_SECS: u64 = 60;
+const WEAK_FPS: u64 = 30;
+/// 直连编码上限，和主机端一致。
+const WEAK_ENCODER_CAP_KBPS: u32 = 10_000;
+
+#[derive(Default)]
+struct WeakRun {
+    sent: usize,
+    shown: usize,
+    latency_ms: Vec<u64>,
+    /// 超过 100ms 的画面间隔，(毫秒, 是否靠关键帧才恢复)。
+    stalls: Vec<(u64, bool)>,
+    plis: u32,
+    idrs: u32,
+    kbps: Vec<u32>,
+    dropped_queue: u64,
+}
+
+/// 单窗口 30fps，链路 30Mbps。先无丢包预热 5 秒，再双向随机丢包 `secs` 秒。
+/// `small_recovery` 把恢复用的关键帧缩到普通帧大小，用来估算长期参考帧的收益上限。
+fn weak_network_run(loss: f64, rtt_ms: u64, seed: u64, secs: u64, small_recovery: bool) -> WeakRun {
+    let mut sim = SimPair::new(30_000_000, 1_000_000, Duration::from_millis(rtt_ms / 2), true);
+    sim.h2c.rng = 0x9e37_79b9_7f4a_7c15u64.wrapping_mul(2 * seed + 1);
+    sim.c2h.rng = 0xd1b5_4a32_d192_ed03u64.wrapping_mul(2 * seed + 1);
+
+    let mut run = WeakRun::default();
+    let mut sent_at: HashMap<u64, Instant> = HashMap::new();
+    let mut last_idr: Option<LastHostIdr> = None;
+    let mut last_forward: Option<Instant> = None;
+    let mut need_idr = true;
+    let t0 = sim.now;
+    let warmup = 5 * WEAK_FPS;
+    let mut measure_from = t0;
+    let mut pli_before = 0;
+    let mut queue_before = 0;
+
+    for i in 0..warmup + secs * WEAK_FPS {
+        if i == warmup {
+            sim.h2c.loss_rate = loss;
+            sim.c2h.loss_rate = loss;
+            measure_from = sim.now;
+            pli_before = sim.pli_sent.values().sum();
+            queue_before = sim.h2c.dropped_queue;
+        }
+        let kbps = sim
+            .rtp_rate
+            .current_total_kbps()
+            .unwrap_or(WEAK_ENCODER_CAP_KBPS)
+            .min(WEAK_ENCODER_CAP_KBPS);
+        let p_bytes = (kbps as usize * 1000 / 8 / WEAK_FPS as usize).max(2_000);
+        let ts = 1_750_000_000_000 + i * 1_000_000 / WEAK_FPS;
+        let idr = std::mem::take(&mut need_idr);
+        let bytes = if idr && !(small_recovery && i > 0) {
+            (p_bytes * 4).clamp(40_000, 165_000)
+        } else {
+            p_bytes
+        };
+        if idr {
+            last_idr = Some(LastHostIdr { sent_at: sim.now, bytes });
+        }
+        if i >= warmup {
+            run.sent += 1;
+            run.idrs += idr as u32;
+            run.kbps.push(kbps);
+        }
+        sent_at.insert(ts, sim.now);
+        sim.send_video(make_annexb_frame(VideoCodec::H264, idr, 1, ts, bytes));
+
+        // 按 5ms 推进，主机收到 PLI 后用正式代码的冷却规则决定要不要出关键帧。
+        let next = t0 + Duration::from_micros((i + 1) * 1_000_000 / WEAK_FPS);
+        while sim.now < next {
+            sim.advance(Duration::from_millis(5).min(next - sim.now));
+            if sim.host_kf_requests.remove(&1).is_none() {
+                continue;
+            }
+            let now = sim.now;
+            let mid = sim.slots.mid_for(1, true, now).unwrap();
+            let unsent = last_idr.is_some_and(|idr| {
+                sim.host
+                    .direct_api()
+                    .stream_tx_by_mid(mid, None)
+                    .and_then(|tx| tx.queue_info())
+                    .is_some_and(|q| {
+                        q.created_at() >= idr.sent_at
+                            && q.packet_count() > 0
+                            && q.first_unsent()
+                                .is_some_and(|f| f <= idr.sent_at + Duration::from_millis(5))
+                    })
+            });
+            let (decision, wait) = evaluate_host_pli(last_idr, unsent, kbps, now);
+            if decision == HostPliDecision::Forward
+                && last_forward.is_none_or(|t| now.saturating_duration_since(t) >= wait)
+            {
+                last_forward = Some(now);
+                need_idr = true;
+            }
+        }
+    }
+
+    let mut prev = measure_from;
+    for (at, frame) in &sim.received_rtp_frames {
+        if *at < measure_from {
+            continue;
+        }
+        run.shown += 1;
+        run.latency_ms.push((*at - sent_at[&frame.timestamp_us]).as_millis() as u64);
+        let gap = (*at - prev).as_millis() as u64;
+        if gap > 100 {
+            run.stalls.push((gap, frame.is_keyframe()));
+        }
+        prev = *at;
+    }
+    let tail = (sim.now - prev).as_millis() as u64;
+    if tail > 100 {
+        run.stalls.push((tail, true));
+    }
+    run.plis = sim.pli_sent.values().sum::<u32>() - pli_before;
+    run.dropped_queue = sim.h2c.dropped_queue - queue_before;
+    run
+}
+
+/// 重传包也会丢。NACK 窗口太小或缺帧放弃太早时，这些场景会掉到 6~16 帧。
+#[test]
+fn sim_random_loss_keeps_frame_rate_when_repairs_are_lost() {
+    const SECS: u64 = 20;
+    std::thread::scope(|s| {
+        for (loss, rtt_ms) in [(0.03, 20), (0.03, 100), (0.10, 20)] {
+            s.spawn(move || {
+                let shown: usize = (0..3)
+                    .map(|seed| weak_network_run(loss, rtt_ms, seed, SECS, false).shown)
+                    .sum();
+                let fps = shown as f64 / (3 * SECS) as f64;
+                assert!(fps >= 25.0, "loss={loss} rtt={rtt_ms}ms fps={fps:.1}");
+            });
+        }
+    });
+}
+
+/// 带宽从 30Mbps 掉到 3Mbps，编码器 300ms 后才跟上新码率。返回掉速后的 (到达帧数, 画面延迟)。
+fn bandwidth_drop_run(pause: bool) -> (usize, Vec<u64>) {
+    let mut sim = SimPair::new(30_000_000, 250_000, Duration::from_millis(25), true);
+    let mut paused = HashSet::new();
+    let mut sent_at = HashMap::new();
+    let mut rates = VecDeque::from(vec![WEAK_ENCODER_CAP_KBPS; 9]);
+    let mut need_idr = true;
+    let mut dropped_at = sim.now;
+    for i in 0..15 * WEAK_FPS {
+        if i == 5 * WEAK_FPS {
+            sim.h2c.bandwidth_bps = 3_000_000;
+            dropped_at = sim.now;
+        }
+        rates.push_back(sim.rtp_rate.current_total_kbps().unwrap_or(WEAK_ENCODER_CAP_KBPS).min(WEAK_ENCODER_CAP_KBPS));
+        let bytes = rates.pop_front().unwrap() as usize * 1000 / 8 / WEAK_FPS as usize;
+        update_encode_pause(&mut sim.host, &sim.slots, &mut paused, sim.now);
+        if !(pause && paused.contains(&1)) {
+            let ts = 1_750_000_000_000 + i * 1_000_000 / WEAK_FPS;
+            let idr = std::mem::take(&mut need_idr);
+            sent_at.insert(ts, sim.now);
+            sim.send_video(make_annexb_frame(VideoCodec::H264, idr, 1, ts, bytes.max(2_000)));
+        }
+        for _ in 0..6 {
+            sim.advance(Duration::from_micros(1_000_000 / WEAK_FPS / 6));
+            need_idr |= sim.host_kf_requests.remove(&1).is_some();
+        }
+    }
+    let mut latency: Vec<u64> = sim
+        .received_rtp_frames
+        .iter()
+        .filter(|(at, _)| *at >= dropped_at)
+        .map(|(at, f)| (*at - sent_at[&f.timestamp_us]).as_millis() as u64)
+        .collect();
+    latency.sort_unstable();
+    (latency.len(), latency)
+}
+
+/// 积压时继续编码只会让后面的画面越排越久，跳过几帧后延迟应该很快回落。
+#[test]
+fn sim_encode_pause_keeps_latency_low_after_bandwidth_drop() {
+    let p95 = |l: &[u64]| l[(l.len() - 1) * 95 / 100];
+    let (_, before) = bandwidth_drop_run(false);
+    let (shown, after) = bandwidth_drop_run(true);
+    assert!(p95(&before) >= 400, "scenario no longer builds a backlog: {}ms", p95(&before));
+    assert!(p95(&after) <= 150, "p95={}ms", p95(&after));
+    assert!(shown >= 10 * WEAK_FPS as usize * 8 / 10, "shown={shown}");
+}
+
+/// 队列发完、窗口关闭后都必须解除暂停，否则画面会一直停住。
+#[test]
+fn sim_encode_pause_clears_after_drain_and_window_close() {
+    let mut sim = SimPair::new(2_000_000, 1_000_000, Duration::from_millis(10), true);
+    let mut paused = HashSet::new();
+    let ts = 1_750_000_000_000;
+    sim.send_video(make_annexb_frame(VideoCodec::H264, true, 1, ts, 20_000));
+    sim.advance(Duration::from_millis(500));
+    for i in 1..=20 {
+        sim.send_video(make_annexb_frame(VideoCodec::H264, false, 1, ts + i, 100_000));
+    }
+    sim.advance(Duration::from_millis(150));
+    update_encode_pause(&mut sim.host, &sim.slots, &mut paused, sim.now);
+    assert!(paused.contains(&1), "2 MB backlog must pause the window");
+
+    let mut closed = paused.clone();
+    let mut slots = std::mem::take(&mut sim.slots);
+    slots.release_window(1);
+    update_encode_pause(&mut sim.host, &slots, &mut closed, sim.now);
+    assert!(closed.is_empty(), "closed window must not stay paused");
+
+    slots.mid_for(1, true, sim.now).unwrap();
+    sim.slots = slots;
+    for _ in 0..6000 {
+        sim.advance(Duration::from_millis(5));
+        update_encode_pause(&mut sim.host, &sim.slots, &mut paused, sim.now);
+        if paused.is_empty() {
+            return;
+        }
+    }
+    panic!("window stayed paused after the queue should have drained");
+}
+
+/// 弱网基线，只出数据，不设阈值：
+/// `cargo test --release -p openuu-core --lib sim_weak_network_baseline -- --ignored --nocapture`
+#[test]
+#[ignore = "弱网基线，手动运行"]
+fn sim_weak_network_baseline() {
+    println!("loss rtt  recovery | fps   lat50 lat95 lat99 | stalls/min rtx/idr | stall_ms/min rtx/idr | max_ms | pli/min idr/min | kbps50 kbps_min qdrop");
+    for small in [false, true] {
+        for rtt_ms in [20, 100] {
+            for loss in [0.0, 0.01, 0.03, 0.10] {
+                if small && loss < 0.03 {
+                    continue;
+                }
+                let runs: Vec<WeakRun> = std::thread::scope(|s| {
+                    let jobs: Vec<_> = (0..WEAK_SEEDS)
+                        .map(|seed| s.spawn(move || weak_network_run(loss, rtt_ms, seed, WEAK_SECS, small)))
+                        .collect();
+                    jobs.into_iter().map(|j| j.join().unwrap()).collect()
+                });
+                let per_min = |n: f64| n * 60.0 / (WEAK_SEEDS * WEAK_SECS) as f64;
+                let pick = |idr: bool| {
+                    runs.iter()
+                        .flat_map(|r| &r.stalls)
+                        .filter(|s| s.1 == idr)
+                        .fold((0.0, 0.0), |a, s| (a.0 + 1.0, a.1 + s.0 as f64))
+                };
+                let (rtx, key) = (pick(false), pick(true));
+                let mut lat: Vec<u64> = runs.iter().flat_map(|r| r.latency_ms.clone()).collect();
+                let mut kbps: Vec<u32> = runs.iter().flat_map(|r| r.kbps.clone()).collect();
+                lat.sort_unstable();
+                kbps.sort_unstable();
+                let pct = |p: usize| lat[(lat.len() - 1) * p / 100];
+                let shown: usize = runs.iter().map(|r| r.shown).sum();
+                assert_eq!(runs.iter().map(|r| r.sent).sum::<usize>() as u64, WEAK_SEEDS * WEAK_SECS * WEAK_FPS);
+                println!(
+                    "{:>3.0}% {:>4} {:>8} | {:>5.1} {:>5} {:>5} {:>5} | {:>6.1} {:>6.1} | {:>7.0} {:>7.0} | {:>6} | {:>5.1} {:>5.1} | {:>6} {:>6} {:>5}",
+                    loss * 100.0,
+                    rtt_ms,
+                    if small { "small" } else { "idr" },
+                    shown as f64 / (WEAK_SEEDS * WEAK_SECS) as f64,
+                    pct(50),
+                    pct(95),
+                    pct(99),
+                    per_min(rtx.0),
+                    per_min(key.0),
+                    per_min(rtx.1),
+                    per_min(key.1),
+                    runs.iter().flat_map(|r| &r.stalls).map(|s| s.0).max().unwrap_or(0),
+                    per_min(runs.iter().map(|r| r.plis).sum::<u32>() as f64),
+                    per_min(runs.iter().map(|r| r.idrs).sum::<u32>() as f64),
+                    kbps[kbps.len() / 2],
+                    kbps[0],
+                    runs.iter().map(|r| r.dropped_queue).sum::<u64>(),
+                );
+            }
+        }
+    }
 }

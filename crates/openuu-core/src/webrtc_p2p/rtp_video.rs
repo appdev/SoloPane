@@ -311,6 +311,11 @@ impl SlotTable {
         })
     }
 
+    /// Slots currently owned by a window.
+    pub fn assigned(&self) -> impl Iterator<Item = (Mid, u32)> + '_ {
+        self.slots.iter().filter_map(|s| s.window_id.map(|id| (s.mid, id)))
+    }
+
     /// Reverse lookup for incoming `Event::KeyframeRequest { mid }`.
     pub fn window_for_mid(&self, mid: Mid) -> Option<u32> {
         self.slots

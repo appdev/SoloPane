@@ -3,6 +3,7 @@ import CoreGraphics
 import CoreMedia
 import CoreVideo
 import Foundation
+import ImageIO
 @preconcurrency import ScreenCaptureKit
 import VideoToolbox
 
@@ -611,6 +612,9 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         return sorted[idx]
     }
 
+    /// 发送队列积压时返回 true，这时先不编码。
+    var isEncodePaused: ((UInt32) -> Bool)?
+    private var pausedEncodeRetry: DispatchWorkItem?
     var onEncodedFrame: ((_ codec: UInt8, _ flags: UInt8, _ windowID: UInt32, _ ptsUS: UInt64, _ width: UInt16, _ height: UInt16, _ data: Data) -> Void)?
     var onContentInsetDetected: ((_ windowID: UInt32, _ insetOrigin: CGPoint, _ croppedLogicalSize: CGSize) -> Void)?
     var onStreamStopped: ((_ windowID: UInt32, _ errorDescription: String) -> Void)?
@@ -1008,6 +1012,17 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 }
             }
         }
+    }
+
+    static func wallpaperPreview(_ url: URL) async -> Data? {
+        guard !Task.isCancelled, url.isFileURL,
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 480
+              ] as CFDictionary) else { return nil }
+        return previewJPEG(image)
     }
 
     static func displayPreview(_ id: CGDirectDisplayID) async -> Data? {
@@ -1792,10 +1807,32 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         captureQueue.asyncAfter(deadline: .now() + interval, execute: item)
     }
 
+    /// 发送队列积压时留住最新画面，等队列发完再编。屏幕可能就此静止，不能指望下一帧补上。
+    private func deferEncodeIfPaused(_ buffer: CVPixelBuffer) -> Bool {
+        guard isEncodePaused?(targetWindowID) == true else { return false }
+        lastEncodedPixelBuffer = buffer
+        guard pausedEncodeRetry == nil else { return true }
+        let generation = encoderGeneration
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pausedEncodeRetry = nil
+            // 编码器刚重建时，旧尺寸的画面不能再用，重新要一帧。
+            guard self.encoderGeneration == generation else {
+                self.requestKeyframeOnQueue(urgent: true)
+                return
+            }
+            if self.encodeCachedFrame() { self.scheduleIdleRefinement() }
+        }
+        pausedEncodeRetry = item
+        captureQueue.asyncAfter(deadline: .now() + .milliseconds(10), execute: item)
+        return true
+    }
+
     @discardableResult
     private func encodeCachedFrame() -> Bool {
         guard !streamPaused, stream != nil, let session = compressionSession,
               let buffer = lastEncodedPixelBuffer else { return false }
+        if deferEncodeIfPaused(buffer) { return true }
         let now = CMClockGetTime(CMClockGetHostTimeClock())
         let pts = lastEncodedPTS.isValid
             ? CMTimeMaximum(now, CMTimeAdd(lastEncodedPTS, CMTime(value: 1, timescale: 1_000)))
@@ -1957,6 +1994,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             self.directRTT = nil
             self.idleRefineWorkItem?.cancel()
             self.idleRefineWorkItem = nil
+            self.pausedEncodeRetry?.cancel()
+            self.pausedEncodeRetry = nil
             self.idleRefinement.reset()
             self.cancelIdleCadence()
             self.lastEncodedPixelBuffer = nil
@@ -2188,6 +2227,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         }
         Self.tagBufferWithCanonicalSRGB(bufferToEncode)
 
+        if deferEncodeIfPaused(bufferToEncode) { return }
+
         // 保底帧按回调时刻打时间戳，可能比稍后到达的真实帧还晚，这里保证送编时间戳严格递增。
         let capturedPTS = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         let pts = lastEncodedPTS.isValid && capturedPTS.isValid
@@ -2277,6 +2318,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                   self.idleRefinement.takePass(for: sequence) else {
                 return
             }
+            if self.deferEncodeIfPaused(buf) { return }
             let baseSec = (self.lastEncodedPTS.isValid && self.lastEncodedPTS.timescale > 0)
                 ? self.lastEncodedPTS.seconds
                 : CFAbsoluteTimeGetCurrent()

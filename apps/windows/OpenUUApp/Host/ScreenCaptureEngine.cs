@@ -46,6 +46,8 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
         ReadOnlySpan<byte> annexBData
     );
 
+    /// <summary>发送队列积压时返回 true，这一轮先不采集也不编码。</summary>
+    public Func<uint, bool>? IsEncodePaused { get; set; }
     public EncodedFrameHandler? OnEncodedFrame { get; set; }
     public Action? OnSecureDesktopBlocked { get; set; }
 
@@ -897,6 +899,13 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                     }
                     idleRefineRemaining = 0;
                     lastMotionTickMs = frameStartMs;
+                }
+
+                // 采集一并跳过，积压期间的画面变化留到恢复后的第一帧，最后一帧不会丢。
+                if (IsEncodePaused?.Invoke(_targetWindowId) == true)
+                {
+                    WaitForFrame(ct, 10, background);
+                    continue;
                 }
 
                 bool allowRefine = !background && budget is not { Cc: true } && cong == 0;

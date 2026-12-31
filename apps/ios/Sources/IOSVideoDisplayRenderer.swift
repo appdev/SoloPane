@@ -32,6 +32,31 @@ struct VideoStreamTelemetry: Sendable, Equatable {
     )
 }
 
+/// 解码链断掉后渲染器状态仍显示正常，画面却停住不动，只有坏帧计数会一直涨。
+struct CorruptFrameMonitor {
+    private var seen = 0
+    private var recoveredAt: CFAbsoluteTime = 0
+    /// 清空前的坏帧会晚一点才计入，恢复后第一次读数只作新的起点。
+    private var needsBaseline = false
+
+    /// 返回 true 时应清空解码器并请求关键帧。正在等关键帧时不重复请求。
+    mutating func shouldRecover(corrupted: Int, awaitingKeyframe: Bool, now: CFAbsoluteTime) -> Bool {
+        if awaitingKeyframe {
+            needsBaseline = true
+            return false
+        }
+        if needsBaseline || corrupted < seen {
+            needsBaseline = false
+            seen = corrupted
+        }
+        guard corrupted > seen, now - recoveredAt >= 1 else { return false }
+        seen = corrupted
+        recoveredAt = now
+        needsBaseline = true
+        return true
+    }
+}
+
 /// Hardware-accelerated H.264 / HEVC Annex-B -> AVCC/HVCC video renderer backed by
 /// `AVSampleBufferDisplayLayer` + Client-clock `CMTimebase` VSync micro-pacer.
 final class IOSVideoDisplayRenderer: @unchecked Sendable {
@@ -58,6 +83,8 @@ final class IOSVideoDisplayRenderer: @unchecked Sendable {
 
     // Live telemetry counters (mutated strictly on renderQueue)
     private var decodedFramesTotal: UInt64 = 0
+    private var corruptMonitor = CorruptFrameMonitor()
+    private var corruptCheckPending = false
     private var statsWindowStartAt: CFAbsoluteTime = 0
     private var statsFramesInWindow: Int = 0
     private var statsBytesInWindow: Int = 0
@@ -190,6 +217,8 @@ final class IOSVideoDisplayRenderer: @unchecked Sendable {
             guard let pkt = next else { break }
             if waitingForKeyframeAfterDrop {
                 if (pkt.flags & 0x01) == 0 {
+                    // 上一次请求可能丢在路上，等待期间按间隔重发。
+                    maybeRequestKeyframe(now: CFAbsoluteTimeGetCurrent())
                     continue
                 }
                 waitingForKeyframeAfterDrop = false
@@ -426,6 +455,7 @@ final class IOSVideoDisplayRenderer: @unchecked Sendable {
             renderer.flush()
         }
         renderer.enqueue(sampleBuffer)
+        scheduleCorruptFrameCheck()
 
         let wasZero = (decodedFramesTotal == 0)
         decodedFramesTotal += 1
@@ -440,6 +470,38 @@ final class IOSVideoDisplayRenderer: @unchecked Sendable {
             decodeMs: decodeMs,
             now: endTime
         )
+    }
+
+    /// 最后一帧也可能解坏，所以送帧后延时检查，不等下一帧。
+    private func scheduleCorruptFrameCheck() {
+        guard #available(iOS 17.4, *), !corruptCheckPending else { return }
+        corruptCheckPending = true
+        renderQueue.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self else { return }
+            guard let renderer = self.sbRenderer else {
+                self.corruptCheckPending = false
+                return
+            }
+            renderer.loadVideoPerformanceMetrics { [weak self] metrics in
+                let corrupted = metrics?.numberOfCorruptedFrames
+                self?.renderQueue.async { [weak self] in
+                    guard let self else { return }
+                    self.corruptCheckPending = false
+                    guard let corrupted else { return }
+                    let now = CFAbsoluteTimeGetCurrent()
+                    if self.corruptMonitor.shouldRecover(
+                        corrupted: corrupted,
+                        awaitingKeyframe: self.waitingForKeyframeAfterDrop,
+                        now: now
+                    ) {
+                        self.waitingForKeyframeAfterDrop = true
+                        self.lastScheduledPTS = 0
+                        renderer.flush()
+                        self.maybeRequestKeyframe(now: now)
+                    }
+                }
+            }
+        }
     }
 
     private func maybeRequestKeyframe(now: CFAbsoluteTime) {
